@@ -97,8 +97,9 @@ export async function createPackageFile(name: string): Promise<FileSystemFileHan
   return (await emptyDirectory(PACKAGE_DIRECTORY)).getFileHandle(name, { create: true });
 }
 
-export async function isInPageStorage(file: FileSystemHandle): Promise<boolean> {
-  return (await (await navigator.storage.getDirectory()).resolve(file)) !== null;
+// The run does not wait for the result of the request. A write that the browser refuses stops the run.
+export function askToKeepStoredFiles(): void {
+  void navigator.storage.persist();
 }
 
 export class InstallStore {
@@ -138,14 +139,6 @@ export class InstallStore {
       }
     }
     return kept;
-  }
-
-  async freeStorage(): Promise<number> {
-    const { quota, usage } = await navigator.storage.estimate();
-    if (quota === undefined || usage === undefined) {
-      throw new Error("The browser does not report how much it lets the page store.");
-    }
-    return quota - usage;
   }
 
   async create(name: string, size: number): Promise<void> {

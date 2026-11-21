@@ -56,7 +56,7 @@ impl HostFailure {
         error
     }
 
-    fn of_parts(name: Option<String>, message: Option<String>) -> Self {
+    pub(crate) fn of_parts(name: Option<String>, message: Option<String>) -> Self {
         Self {
             name: name.unwrap_or_else(|| UNNAMED_FAILURE.to_owned()),
             message: message.unwrap_or_default(),

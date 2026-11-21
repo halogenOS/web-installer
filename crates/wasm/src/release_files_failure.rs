@@ -17,8 +17,6 @@ use crate::page_failure::{PageFailure, REPORT_DEFECT};
 use crate::remote_file::RemoteFile;
 use crate::retry::TransferFailure;
 
-const BYTES_PER_MEGABYTE: u64 = 1_000_000;
-
 pub(crate) const FREE_STORAGE: &str =
     "Free space on this computer, or leave private browsing if you are using it, then try again.";
 
@@ -43,7 +41,6 @@ pub(crate) enum ReleaseFilesError {
         release: String,
         source: ReleaseError,
     },
-    StorageShort(StorageShortage),
     Fetch {
         file: RemoteFile,
         failure: TransferFailure,
@@ -156,13 +153,23 @@ pub(crate) fn wrong_digest_failure(name: &str, found: Sha256Digest) -> PageFailu
 }
 
 impl ReleaseFilesError {
+    // Creating a store, a stock part, a built image or an unpacked stock image gives it its full
+    // size, so a refused resize is a refused write of that file. A whole image that the page
+    // fetches keeps only its stored bytes at creation and grows as its bytes arrive, so its
+    // download reports a full storage instead.
+    pub(crate) fn store_write(name: &str, failure: HostFailure) -> Self {
+        Self::StoreWrite {
+            name: name.to_owned(),
+            source: failure.into(),
+        }
+    }
+
     pub(crate) fn next_step(&self) -> &'static str {
         match self {
             Self::Page(failure) if failure.is_storage_full() => FREE_STORAGE,
             Self::StoreWrite { source, .. } if source.kind() == io::ErrorKind::QuotaExceeded => {
                 FREE_STORAGE
             }
-            Self::StorageShort(_) => FREE_STORAGE,
             Self::Page(_)
             | Self::Stored { .. }
             | Self::StoreWrite { .. }
@@ -183,37 +190,6 @@ impl ReleaseFilesError {
             | Self::Release { .. }
             | Self::ImageDiffers { .. } => "Report this text to us.",
         }
-    }
-}
-
-fn megabytes(bytes: u64) -> u64 {
-    bytes.div_ceil(BYTES_PER_MEGABYTE)
-}
-
-#[derive(Debug)]
-pub(crate) struct StorageShortage {
-    pub(crate) needed: u64,
-    pub(crate) free: u64,
-    pub(crate) package_counted: bool,
-}
-
-impl fmt::Display for StorageShortage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.package_counted {
-            return write!(
-                f,
-                "The install needs {} MB of storage in this browser, counting the zip, \
-                 and the browser gives it {} MB",
-                megabytes(self.needed),
-                megabytes(self.free)
-            );
-        }
-        write!(
-            f,
-            "The install needs {} MB of storage in this browser, and the browser gives it {} MB",
-            megabytes(self.needed),
-            megabytes(self.free)
-        )
     }
 }
 
@@ -239,7 +215,6 @@ impl fmt::Display for ReleaseFilesError {
                 "{} of the release {release} cannot be read: {source}",
                 ReleaseFile::Manifest.name()
             ),
-            Self::StorageShort(shortage) => shortage.fmt(f),
             Self::Fetch {
                 file: RemoteFile::Source { source, path },
                 failure: TransferFailure::Status { status: 404, .. },
@@ -315,8 +290,7 @@ impl Error for ReleaseFilesError {
             Self::StockPackage { source, .. } | Self::StockImageFile(source) => Some(source),
             Self::ImageArchive(source) => Some(source),
             Self::Build { source, .. } => Some(source),
-            Self::StorageShort(_)
-            | Self::Fetch { .. }
+            Self::Fetch { .. }
             | Self::RangeEndedEarly(_)
             | Self::ReleasesFetch { .. }
             | Self::ReleaseMissing
@@ -331,5 +305,51 @@ impl Error for ReleaseFilesError {
 impl From<HostFailure> for ReleaseFilesError {
     fn from(failure: HostFailure) -> Self {
         Self::Page(failure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(message: &str) -> HostFailure {
+        HostFailure::of_parts(
+            Some("QuotaExceededError".to_owned()),
+            Some(message.to_owned()),
+        )
+    }
+
+    #[test]
+    fn a_refused_write_of_a_stored_file_names_the_file_and_asks_for_free_space() {
+        let error = ReleaseFilesError::StoreWrite {
+            name: "system.img".to_owned(),
+            source: refused("No space available for this operation.").into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "The stored file system.img cannot be written: QuotaExceededError: No space \
+             available for this operation."
+        );
+        assert_eq!(error.next_step(), FREE_STORAGE);
+    }
+
+    #[test]
+    fn a_refused_resize_of_a_stored_file_names_the_file_and_asks_for_free_space() {
+        let error = ReleaseFilesError::store_write(
+            "system.img",
+            refused(
+                "Failed to execute 'truncate' on 'FileSystemSyncAccessHandle': No space \
+                 available for this operation.",
+            ),
+        );
+
+        assert_eq!(
+            error.to_string(),
+            "The stored file system.img cannot be written: QuotaExceededError: Failed to \
+             execute 'truncate' on 'FileSystemSyncAccessHandle': No space available for this \
+             operation."
+        );
+        assert_eq!(error.next_step(), FREE_STORAGE);
     }
 }

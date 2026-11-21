@@ -19,6 +19,7 @@ import {
   listPublishedReleases,
   type Listing,
 } from "../engine/page_engine.ts";
+import { askToKeepStoredFiles } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
 import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS, STEP_OF_STAGE } from "./install_steps.ts";
@@ -174,6 +175,7 @@ export function useInstallFlow() {
   async function saveZip(): Promise<void> {
     const release = chosen.value;
     if (release === undefined) return;
+    askToKeepStoredFiles();
     const choice = await choosePackageFile(window, release.build);
     switch (choice.kind) {
       case FileChoice.Cancelled:
@@ -205,6 +207,11 @@ export function useInstallFlow() {
     method.value = InstallMethod.Flash;
     cancelled.value = false;
     phase.value = Phase.Connecting;
+  }
+
+  function chooseFlashOverUsb(): void {
+    askToKeepStoredFiles();
+    goToPhone();
   }
 
   function goToRelease(): void {
@@ -257,7 +264,7 @@ export function useInstallFlow() {
     connect,
     choosePhoneAgain,
     pickFiles,
-    goToPhone,
+    chooseFlashOverUsb,
     goToRelease,
     startAgain: () => {
       START_AGAIN[method.value]();

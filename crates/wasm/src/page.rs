@@ -8,8 +8,8 @@ use std::ops::{Deref, Range};
 
 use js_sys::{Promise, Uint8Array};
 use release::ChunkOperationKind;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -18,9 +18,11 @@ use crate::carrier::Carrier;
 use crate::file_digest::FileDigest;
 use crate::host::{HostFailure, page_number};
 use crate::host_link::PageLink;
+use crate::host_source::HostSource;
 use crate::number::integer_of;
 use crate::progress::Progress;
 use crate::range_arrival::RangeArrival;
+use crate::release_files_failure::ReleaseFilesError;
 use crate::retry::TransferFailure;
 
 #[wasm_bindgen]
@@ -48,9 +50,7 @@ extern "C" {
     fn download(
         this: &StoragePage,
         address: &str,
-        name: &str,
-        offset: JsValue,
-        size: JsValue,
+        target: JsValue,
         digest: FileDigest,
     ) -> Result<Promise, JsValue>;
 
@@ -95,9 +95,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = removeAllFiles)]
     fn remove_all_files(this: &StoragePage) -> Result<Promise, JsValue>;
 
-    #[wasm_bindgen(method, catch, js_name = freeStorage)]
-    fn free_storage(this: &StoragePage) -> Result<Promise, JsValue>;
-
     #[wasm_bindgen(method)]
     fn report(this: &StoragePage, progress: JsValue);
 
@@ -123,9 +120,6 @@ extern "C" {
 
     #[wasm_bindgen(method, catch, js_name = closePackage)]
     fn close_package(this: &PackagePage) -> Result<Promise, JsValue>;
-
-    #[wasm_bindgen(method, js_name = packageInPageStorage)]
-    fn package_in_page_storage(this: &PackagePage) -> JsValue;
 
     #[wasm_bindgen(method, js_name = chunkCompressors)]
     fn chunk_compressors(this: &PackagePage) -> JsValue;
@@ -181,6 +175,14 @@ pub(crate) struct PickedFile {
     pub(crate) name: String,
     #[serde(with = "serde_wasm_bindgen::preserve")]
     pub(crate) file: JsValue,
+}
+
+/// The bytes of a stored file that a download fills.
+#[derive(Serialize)]
+pub(crate) struct DownloadTarget<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
 }
 
 #[derive(Deserialize)]
@@ -256,26 +258,26 @@ impl Storage {
         settle(self.0.keep_files(names)).await
     }
 
-    pub(crate) async fn create_file(&self, name: &str, size: u64) -> Result<(), HostFailure> {
-        let _created: JsValue = settle_value(self.0.create_file(name, page_number(size)?)).await?;
+    pub(crate) async fn create_file(&self, name: &str, size: u64) -> Result<(), ReleaseFilesError> {
+        let size = page_number(size)?;
+        let _created: JsValue = settle_value(self.0.create_file(name, size))
+            .await
+            .map_err(|failure| ReleaseFilesError::store_write(name, failure))?;
         Ok(())
     }
 
+    /// Starts a download of `address` into `target`. The page writes each byte that the host sends
+    /// at the place of the target that `digest` has received up to, hands it to `digest`, and asks
+    /// the host only for the bytes past that place. A digest that already covers the first bytes
+    /// of the target makes the download continue them.
     pub(crate) fn start_download(
         &self,
         address: &str,
-        name: &str,
-        offset: u64,
-        size: u64,
+        target: &DownloadTarget<'_>,
         digest: &FileDigest,
     ) -> Result<Download, HostFailure> {
-        let promise = self.0.download(
-            address,
-            name,
-            page_number(offset)?,
-            page_number(size)?,
-            digest.share(),
-        )?;
+        let target = serde_wasm_bindgen::to_value(target).map_err(JsValue::from)?;
+        let promise = self.0.download(address, target, digest.share())?;
         Ok(Download(JsFuture::from(promise)))
     }
 
@@ -298,6 +300,13 @@ impl Storage {
 
     pub(crate) fn file(&self, name: &str) -> Result<JsValue, HostFailure> {
         Ok(self.0.file(name)?)
+    }
+
+    pub(crate) fn open_stored(&self, name: &str) -> Result<HostSource, ReleaseFilesError> {
+        HostSource::open(self.file(name)?).map_err(|source| ReleaseFilesError::Stored {
+            name: name.to_owned(),
+            source,
+        })
     }
 
     pub(crate) fn file_from(&self, name: &str, offset: u64) -> Result<JsValue, HostFailure> {
@@ -340,14 +349,6 @@ impl Storage {
         Ok(())
     }
 
-    pub(crate) async fn free_storage(&self) -> Result<u64, HostFailure> {
-        let free = settle_value(self.0.free_storage()).await?;
-        let number = free
-            .as_f64()
-            .ok_or_else(|| HostFailure::contract_violation("freeStorage must give a number"))?;
-        Ok(integer_of(number)?)
-    }
-
     pub(crate) fn report(&self, progress: &Progress<'_>) {
         let value =
             serde_wasm_bindgen::to_value(progress).expect("every number of a report is below 2^53");
@@ -380,12 +381,6 @@ impl PackageFile {
         let _closed: JsValue = settle_value(self.page.close_package()).await?;
         Ok(())
     }
-}
-
-pub(crate) fn package_in_page_storage(page: &PackagePage) -> Result<bool, HostFailure> {
-    page.package_in_page_storage()
-        .as_bool()
-        .ok_or_else(|| HostFailure::contract_violation("packageInPageStorage must give a boolean"))
 }
 
 pub(crate) struct ChunkCompressors(PackagePage);

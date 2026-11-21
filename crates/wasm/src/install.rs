@@ -54,7 +54,7 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
             failure,
         })
     })?;
-    store_checked_images(page, &release, &published, ImagesFor::Install, None).await?;
+    store_checked_images(page, &release, &published, ImagesFor::Install).await?;
     let mut host = StoredImages { page: page.clone() };
     fastboot::install(&release, &phone, fastboot, &mut host).await?;
     page.remove_all_files()

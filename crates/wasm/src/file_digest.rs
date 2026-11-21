@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use byte_io::to_len;
+use byte_io::{Body, READ_PIECE_LEN, Scratch, SourceError, to_len, visit_pieces};
 use sha256::{RunningDigest, Sha256Digest};
+use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::arrived_bytes::FileArrival;
+use crate::host::HostFailure;
+use crate::number::number_of;
 
+/// The SHA-256 of the bytes of a file from its first byte on, and how many bytes it covers.
 #[wasm_bindgen]
 pub struct FileDigest {
     digest: Rc<RefCell<RunningDigest>>,
+    received: Rc<Cell<u64>>,
     arrival: FileArrival,
 }
 
@@ -19,26 +24,56 @@ pub struct FileDigest {
 impl FileDigest {
     pub fn restart(&self) {
         *self.digest.borrow_mut() = RunningDigest::default();
+        self.received.set(0);
         self.arrival.restart();
     }
 
     pub fn update(&self, piece: &[u8]) {
+        let len = to_len(piece.len());
         self.digest.borrow_mut().update(piece);
-        self.arrival.add(to_len(piece.len()));
+        self.received.set(self.received.get() + len);
+        self.arrival.add(len);
+    }
+
+    /// How many bytes of the file the digest covers, which is where the file goes on.
+    ///
+    /// # Errors
+    ///
+    /// Fails with a [host contract violation](crate#failures) when the count is beyond the
+    /// numbers that JavaScript holds exactly.
+    pub fn received(&self) -> Result<f64, JsValue> {
+        number_of(self.received.get()).map_err(|error| HostFailure::from(error).to_error().into())
     }
 }
 
 impl FileDigest {
+    /// Starts the digest of a file at its first byte, so the file counts no bytes before it.
     pub(crate) fn new(arrival: FileArrival) -> Self {
+        arrival.restart();
         Self {
             digest: Rc::default(),
+            received: Rc::default(),
             arrival,
         }
+    }
+
+    /// Starts the digest of a file with the first bytes of it that are already stored.
+    pub(crate) fn of_stored_start(
+        arrival: FileArrival,
+        start: &dyn Body,
+    ) -> Result<Self, SourceError> {
+        let digest = Self::new(arrival);
+        let _fed: u64 = visit_pieces(start, &mut Scratch::new(READ_PIECE_LEN), |piece| {
+            digest.update(piece);
+            Ok::<(), SourceError>(())
+        })?;
+        Ok(digest)
     }
 
     pub(crate) fn share(&self) -> Self {
         Self {
             digest: Rc::clone(&self.digest),
+            received: Rc::clone(&self.received),
             arrival: self.arrival.clone(),
         }
     }

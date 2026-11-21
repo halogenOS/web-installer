@@ -253,19 +253,15 @@ export class OriginPrivateFiles {
   room(): number {
     return this.#quota - this.#directory.size();
   }
-
-  estimate(): StorageEstimate {
-    return { quota: this.#quota, usage: this.#directory.size() };
-  }
 }
 
 export function provideOriginPrivateFiles(context: TestContext, quota: number): OriginPrivateFiles {
   const files = new OriginPrivateFiles(quota);
   const storage: StorageManager = {
-    estimate: () => Promise.resolve(files.estimate()),
+    estimate: () => Promise.reject(new Error("The page does not read a storage estimate.")),
     getDirectory: () => Promise.resolve(files.root),
-    persist: () => Promise.reject(new Error("The page does not ask for persistent storage.")),
-    persisted: () => Promise.reject(new Error("The page does not ask for persistent storage.")),
+    persist: () => Promise.reject(new Error("The tests do not ask for persistent storage.")),
+    persisted: () => Promise.reject(new Error("The tests do not ask for persistent storage.")),
   };
   provideGlobal(context, navigator, "storage", storage);
   provideGlobal(context, globalThis, "FileSystemFileHandle", FileDouble);

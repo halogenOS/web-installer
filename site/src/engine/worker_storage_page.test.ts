@@ -38,6 +38,10 @@ class DigestDouble implements FileDigest {
     this.fed.push(...piece);
   }
 
+  received(): number {
+    return this.fed.length;
+  }
+
   free(): void {
     this.frees += 1;
   }
@@ -93,7 +97,7 @@ test("a download stores the body at its offset in the stored file and feeds ever
   const { page } = pageOnHost(context, servedFile(IMAGE));
   const digest = new DigestDouble();
   await page.createFile("super.img", 12);
-  assert.deepEqual(await page.download(IMAGE_HREF, "super.img", 2, IMAGE.length, digest), {
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 2, size: IMAGE.length }, digest), {
     kind: TransferEnd.Received,
     value: IMAGE.length,
   });
@@ -109,7 +113,7 @@ test("a download broken in the middle asks for the missing bytes and goes on wit
   );
   const digest = new DigestDouble();
   await page.createFile("super.img", IMAGE.length);
-  assert.deepEqual(await page.download(IMAGE_HREF, "super.img", 0, IMAGE.length, digest), {
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest), {
     kind: TransferEnd.Received,
     value: IMAGE.length,
   });
@@ -127,7 +131,7 @@ test("a host that answers the missing bytes with the whole file starts the diges
   const { page } = pageOnHost(context, replyInTurn(bodyBrokenAfter(IMAGE.slice(0, 3), HttpStatus.Ok), whole));
   const digest = new DigestDouble();
   await page.createFile("super.img", IMAGE.length);
-  assert.deepEqual(await page.download(IMAGE_HREF, "super.img", 0, IMAGE.length, digest), {
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest), {
     kind: TransferEnd.Received,
     value: IMAGE.length,
   });
@@ -135,10 +139,78 @@ test("a host that answers the missing bytes with the whole file starts the diges
   assert.deepEqual(digest.fed, [...IMAGE]);
 });
 
+// The engine hands the stored first bytes of a file to the digest before the download starts.
+function digestOfStoredStart(stored: Uint8Array): DigestDouble {
+  const digest = new DigestDouble();
+  digest.update(stored);
+  return digest;
+}
+
+test("a download of a file whose first bytes are stored requests only the rest and stores it after them", async (context) => {
+  const { page, sent } = pageOnHost(context, servedFile(IMAGE));
+  const digest = digestOfStoredStart(IMAGE.slice(0, 3));
+  await page.createFile("super.img", 3);
+  page.fileFrom("super.img", 0).write(IMAGE.slice(0, 3));
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest), {
+    kind: TransferEnd.Received,
+    value: IMAGE.length,
+  });
+  assert.deepEqual(
+    sent.map(({ headers }) => headers.get("range")),
+    ["bytes=3-7"],
+  );
+  assert.deepEqual(page.file("super.img").read(0, IMAGE.length), IMAGE);
+  assert.deepEqual(digest.fed, [...IMAGE]);
+});
+
+test("a host that answers the rest of a stored file with the whole file starts the digest and the file again", async (context) => {
+  const whole: Reply = () => new Response(IMAGE, { status: HttpStatus.Ok });
+  const { page } = pageOnHost(context, whole);
+  const digest = digestOfStoredStart(IMAGE.slice(0, 3));
+  await page.createFile("super.img", 3);
+  page.fileFrom("super.img", 0).write(IMAGE.slice(0, 3));
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest), {
+    kind: TransferEnd.Received,
+    value: IMAGE.length,
+  });
+  assert.deepEqual(page.file("super.img").read(0, IMAGE.length), IMAGE);
+  assert.deepEqual(digest.fed, [...IMAGE]);
+});
+
+// Known limitation: the page cannot tell a whole image from a slice of a store, so it never cuts a file back. The
+// engine cuts a whole image back before it fetches the image again from byte 0.
+test("a whole file answered for the rest of a stored file and broken early leaves the stored bytes past it", async (context) => {
+  const { page } = pageOnHost(
+    context,
+    replyInTurn(bodyBrokenAfter(IMAGE.slice(0, 2), HttpStatus.Ok), statusReply(HttpStatus.RangeNotSatisfiable)),
+  );
+  const digest = digestOfStoredStart(IMAGE.slice(0, 5));
+  await page.createFile("super.img", 5);
+  page.fileFrom("super.img", 0).write(IMAGE.slice(0, 5));
+  const end = await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest);
+  assert.equal(end.kind, TransferEnd.Failed);
+  assert.equal(page.file("super.img").size(), 5);
+  assert.deepEqual(digest.fed, [...IMAGE.slice(0, 2)]);
+});
+
+test("a host that has no range for the rest of a stored file fails the download and leaves the stored bytes", async (context) => {
+  const { page } = pageOnHost(context, statusReply(HttpStatus.RangeNotSatisfiable));
+  const digest = digestOfStoredStart(IMAGE.slice(0, 3));
+  await page.createFile("super.img", 3);
+  page.fileFrom("super.img", 0).write(IMAGE.slice(0, 3));
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest), {
+    kind: TransferEnd.Failed,
+    failure: { kind: TransferFailureKind.Status, status: HttpStatus.RangeNotSatisfiable, retryAfter: null },
+  });
+  assert.deepEqual(page.file("super.img").read(0, 3), IMAGE.slice(0, 3));
+  assert.equal(page.file("super.img").size(), 3);
+  assert.equal(digest.frees, 1);
+});
+
 test("a body longer than the download stores only its size and counts every byte it received", async (context) => {
   const { page } = pageOnHost(context, servedFile(IMAGE));
   await page.createFile("boot.img", 5);
-  assert.deepEqual(await page.download(IMAGE_HREF, "boot.img", 0, 5, new DigestDouble()), {
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "boot.img", offset: 0, size: 5 }, new DigestDouble()), {
     kind: TransferEnd.Received,
     value: IMAGE.length,
   });
@@ -150,7 +222,7 @@ test("a failed download frees the digest and returns the failure", async (contex
   const { page } = pageOnHost(context, statusReply(HttpStatus.NotFound));
   const digest = new DigestDouble();
   await page.createFile("boot.img", IMAGE.length);
-  assert.deepEqual(await page.download(IMAGE_HREF, "boot.img", 0, IMAGE.length, digest), {
+  assert.deepEqual(await page.download(IMAGE_HREF, { name: "boot.img", offset: 0, size: IMAGE.length }, digest), {
     kind: TransferEnd.Failed,
     failure: { kind: TransferFailureKind.Status, status: HttpStatus.NotFound, retryAfter: null },
   });

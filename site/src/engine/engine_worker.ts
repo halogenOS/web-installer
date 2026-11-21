@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { browserUsb, type PhoneId } from "../device/usb.ts";
-import { isInPageStorage } from "../store/install_store.ts";
 import init, { install, pauseBeforeRetry, savePackage } from "../wasm/web_installer_wasm.js";
 import type { InstallFailure } from "../wasm/contract.ts";
 import { CompressionPorts } from "./compression_ports.ts";
@@ -56,7 +55,6 @@ async function runSavePackage(
     page = new WorkerPackagePage(
       { filesPicked: () => filesPicked.next(), pauseBeforeRetry, post },
       await file.createWritable(),
-      await isInPageStorage(file),
       new CompressionPorts(compressionPorts),
     );
     await savePackage(page, releaseTag);

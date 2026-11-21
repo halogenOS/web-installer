@@ -10,6 +10,7 @@ export const HttpStatus = {
   Ok: 200,
   PartialContent: 206,
   NotFound: 404,
+  RangeNotSatisfiable: 416,
   ServiceUnavailable: 503,
 } as const;
 

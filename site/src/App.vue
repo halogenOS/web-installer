@@ -131,7 +131,7 @@ onBeforeUnmount(flow.endSession);
           :zip-problem="flow.zipProblem.value"
           :usb-problem="flow.usbProblem.value"
           @save-zip="flow.saveZip"
-          @flash="flow.goToPhone"
+          @flash="flow.chooseFlashOverUsb"
           @reload="flow.start"
         />
         <InstallStopped

@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { provideGlobal } from "../browser_doubles/globals.ts";
 import {
   OriginPrivateFiles,
   entryNames,
   provideOriginPrivateFiles,
   readStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
-import { InstallStore, createPackageFile, isInPageStorage } from "./install_store.ts";
+import { InstallStore, createPackageFile } from "./install_store.ts";
 
 const ROOMY = 1 << 20;
 
@@ -134,22 +133,6 @@ test("removing all files closes them and removes the folder of the store, and le
   assert.throws(() => store.file("dtbo.img"), /no stored file dtbo.img/);
 });
 
-test("the free storage is the quota less what page storage uses", async (context) => {
-  const { store } = storeWithFolder(context, 100);
-  await store.create("boot.img", 30);
-  assert.equal(await store.freeStorage(), 70);
-});
-
-test("the free storage cannot be told when the browser does not report quota and usage", async (context) => {
-  const files = new OriginPrivateFiles(ROOMY);
-  const silentStorage: Pick<StorageManager, "estimate" | "getDirectory"> = {
-    estimate: () => Promise.resolve({}),
-    getDirectory: () => Promise.resolve(files.root),
-  };
-  provideGlobal(context, navigator, "storage", silentStorage);
-  await assert.rejects(new InstallStore().freeStorage(), /does not report how much/);
-});
-
 test("a package file is the only file in a folder of its own in page storage", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY);
   await createPackageFile("first.zip");
@@ -160,12 +143,4 @@ test("a package file is the only file in a folder of its own in page storage", a
   assert.ok(folder !== undefined);
   assert.deepEqual(path, [folder, "second.zip"]);
   assert.deepEqual(await entryNames(await files.root.getDirectoryHandle(folder)), ["second.zip"]);
-});
-
-test("a file is in page storage only when page storage contains it", async (context) => {
-  const files = provideOriginPrivateFiles(context, ROOMY);
-  const inside = await files.root.getFileHandle("inside.zip", { create: true });
-  const outside = await new OriginPrivateFiles(ROOMY).root.getFileHandle("outside.zip", { create: true });
-  assert.equal(await isInPageStorage(inside), true);
-  assert.equal(await isInPageStorage(outside), false);
 });

@@ -9,25 +9,23 @@ use std::rc::Rc;
 use byte_io::{Body, ByteSource, READ_PIECE_LEN, Scratch, SliceSource, SourceBody, to_len};
 use image_build::{FileToFill, ImageBuildError, build_image};
 use release::{
-    BuiltImage, BuiltImageFiles, BuiltImageStores, FileStore, Image, Origin, Package,
-    PartitionName, Release, ReleaseFile, SourceIndex, SourceUse, Step, StoredFile, WrittenImage,
-    lfs_pointer, payload_images,
+    BuiltImage, BuiltImageFiles, BuiltImageStores, FileStore, Image, Origin, PartitionName,
+    Release, ReleaseFile, SourceIndex, SourceUse, Step, StoredFile, WrittenImage, lfs_pointer,
+    payload_images,
 };
 use sha256::Sha256Digest;
 
 use crate::arrived_bytes::{ArrivedBytes, FileArrival};
 use crate::file_digest::FileDigest;
-use crate::host::HostFailure;
 use crate::host_sink::HostSink;
-use crate::host_source::HostSource;
-use crate::image_archive_files::{PartToRead, unpack_image};
-use crate::kept_images::keep_stored_images;
-use crate::page::{Download, Storage, Transfer};
+use crate::image_archive_files::unpack_image;
+use crate::kept_images::{KeptImages, StoredStart, keep_stored_images, prepare_stored_image};
+use crate::page::{Download, DownloadTarget, Storage, Transfer};
 use crate::picked_release_files::{
     PickedReleaseFiles, pick_release_files_the_page_cannot_download,
 };
 use crate::progress::{Progress, ShownPercent};
-use crate::release_files_failure::{FileDifference, ReleaseFilesError, StorageShortage};
+use crate::release_files_failure::{FileDifference, ReleaseFilesError};
 use crate::releases::PublishedRelease;
 use crate::remote_file::RemoteFile;
 use crate::stock_files::{OpenedFirmware, StockFile, open_stock_firmware};
@@ -46,6 +44,8 @@ pub(crate) enum StoredName<'a> {
         source: SourceIndex,
         partition: &'a PartitionName,
     },
+    /// Names the listed image and the address that the bytes of a whole stored image come from.
+    StartRecord(&'a StoredName<'a>),
 }
 
 impl Display for StoredName<'_> {
@@ -59,6 +59,7 @@ impl Display for StoredName<'_> {
             Self::StockImage { source, partition } => {
                 write!(f, "stock-{}-{partition}.img", source.0)
             }
+            Self::StartRecord(image) => write!(f, "{image}.start"),
         }
     }
 }
@@ -105,7 +106,7 @@ impl ImagesFor {
         self,
         release: &Release,
         published: &PublishedRelease,
-    ) -> Result<Vec<Fetch<'static>>, ReleaseFilesError> {
+    ) -> Result<Vec<(RemoteFile, Destination<'static>)>, ReleaseFilesError> {
         match self {
             Self::Install => release
                 .parts()
@@ -113,14 +114,14 @@ impl ImagesFor {
                 .iter()
                 .filter_map(|step| match step {
                     Step::UpdateSuper { sha256, size, .. } => {
-                        Some(published.asset(ReleaseFile::SuperEmpty).map(|file| Fetch {
-                            file,
-                            to: Destination {
+                        Some(published.asset(ReleaseFile::SuperEmpty).map(|file| {
+                            let to = Destination {
                                 name: StoredName::SuperEmpty,
                                 offset: 0,
                                 size: *size,
                                 sha256: *sha256,
-                            },
+                            };
+                            (file, to)
                         }))
                     }
                     Step::Flash { .. } | Step::RebootFastboot | Step::Erase { .. } => None,
@@ -136,14 +137,13 @@ pub(crate) async fn store_checked_images(
     release: &Release,
     published: &PublishedRelease,
     run: ImagesFor,
-    stored_package: Option<&Package>,
 ) -> Result<(), ReleaseFilesError> {
     let images = run.images(release);
     let super_layouts = run.super_layouts(release, published)?;
     let destinations: Vec<Destination<'_>> = images
         .iter()
         .map(|&(partition, image)| image_destination(partition, image))
-        .chain(super_layouts.iter().map(|layout| layout.to))
+        .chain(super_layouts.iter().map(|&(_, to)| to))
         .collect();
     let kept = keep_stored_images(storage, &destinations).await?;
     let (kept_images, images_to_store): (Vec<_>, Vec<_>) = images
@@ -155,26 +155,10 @@ pub(crate) async fn store_checked_images(
             .iter()
             .filter_map(|&(partition, image)| Some((partition, image.built()?))),
     );
-    let room = storage.free_storage().await? + kept.bytes;
     let built = built_image_fetches(release, published, &stores)?;
-    let firmwares = open_stock_firmwares(storage, release, &images_to_store).await?;
-    let needed = storage_needed(
-        &images,
-        &super_layouts,
-        &stores,
-        &firmware_storage(&firmwares, &built)?,
-        stored_package,
-    );
-    if room < needed {
-        return Err(ReleaseFilesError::StorageShort(StorageShortage {
-            needed,
-            free: room,
-            package_counted: stored_package.is_some(),
-        }));
-    }
-    let mut firmwares = store_firmware_parts(storage, firmwares).await?;
+    let mut firmwares = open_stock_firmwares(storage, release, &images_to_store).await?;
     let (kept_whole, whole): (Vec<_>, Vec<_>) =
-        whole_image_fetches(release, &images, super_layouts, published)?
+        whole_image_fetches(release, &images, super_layouts, published, &kept)?
             .into_iter()
             .partition(|fetch| kept.has(fetch.to.name));
     let picked = pick_release_files_the_page_cannot_download(
@@ -220,7 +204,7 @@ async fn open_stock_firmwares(
     storage: &Storage,
     release: &Release,
     images: &[(&PartitionName, &Image)],
-) -> Result<BTreeMap<SourceIndex, OpenedFirmware<PartToRead>>, ReleaseFilesError> {
+) -> Result<BTreeMap<SourceIndex, OpenedFirmware>, ReleaseFilesError> {
     let firmware_sources: BTreeSet<SourceIndex> = images
         .iter()
         .flat_map(|(_, image)| image.source_uses())
@@ -233,17 +217,6 @@ async fn open_stock_firmwares(
         let _first_opening = firmwares.insert(source, opened);
     }
     Ok(firmwares)
-}
-
-async fn store_firmware_parts(
-    storage: &Storage,
-    firmwares: BTreeMap<SourceIndex, OpenedFirmware<PartToRead>>,
-) -> Result<BTreeMap<SourceIndex, OpenedFirmware>, ReleaseFilesError> {
-    let mut stored = BTreeMap::new();
-    for (source, firmware) in firmwares {
-        stored.extend([(source, firmware.store_parts(storage).await?)]);
-    }
-    Ok(stored)
 }
 
 async fn unpack_whole_images(
@@ -286,60 +259,49 @@ async fn unpack_whole_images(
 pub(crate) struct Fetch<'a> {
     pub(crate) file: RemoteFile,
     pub(crate) to: Destination<'a>,
+    placement: Placement,
 }
 
-/// What the opened firmware sources store while the run builds the images.
-struct FirmwareStorage {
-    /// The run stores the parts until it ends.
-    stored_parts: u64,
-    /// The run unpacks one stock image at a time and removes it once it has read its stock files.
-    largest_unpacked_image: u64,
+/// Where a fetch puts its bytes in its stored file.
+enum Placement {
+    /// At the offset of a store that other fetches fill too.
+    InStore,
+    /// Into the whole stored image, after the start of it that an earlier run stored, if any.
+    WholeImage(Option<StoredStart>),
 }
 
-fn firmware_storage(
-    firmwares: &BTreeMap<SourceIndex, OpenedFirmware<PartToRead>>,
-    built: &[ImageFetches<'_, '_>],
-) -> Result<FirmwareStorage, ReleaseFilesError> {
-    let unpacked_lens = built
-        .iter()
-        .flat_map(|image| &image.stock_files)
-        .flat_map(|(source, files)| {
-            files
-                .iter()
-                .map(|file| firmwares[source].unpacked_len(file.partition))
-        })
-        .collect::<Result<Vec<u64>, _>>()?;
-    Ok(FirmwareStorage {
-        stored_parts: firmwares.values().map(OpenedFirmware::stored_bytes).sum(),
-        largest_unpacked_image: unpacked_lens.into_iter().max().unwrap_or(0),
-    })
-}
+impl<'a> Fetch<'a> {
+    fn in_store(file: RemoteFile, to: Destination<'a>) -> Self {
+        Self {
+            file,
+            to,
+            placement: Placement::InStore,
+        }
+    }
 
-fn storage_needed(
-    images: &[(&PartitionName, &Image)],
-    super_layouts: &[Fetch<'_>],
-    stores: &BuiltImageStores<'_>,
-    firmware: &FirmwareStorage,
-    stored_package: Option<&Package>,
-) -> u64 {
-    let image_bytes: u64 = images.iter().map(|(_, image)| image.size()).sum();
-    let layout_bytes: u64 = super_layouts.iter().map(|layout| layout.to.size).sum();
-    let largest_own_store = stores
-        .images
-        .iter()
-        .map(|files| files.unshared.len())
-        .max()
-        .unwrap_or(0);
-    let store_bytes = stores.shared.len() + largest_own_store + firmware.largest_unpacked_image;
-    let package_bytes = stored_package.map_or(0, |package| package.size);
-    image_bytes + layout_bytes + firmware.stored_parts + store_bytes.max(package_bytes)
+    fn whole_image(file: RemoteFile, to: Destination<'a>, kept: &KeptImages) -> Self {
+        let start = kept.stored_start(to.name, &file);
+        Self {
+            file,
+            to,
+            placement: Placement::WholeImage(start),
+        }
+    }
+
+    fn stored_start(&self) -> Option<&StoredStart> {
+        match &self.placement {
+            Placement::InStore => None,
+            Placement::WholeImage(start) => start.as_ref(),
+        }
+    }
 }
 
 fn whole_image_fetches<'a>(
     release: &Release,
     images: &[(&'a PartitionName, &Image)],
-    super_layouts: Vec<Fetch<'a>>,
+    super_layouts: Vec<(RemoteFile, Destination<'a>)>,
     published: &PublishedRelease,
+    kept: &KeptImages,
 ) -> Result<Vec<Fetch<'a>>, ReleaseFilesError> {
     let whole = images.iter().filter_map(|&(partition, image)| {
         let file = match image {
@@ -350,12 +312,12 @@ fn whole_image_fetches<'a>(
             }),
             Image::Built(_) | Image::Stock { .. } => return None,
         };
-        Some(file.map(|file| Fetch {
-            file,
-            to: image_destination(partition, image),
-        }))
+        Some(file.map(|file| (file, image_destination(partition, image))))
     });
-    whole.chain(super_layouts.into_iter().map(Ok)).collect()
+    whole
+        .chain(super_layouts.into_iter().map(Ok))
+        .map(|listed| listed.map(|(file, to)| Fetch::whole_image(file, to, kept)))
+        .collect()
 }
 
 fn image_destination<'a>(partition: &'a PartitionName, image: &Image) -> Destination<'a> {
@@ -374,9 +336,10 @@ async fn fetch_whole_images(
     picked: &PickedReleaseFiles,
 ) -> Result<(), ReleaseFilesError> {
     for fetch in fetches {
-        storage
-            .create_file(&fetch.to.name.to_string(), fetch.to.size)
-            .await?;
+        let (len, file) = fetch
+            .stored_start()
+            .map_or((0, &fetch.file), |start| (start.len, &start.file));
+        prepare_stored_image(storage, &fetch.to, len, file).await?;
     }
     let total = kept_bytes + fetches.iter().map(|fetch| fetch.to.size).sum::<u64>();
     let page = storage.clone();
@@ -394,67 +357,161 @@ async fn fetch_all(
     picked: &PickedReleaseFiles,
     arrived: ArrivedBytes,
 ) -> Result<(), ReleaseFilesError> {
-    let mut started = Vec::new();
+    let mut begun_fetches = Vec::new();
     for fetch in fetches {
         let arrival = arrived.file(fetch.to.size);
         if let Some(file) = picked.file(&fetch.file) {
             file.copy_to(storage, &fetch.to, &arrival)?;
         } else {
-            let started_fetch = start_fetch(storage, &fetch.file, &fetch.to, arrival.clone())?;
-            started.push((fetch, arrival, started_fetch));
+            let begun = begin_fetch(storage, fetch, arrival.clone())?;
+            begun_fetches.push((fetch, begun, arrival));
         }
     }
-    for (fetch, arrival, started_fetch) in started {
-        let mut file = fetch.file.clone();
-        let mut found = received(&file, started_fetch).await?;
-        if let Some(object) = file.lfs_object()
-            && found == lfs_pointer_facts(&fetch.to)
-        {
-            found = received(&object, start_fetch(storage, &object, &fetch.to, arrival)?).await?;
-            file = object;
-        }
-        let (found_size, found) = found;
-        if found_size != fetch.to.size || found != fetch.to.sha256 {
-            return Err(ReleaseFilesError::FileDiffers(Box::new(FileDifference {
-                file,
-                listed: fetch.to.sha256,
-                listed_size: fetch.to.size,
-                found,
-                found_size,
-            })));
-        }
+    for (fetch, begun, arrival) in begun_fetches {
+        finish_fetch(storage, fetch, begun, arrival).await?;
     }
     Ok(())
 }
 
-fn start_fetch(
-    storage: &Storage,
-    file: &RemoteFile,
-    to: &Destination<'_>,
-    arrival: FileArrival,
-) -> Result<(FileDigest, Download), HostFailure> {
-    let digest = FileDigest::new(arrival);
-    let download = storage.start_download(
-        &file.address(),
-        &to.name.to_string(),
-        to.offset,
-        to.size,
-        &digest,
-    )?;
-    Ok((digest, download))
+/// A download of `file` into the stored file of a fetch.
+struct BegunFetch {
+    file: RemoteFile,
+    digest: FileDigest,
+    download: Download,
 }
 
-async fn received(
-    file: &RemoteFile,
-    (digest, download): (FileDigest, Download),
-) -> Result<(u64, Sha256Digest), ReleaseFilesError> {
-    match download.end().await? {
-        Transfer::Received { value } => Ok((value, digest.digest())),
-        Transfer::Failed { failure } => Err(ReleaseFilesError::Fetch {
-            file: file.clone(),
-            failure,
-        }),
+impl BegunFetch {
+    fn start(
+        storage: &Storage,
+        file: RemoteFile,
+        to: &Destination<'_>,
+        digest: FileDigest,
+    ) -> Result<Self, ReleaseFilesError> {
+        let target = DownloadTarget {
+            name: &to.name.to_string(),
+            offset: to.offset,
+            size: to.size,
+        };
+        let download = storage.start_download(&file.address(), &target, &digest)?;
+        Ok(Self {
+            file,
+            digest,
+            download,
+        })
     }
+
+    /// The size and the SHA-256 of the file that the download received.
+    async fn received(self) -> Result<(u64, Sha256Digest), ReleaseFilesError> {
+        match self.download.end().await? {
+            Transfer::Received { value } => Ok((value, self.digest.digest())),
+            Transfer::Failed { failure } => Err(ReleaseFilesError::Fetch {
+                file: self.file,
+                failure,
+            }),
+        }
+    }
+}
+
+/// Starts `fetch` after the start of its image that an earlier run stored, where there is one.
+fn begin_fetch(
+    storage: &Storage,
+    fetch: &Fetch<'_>,
+    arrival: FileArrival,
+) -> Result<BegunFetch, ReleaseFilesError> {
+    let Some(start) = fetch.stored_start() else {
+        return BegunFetch::start(
+            storage,
+            fetch.file.clone(),
+            &fetch.to,
+            FileDigest::new(arrival),
+        );
+    };
+    // fetch_whole_images sized the stored image to its stored start.
+    let name = fetch.to.name.to_string();
+    let stored = SourceBody::new(Rc::new(storage.open_stored(&name)?));
+    let digest = FileDigest::of_stored_start(arrival, &stored)
+        .map_err(|source| ReleaseFilesError::Stored { name, source })?;
+    BegunFetch::start(storage, start.file.clone(), &fetch.to, digest)
+}
+
+/// Waits for `begun` and checks the file it received against the listing of `fetch`. A fetch
+/// whose stored bytes the host cannot continue, and a Git LFS pointer in place of the listed file,
+/// start the fetch again from byte 0.
+async fn finish_fetch(
+    storage: &Storage,
+    fetch: &Fetch<'_>,
+    begun: BegunFetch,
+    arrival: FileArrival,
+) -> Result<(), ReleaseFilesError> {
+    let begun = if fetch.stored_start().is_some() {
+        match resume_outcome(begun.received().await, &fetch.to)? {
+            ResumeOutcome::Complete => return Ok(()),
+            ResumeOutcome::FetchFromStart => {
+                restart_fetch(storage, fetch, fetch.file.clone(), arrival.clone()).await?
+            }
+        }
+    } else {
+        begun
+    };
+    let mut file = begun.file.clone();
+    let mut found = begun.received().await?;
+    if let Some(object) = file.lfs_object()
+        && found == lfs_pointer_facts(&fetch.to)
+    {
+        found = restart_fetch(storage, fetch, object.clone(), arrival)
+            .await?
+            .received()
+            .await?;
+        file = object;
+    }
+    let (found_size, found) = found;
+    if found_size != fetch.to.size || found != fetch.to.sha256 {
+        return Err(ReleaseFilesError::FileDiffers(Box::new(FileDifference {
+            file,
+            listed: fetch.to.sha256,
+            listed_size: fetch.to.size,
+            found,
+            found_size,
+        })));
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ResumeOutcome {
+    Complete,
+    FetchFromStart,
+}
+
+/// Reads what a fetch that continued stored bytes found. A range that the host refuses, and bytes
+/// that do not make up the listed file, mean that the host cannot continue the stored bytes, so
+/// the fetch starts again from byte 0. Every other failure stays the failure of the fetch.
+fn resume_outcome(
+    found: Result<(u64, Sha256Digest), ReleaseFilesError>,
+    to: &Destination<'_>,
+) -> Result<ResumeOutcome, ReleaseFilesError> {
+    match found {
+        Ok(found) if found == (to.size, to.sha256) => Ok(ResumeOutcome::Complete),
+        Ok(_) => Ok(ResumeOutcome::FetchFromStart),
+        Err(ReleaseFilesError::Fetch { failure, .. }) if failure.refuses_range() => {
+            Ok(ResumeOutcome::FetchFromStart)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Starts `fetch` again from byte 0 of `file`. A whole image first drops its stored bytes, so that
+/// its length again counts the bytes that `file` served from the start.
+async fn restart_fetch(
+    storage: &Storage,
+    fetch: &Fetch<'_>,
+    file: RemoteFile,
+    arrival: FileArrival,
+) -> Result<BegunFetch, ReleaseFilesError> {
+    if let Placement::WholeImage(_) = fetch.placement {
+        prepare_stored_image(storage, &fetch.to, 0, &file).await?;
+    }
+    BegunFetch::start(storage, file, &fetch.to, FileDigest::new(arrival))
 }
 
 fn lfs_pointer_facts(to: &Destination<'_>) -> (u64, Sha256Digest) {
@@ -597,21 +654,21 @@ fn split_store_files<'s, 'a: 's>(
                 path,
                 to,
             }),
-            Origin::Source { source, path } => fetches.push(Fetch {
-                file: RemoteFile::Source {
+            Origin::Source { source, path } => fetches.push(Fetch::in_store(
+                RemoteFile::Source {
                     source: release.git_repository(source).clone(),
                     path: path.clone(),
                 },
                 to,
-            }),
-            Origin::FreeBytes { partition } => fetches.push(Fetch {
-                file: published.asset(ReleaseFile::FreeBytes(partition))?,
+            )),
+            Origin::FreeBytes { partition } => fetches.push(Fetch::in_store(
+                published.asset(ReleaseFile::FreeBytes(partition))?,
                 to,
-            }),
-            Origin::Delta { sha256 } => fetches.push(Fetch {
-                file: published.asset(ReleaseFile::Delta(sha256))?,
+            )),
+            Origin::Delta { sha256 } => fetches.push(Fetch::in_store(
+                published.asset(ReleaseFile::Delta(sha256))?,
                 to,
-            }),
+            )),
         }
     }
     Ok((stock_files, fetches))
@@ -702,13 +759,87 @@ fn open_store<'s, 'a>(
     NamedStore { store, name }: NamedStore<'s, 'a>,
 ) -> Result<OpenedStore<'s, 'a>, ReleaseFilesError> {
     let name = name.to_string();
-    let source = match HostSource::open(storage.file(&name)?) {
-        Ok(source) => source,
-        Err(source) => return Err(ReleaseFilesError::Stored { name, source }),
-    };
     Ok(OpenedStore {
         store,
+        source: Rc::new(storage.open_stored(&name)?),
         name,
-        source: Rc::new(source),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use byte_io::SourceError;
+
+    use super::*;
+    use crate::host::HostFailure;
+    use crate::retry::TransferFailure;
+
+    const IMAGE: &[u8] = b"super image";
+
+    fn listed() -> Destination<'static> {
+        Destination {
+            name: StoredName::SuperEmpty,
+            offset: 0,
+            size: to_len(IMAGE.len()),
+            sha256: Sha256Digest::of(IMAGE),
+        }
+    }
+
+    fn failed_fetch(status: u16) -> ReleaseFilesError {
+        ReleaseFilesError::Fetch {
+            file: RemoteFile::Asset {
+                release: "1".to_owned(),
+                name: "super_empty.img".to_owned(),
+                address: "https://release.example/super_empty.img".to_owned(),
+            },
+            failure: TransferFailure::Status {
+                status,
+                retry_after: None,
+            },
+        }
+    }
+
+    #[test]
+    fn a_resume_that_ends_in_the_listed_file_completes_the_fetch() {
+        let found = Ok((listed().size, listed().sha256));
+        assert_eq!(
+            resume_outcome(found, &listed()).ok(),
+            Some(ResumeOutcome::Complete)
+        );
+    }
+
+    #[test]
+    fn a_resume_that_ends_in_other_bytes_fetches_from_byte_0() {
+        let found = Ok((listed().size, Sha256Digest::of(b"other image")));
+        assert_eq!(
+            resume_outcome(found, &listed()).ok(),
+            Some(ResumeOutcome::FetchFromStart)
+        );
+    }
+
+    #[test]
+    fn a_resume_whose_range_the_host_refuses_fetches_from_byte_0() {
+        assert_eq!(
+            resume_outcome(Err(failed_fetch(416)), &listed()).ok(),
+            Some(ResumeOutcome::FetchFromStart)
+        );
+    }
+
+    #[test]
+    fn a_resume_that_fails_in_any_other_way_returns_its_failure() {
+        let failures = [
+            failed_fetch(404),
+            ReleaseFilesError::Page(HostFailure::contract_violation(
+                "download must give a result",
+            )),
+            ReleaseFilesError::Stored {
+                name: "super_empty.img".to_owned(),
+                source: SourceError::BodyChanged,
+            },
+        ];
+        for failure in failures {
+            let shown = failure.to_string();
+            assert!(resume_outcome(Err(failure), &listed()).is_err(), "{shown}");
+        }
+    }
 }

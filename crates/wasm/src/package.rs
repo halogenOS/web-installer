@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use crate::host::HostFailure;
 use crate::host_source::HostSource;
 use crate::package_failure::PackageFailure;
-use crate::page::{ChunkCompressors, PackageFile, PackagePage, Storage, package_in_page_storage};
+use crate::page::{ChunkCompressors, PackageFile, PackagePage, Storage};
 use crate::progress::{Progress, ReleasePlan, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::release_images::{ImagesFor, StoredName, store_checked_images};
@@ -44,17 +44,7 @@ async fn run(
         &release,
         ImagesFor::Package,
     )));
-    let stored_package = package_in_page_storage(&page)
-        .map_err(PackageFailure::Page)?
-        .then_some(&release.parts().package);
-    store_checked_images(
-        storage,
-        &release,
-        &published,
-        ImagesFor::Package,
-        stored_package,
-    )
-    .await?;
+    store_checked_images(storage, &release, &published, ImagesFor::Package).await?;
     write_package(storage, &release, page).await?;
     let _removed_or_left_for_next_run: Result<(), HostFailure> = storage.remove_all_files().await;
     storage.report(&Progress::PackageSaved);

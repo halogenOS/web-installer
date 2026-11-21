@@ -66,7 +66,16 @@ export type TransferResult<T> =
 export interface FileDigest {
   restart(): void;
   update(piece: Uint8Array): void;
+  // How many bytes of the file the digest covers, which is where the file goes on.
+  received(): number;
   free(): void;
+}
+
+// The bytes of a stored file that a download fills.
+export interface DownloadTarget {
+  name: string;
+  offset: number;
+  size: number;
 }
 
 export interface RangeArrival {
@@ -115,13 +124,10 @@ export type ReleaseFetch =
 export interface StoragePage extends ReleaseSite {
   keepFiles(names: string[]): Promise<KeptFile[]>;
   createFile(name: string, size: number): Promise<void>;
-  download(
-    address: string,
-    name: string,
-    offset: number,
-    size: number,
-    digest: FileDigest,
-  ): Promise<TransferResult<number>>;
+  // Writes each byte that the host sends at the place of the target that the digest has received up to, hands it to
+  // the digest, and asks the host only for the bytes past that place. A digest that already covers the first bytes of
+  // the target makes the download continue them.
+  download(address: string, target: DownloadTarget, digest: FileDigest): Promise<TransferResult<number>>;
   downloadRange(
     address: string,
     name: string,
@@ -138,7 +144,6 @@ export interface StoragePage extends ReleaseSite {
   pickedFiles(): Promise<PickedPageFile[]>;
   removeFile(name: string): Promise<void>;
   removeAllFiles(): Promise<void>;
-  freeStorage(): Promise<number>;
   report(progress: Progress): void;
 }
 
@@ -158,7 +163,6 @@ export type ChunkOperationKind = (typeof ChunkOperationKind)[keyof typeof ChunkO
 export interface PackagePage extends StoragePage {
   writePackage(bytes: Uint8Array<ArrayBuffer>): Promise<void>;
   closePackage(): Promise<void>;
-  packageInPageStorage(): boolean;
   chunkCompressors(): number;
   compressChunk(kind: ChunkOperationKind, chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array>;
 }

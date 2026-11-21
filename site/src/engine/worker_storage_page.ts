@@ -8,6 +8,7 @@ import { FetchedReleaseSite } from "../remote/release_site.ts";
 import type { BodySink, ReportRetry } from "../remote/transfer.ts";
 import { InstallStore } from "../store/install_store.ts";
 import type {
+  DownloadTarget,
   FileDigest,
   KeptFile,
   PageFile,
@@ -69,29 +70,24 @@ export class WorkerStoragePage implements StoragePage {
 
   async download(
     address: string,
-    name: string,
-    offset: number,
-    size: number,
+    { name, offset, size }: DownloadTarget,
     digest: FileDigest,
   ): Promise<TransferResult<number>> {
     const file = this.#store.file(name);
-    let received = 0;
     const sink: BodySink<number> = {
       begin: (response) => {
-        if (response.status === PARTIAL_CONTENT) return;
-        received = 0;
-        digest.restart();
+        if (response.status !== PARTIAL_CONTENT) digest.restart();
       },
       chunk: (bytes) => {
-        digest.update(bytes);
+        const received = digest.received();
         file.writeAt(offset + received, bytes.subarray(0, Math.max(0, size - received)));
-        received += bytes.length;
+        digest.update(bytes);
         return true;
       },
-      end: () => Promise.resolve(received),
+      end: () => Promise.resolve(digest.received()),
     };
     try {
-      return await this.#site.fetch(address, sink, () => headersForMissingBytes(received, size));
+      return await this.#site.fetch(address, sink, () => headersForMissingBytes(digest.received(), size));
     } finally {
       digest.free();
     }
@@ -169,10 +165,6 @@ export class WorkerStoragePage implements StoragePage {
 
   removeAllFiles(): Promise<void> {
     return this.#store.removeAll();
-  }
-
-  freeStorage(): Promise<number> {
-    return this.#store.freeStorage();
   }
 
   report(progress: Progress): void {

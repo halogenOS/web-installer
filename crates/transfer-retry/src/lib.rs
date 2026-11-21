@@ -49,6 +49,14 @@ impl fmt::Display for TransferFailure {
 
 impl Error for TransferFailure {}
 
+impl TransferFailure {
+    /// Whether the host has no bytes for the range that the request asked for.
+    #[must_use]
+    pub fn refuses_range(&self) -> bool {
+        matches!(self, Self::Status { status, .. } if *status == StatusCode::RANGE_NOT_SATISFIABLE)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Pause {
     Exactly(Duration),
