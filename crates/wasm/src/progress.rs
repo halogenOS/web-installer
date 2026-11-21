@@ -4,10 +4,10 @@
 use release::{GitRepository, Image, PartitionName, Release, Source, Step, StockPackage};
 use serde::Serialize;
 
+use crate::images_for::ImagesFor;
 use crate::page_failure::PageFailure;
 use crate::phone_check_report::PhoneCheckReport;
 use crate::picked_files::{AskedFile, AskedFiles};
-use crate::release_images::ImagesFor;
 
 #[derive(Debug, Serialize)]
 #[serde(

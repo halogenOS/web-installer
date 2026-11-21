@@ -13,7 +13,7 @@ import { pageStopped } from "../engine/install_failure.ts";
 import { InstallSession } from "../engine/install_session.ts";
 import { WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
 import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine.ts";
-import { askToKeepStoredFiles } from "../store/install_store.ts";
+import { requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
 import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS, STEP_OF_STAGE } from "./install_steps.ts";
@@ -171,7 +171,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   async function saveZip(): Promise<void> {
     const release = chosen.value;
     if (release === undefined) return;
-    askToKeepStoredFiles();
+    void requestPersistentStorage();
     const choice = await choosePackageFile(window, release.build);
     switch (choice.kind) {
       case FileChoice.Cancelled:
@@ -206,7 +206,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   }
 
   function chooseFlashOverUsb(): void {
-    askToKeepStoredFiles();
+    void requestPersistentStorage();
     goToPhone();
   }
 

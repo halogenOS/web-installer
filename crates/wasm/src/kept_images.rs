@@ -14,8 +14,8 @@ use sha256::Sha256Digest;
 use crate::host_sink::HostSink;
 use crate::page::{KeptFile, Storage};
 use crate::release_files_failure::ReleaseFilesError;
-use crate::release_images::{Destination, StoredName};
 use crate::remote_file::RemoteFile;
+use crate::stored_files::{Destination, StoredFileUnreadable, StoredName, create_stored_file};
 
 /// The images that an earlier run stored and this run asks for again.
 pub(crate) struct KeptImages(BTreeMap<String, KeptImage>);
@@ -131,7 +131,7 @@ fn recorded_address(
     let record = storage.open_stored(&name)?;
     let bytes = record
         .read_up_to(0, record.len())
-        .map_err(|source| ReleaseFilesError::Stored { name, source })?;
+        .map_err(|source| StoredFileUnreadable { name, source })?;
     Ok(serde_json::from_slice::<ImageStartRecord>(&bytes)
         .ok()
         .filter(|record| record.sha256 == image.sha256)
@@ -146,18 +146,18 @@ pub(crate) async fn prepare_stored_image(
     len: u64,
     file: &RemoteFile,
 ) -> Result<(), ReleaseFilesError> {
-    storage.create_file(&to.name.to_string(), len).await?;
+    create_stored_file(storage, &to.name.to_string(), len).await?;
     let name = StoredName::StartRecord(&to.name).to_string();
     let record = serde_json::to_vec(&ImageStartRecord {
         sha256: to.sha256,
         address: file.address(),
     })
     .expect("serde_json writes a digest and a text");
-    storage.create_file(&name, 0).await?;
+    create_stored_file(storage, &name, 0).await?;
     let mut sink = HostSink::open(storage.file_from(&name, 0)?)?;
     sink.write_all(&record)
         .and_then(|()| sink.flush())
-        .map_err(|source| ReleaseFilesError::StoreWrite { name, source })
+        .map_err(|source| ReleaseFilesError::store_write(&name, source))
 }
 
 fn stored_digest(storage: &Storage, name: &str) -> Result<Sha256Digest, ReleaseFilesError> {
@@ -165,9 +165,11 @@ fn stored_digest(storage: &Storage, name: &str) -> Result<Sha256Digest, ReleaseF
         &SourceBody::new(Rc::new(storage.open_stored(name)?)),
         &mut Scratch::new(READ_PIECE_LEN),
     )
-    .map_err(|source| ReleaseFilesError::Stored {
-        name: name.to_owned(),
-        source,
+    .map_err(|source| {
+        ReleaseFilesError::Stored(StoredFileUnreadable {
+            name: name.to_owned(),
+            source,
+        })
     })
 }
 

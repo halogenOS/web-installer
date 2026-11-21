@@ -8,12 +8,13 @@ use std::rc::Rc;
 use byte_io::{ByteSource, CopyError, READ_PIECE_LEN, Scratch, SourceBody, to_len, visit_pieces};
 
 use crate::arrived_bytes::FileArrival;
+use crate::file_fetches::Fetch;
 use crate::host_sink::HostSink;
 use crate::page::Storage;
 use crate::picked_files::{AskedFile, AskedFiles, PickedFileCheck, pick_files};
 use crate::release_files_failure::ReleaseFilesError;
-use crate::release_images::{Destination, Fetch};
 use crate::remote_file::RemoteFile;
+use crate::stored_files::Destination;
 
 #[derive(Default)]
 pub(crate) struct PickedReleaseFiles(BTreeMap<String, PickedReleaseFile>);
@@ -88,10 +89,6 @@ impl PickedReleaseFile {
         arrival: &FileArrival,
     ) -> Result<(), ReleaseFilesError> {
         let stored = to.name.to_string();
-        let store_write = |source| ReleaseFilesError::StoreWrite {
-            name: stored.clone(),
-            source,
-        };
         let mut sink = HostSink::open(storage.file_from(&stored, to.offset)?)?;
         let _copied: u64 = visit_pieces(
             &SourceBody::new(Rc::clone(&self.source)),
@@ -107,8 +104,9 @@ impl PickedReleaseFile {
                 name: self.name.clone(),
                 source,
             },
-            CopyError::Sink(source) => store_write(source),
+            CopyError::Sink(source) => ReleaseFilesError::store_write(&stored, source),
         })?;
-        sink.flush().map_err(store_write)
+        sink.flush()
+            .map_err(|source| ReleaseFilesError::store_write(&stored, source))
     }
 }

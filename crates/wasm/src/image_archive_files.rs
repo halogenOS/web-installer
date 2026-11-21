@@ -17,8 +17,8 @@ use crate::page::Storage;
 use crate::picked_files::{AskedFile, AskedFiles, PickedFileCheck, pick_files};
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
-use crate::release_images::StoredName;
 use crate::stock_files::StockFile;
+use crate::stored_files::{StoredName, create_stored_file};
 
 pub(crate) struct StockArchive {
     pub(crate) source: SourceIndex,
@@ -46,7 +46,7 @@ impl StockPart {
 
     /// The page checks a picked part when the person picks it, and a part read by range image by
     /// image, as the bytes of each image arrive.
-    fn is_checked(&self) -> bool {
+    fn is_picked(&self) -> bool {
         self.download.is_none()
     }
 }
@@ -77,7 +77,9 @@ pub(crate) async fn open_image_archive(
             continue;
         }
         if storage.can_read_by_range(part.address.as_str()).await? {
-            opened.extend([(index, open_ranged_part(storage, source, index, part).await?)]);
+            let remote = open_ranged_part(storage, part)?;
+            let stored = store_ranged_part(storage, source, index, part.clone()).await?;
+            opened.extend([(index, (stored, remote))]);
         } else {
             let host = part.address.host();
             let (indexes, awaited): (Vec<usize>, Vec<AskedFile<'_>>) = parts
@@ -105,7 +107,7 @@ pub(crate) async fn open_image_archive(
     }
     let (parts, header_sources): (Vec<StockPart>, Vec<Rc<dyn ByteSource>>) =
         opened.into_values().unzip();
-    if parts.iter().all(StockPart::is_checked) {
+    if parts.iter().all(StockPart::is_picked) {
         storage.report(&Progress::StockFirmwareChecked);
     }
     let archive = ImageArchive::open(header_sources.into_iter().map(SourceCursor::new).collect())
@@ -117,17 +119,14 @@ pub(crate) async fn open_image_archive(
     })
 }
 
-async fn open_ranged_part(
+fn open_ranged_part(
     storage: &Storage,
-    source: SourceIndex,
-    index: usize,
     part: &StockPackage,
-) -> Result<(StockPart, Rc<dyn ByteSource>), ReleaseFilesError> {
+) -> Result<Rc<dyn ByteSource>, ReleaseFilesError> {
     let remote = HostSource::open(storage.remote_file(part.address.as_str(), part.size)?).map_err(
         |source| ReleaseFilesError::ImageArchive(Box::new(ArchiveError::Read(source.into()))),
     )?;
-    let stored = store_ranged_part(storage, source, index, part.clone()).await?;
-    Ok((stored, Rc::new(remote)))
+    Ok(Rc::new(remote))
 }
 
 async fn store_ranged_part(
@@ -141,7 +140,7 @@ async fn store_ranged_part(
         part: index,
     }
     .to_string();
-    storage.create_file(&stored, part.size).await?;
+    create_stored_file(storage, &stored, part.size).await?;
     Ok(StockPart {
         bytes: Rc::new(storage.open_stored(&stored)?),
         download: Some(PartDownload {
@@ -180,7 +179,7 @@ pub(crate) async fn read_archive_files<'a>(
             done += image_files
                 .copy_file(file.path.as_str(), file.to.sha256, &mut sink)
                 .map_err(|error| match error {
-                    CopyFileError::Sink(source) => ReleaseFilesError::StoreWrite { name, source },
+                    CopyFileError::Sink(source) => ReleaseFilesError::store_write(&name, source),
                     CopyFileError::Package(error) => ReleaseFilesError::StockImageFile(error),
                 })?;
             storage.report(&progress(done));
@@ -198,10 +197,8 @@ pub(crate) async fn unpack_image(
     name: &str,
     built: &PartitionName,
 ) -> Result<HostSource, ReleaseFilesError> {
-    storage
-        .create_file(name, archive.image_len(partition)?)
-        .await?;
-    if archive.parts.iter().all(|part| part.download.is_none()) {
+    create_stored_file(storage, name, archive.image_len(partition)?).await?;
+    if archive.parts.iter().all(StockPart::is_picked) {
         write_image(storage, name, built, |sink, progress| {
             archive
                 .archive
@@ -210,7 +207,7 @@ pub(crate) async fn unpack_image(
     } else {
         extract_from_ranges(storage, archive, partition, name, built).await?;
     }
-    storage.open_stored(name)
+    Ok(storage.open_stored(name)?)
 }
 
 pub(crate) fn write_image(
@@ -219,10 +216,6 @@ pub(crate) fn write_image(
     built: &PartitionName,
     extraction: impl FnOnce(&mut dyn Write, &mut dyn FnMut(Decoded)) -> Result<u64, ArchiveError>,
 ) -> Result<(), ReleaseFilesError> {
-    let store_write = |source| ReleaseFilesError::StoreWrite {
-        name: name.to_owned(),
-        source,
-    };
     let mut sink = HostSink::open(storage.file_from(name, 0)?)?;
     let mut shown = ShownPercent::default();
     let _written: u64 = extraction(&mut sink, &mut |decoded| {
@@ -235,8 +228,9 @@ pub(crate) fn write_image(
         }
     })
     .map_err(|error| match error {
-        ArchiveError::Write(source) => store_write(source),
+        ArchiveError::Write(source) => ReleaseFilesError::store_write(name, source),
         error => ReleaseFilesError::ImageArchive(Box::new(error)),
     })?;
-    sink.flush().map_err(store_write)
+    sink.flush()
+        .map_err(|source| ReleaseFilesError::store_write(name, source))
 }

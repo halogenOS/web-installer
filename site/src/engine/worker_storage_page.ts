@@ -17,6 +17,7 @@ import type {
   PickedPageFile,
   Progress,
   RangeArrival,
+  RangeDownloadTarget,
   StoragePage,
   TransferResult,
 } from "../wasm/contract.ts";
@@ -95,9 +96,7 @@ export class WorkerStoragePage implements StoragePage {
 
   async downloadRange(
     address: string,
-    name: string,
-    offset: number,
-    length: number,
+    { name, offset, length }: RangeDownloadTarget,
     arrival: RangeArrival,
   ): Promise<TransferResult<number>> {
     const file = this.#store.file(name);

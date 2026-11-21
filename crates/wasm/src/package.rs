@@ -12,13 +12,14 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
-use crate::host_source::HostSource;
+use crate::images_for::ImagesFor;
 use crate::package_failure::PackageFailure;
 use crate::page::{ChunkCompressors, PackageFile, PackagePage, Storage};
 use crate::progress::{Progress, ReleasePlan, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
-use crate::release_images::{ImagesFor, StoredName, store_checked_images};
+use crate::release_images::store_checked_images;
 use crate::releases::read_release_of_tag;
+use crate::stored_files::StoredName;
 
 /// Builds the OTA package of the release tagged `release_tag`, writes it to the file that `page`
 /// opens and reports the progress to `page`.
@@ -63,7 +64,7 @@ async fn write_package(
     let mut ota_package = OtaPackage::new(package, &operations).map_err(package_failure)?;
     let compressors = ChunkCompressors::new(page.clone());
     let mut out = PackageOutput {
-        file: PackageFile::new(page),
+        file: PackageFile::new(page).map_err(PackageFailure::Page)?,
         storage,
         package,
         digest: RunningDigest::default(),
@@ -125,10 +126,8 @@ fn open_payload_images(
         .map(|(partition, image)| {
             let name = StoredName::Image(partition).to_string();
             let source = storage
-                .file(&name)
-                .map_err(Into::into)
-                .and_then(HostSource::open)
-                .map_err(|source| ReleaseFilesError::Stored { name, source })?;
+                .open_stored(&name)
+                .map_err(ReleaseFilesError::from)?;
             Ok(PayloadImage {
                 partition: partition.clone(),
                 source: Rc::new(source),
@@ -152,7 +151,7 @@ impl PackageOutput<'_> {
         self.file
             .write(bytes)
             .await
-            .map_err(PackageFailure::FileWrite)?;
+            .map_err(|source| PackageFailure::of_file_write(self.file.stored_name(), source))?;
         self.digest.update(bytes);
         self.written += to_len(bytes.len());
         let total = self.package.size;
@@ -175,6 +174,10 @@ impl PackageOutput<'_> {
                 found_size: self.written,
             });
         }
-        self.file.close().await.map_err(PackageFailure::FileClose)
+        let stored_name = self.file.stored_name().map(str::to_owned);
+        self.file
+            .close()
+            .await
+            .map_err(|failure| PackageFailure::of_file_close(stored_name.as_deref(), failure))
     }
 }

@@ -17,8 +17,8 @@ use crate::page::Storage;
 use crate::picked_files::{AskedFiles, PickedFileCheck, pick_files};
 use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
-use crate::release_images::Destination;
 use crate::retry::{TransferFailure, pause_before_retry_millis};
+use crate::stored_files::Destination;
 
 pub(crate) enum OpenedFirmware {
     OtaPackage(OpenedPackage),
@@ -133,7 +133,7 @@ async fn read_package_files<'a>(
             ) {
                 Ok(len) => break len,
                 Err(CopyFileError::Sink(source)) => {
-                    return Err(ReleaseFilesError::StoreWrite { name, source });
+                    return Err(ReleaseFilesError::store_write(&name, source));
                 }
                 Err(CopyFileError::Package(error)) => error,
             };

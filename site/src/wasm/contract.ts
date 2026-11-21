@@ -78,6 +78,13 @@ export interface DownloadTarget {
   size: number;
 }
 
+// Bytes at the same offsets in the remote file and in the stored file.
+export interface RangeDownloadTarget {
+  name: string;
+  offset: number;
+  length: number;
+}
+
 export interface RangeArrival {
   restart(): void;
   take(piece: Uint8Array): number;
@@ -128,13 +135,7 @@ export interface StoragePage extends ReleaseSite {
   // the digest, and asks the host only for the bytes past that place. A digest that already covers the first bytes of
   // the target makes the download continue them.
   download(address: string, target: DownloadTarget, digest: FileDigest): Promise<TransferResult<number>>;
-  downloadRange(
-    address: string,
-    name: string,
-    offset: number,
-    length: number,
-    arrival: RangeArrival,
-  ): Promise<TransferResult<number>>;
+  downloadRange(address: string, target: RangeDownloadTarget, arrival: RangeArrival): Promise<TransferResult<number>>;
   file(name: string): PageFile;
   fileFrom(name: string, offset: number): PageSink;
   canReadByRange(address: string): Promise<boolean>;
@@ -163,6 +164,7 @@ export type ChunkOperationKind = (typeof ChunkOperationKind)[keyof typeof ChunkO
 export interface PackagePage extends StoragePage {
   writePackage(bytes: Uint8Array<ArrayBuffer>): Promise<void>;
   closePackage(): Promise<void>;
+  storedPackageName(): string | undefined;
   chunkCompressors(): number;
   compressChunk(kind: ChunkOperationKind, chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array>;
 }

@@ -34,6 +34,11 @@ impl HostFailure {
         Self::of_parts(Some(COMPRESSION_FAILED.to_owned()), Some(message.into()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn storage_full(message: impl Into<String>) -> Self {
+        Self::of_parts(Some(QUOTA_EXCEEDED.to_owned()), Some(message.into()))
+    }
+
     pub(crate) fn of_exception(thrown: &JsValue) -> Self {
         let field = |key: &str| {
             Reflect::get(thrown, &JsValue::from_str(key))
@@ -56,7 +61,7 @@ impl HostFailure {
         error
     }
 
-    pub(crate) fn of_parts(name: Option<String>, message: Option<String>) -> Self {
+    fn of_parts(name: Option<String>, message: Option<String>) -> Self {
         Self {
             name: name.unwrap_or_else(|| UNNAMED_FAILURE.to_owned()),
             message: message.unwrap_or_default(),
@@ -160,10 +165,7 @@ mod tests {
     use super::*;
 
     fn quota_failure() -> HostFailure {
-        HostFailure::of_parts(
-            Some(QUOTA_EXCEEDED.to_owned()),
-            Some("no room left".to_owned()),
-        )
+        HostFailure::storage_full("no room left")
     }
 
     #[test]

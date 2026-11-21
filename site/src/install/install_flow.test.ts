@@ -213,10 +213,15 @@ test("the step follows the phase, and the stage of the run while the run goes on
 test("saving the zip requests persistent storage and runs the release into the chosen file, and the page shows a leave prompt until the run ends", async (context) => {
   const { flow, page, workers, files } = flowOnPage(context);
   const chosen = await files.root.getFileHandle("chosen.zip", { create: true });
-  page.showSaveFilePicker = () => Promise.resolve(chosen);
+  const requestsBeforeDialog: number[] = [];
+  page.showSaveFilePicker = () => {
+    requestsBeforeDialog.push(files.persistRequests);
+    return Promise.resolve(chosen);
+  };
   await flow.start();
   assert.equal(page.asksBeforeLeaving(), false);
   await flow.saveZip();
+  assert.deepEqual(requestsBeforeDialog, [1]);
   assert.equal(files.persistRequests, 1);
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.method.value, InstallMethod.Zip);
@@ -225,6 +230,16 @@ test("saving the zip requests persistent storage and runs the release into the c
   assert.equal(start.file, chosen);
   assert.equal(start.releaseTag, RELEASE.tag);
   assert.equal(page.asksBeforeLeaving(), true);
+});
+
+test("saving the zip without a chosen release requests no persistent storage and starts nothing", async (context) => {
+  const { flow, engine, workers, files } = flowOnPage(context);
+  engine.answerListing = () => Promise.resolve(listed(RELEASE, OTHER_RELEASE));
+  await flow.start();
+  await flow.saveZip();
+  assert.equal(files.persistRequests, 0);
+  assert.equal(flow.phase.value, Phase.Choosing);
+  assert.deepEqual(workers.all, []);
 });
 
 test("a zip saved into a file chosen in the save dialog ends the run without a stored zip to hand over", async (context) => {

@@ -6,15 +6,18 @@ import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 
 export class WorkerPackagePage extends WorkerStoragePage implements PackagePage {
   readonly #file: FileSystemWritableFileStream;
+  readonly #storedName: string | undefined;
   readonly #compressors: CompressionPorts;
 
   constructor(
     ports: StoragePorts,
     file: FileSystemWritableFileStream,
+    storedName: string | undefined,
     compressors: CompressionPorts,
   ) {
     super(ports);
     this.#file = file;
+    this.#storedName = storedName;
     this.#compressors = compressors;
   }
 
@@ -24,6 +27,10 @@ export class WorkerPackagePage extends WorkerStoragePage implements PackagePage 
 
   closePackage(): Promise<void> {
     return this.#file.close();
+  }
+
+  storedPackageName(): string | undefined {
+    return this.#storedName;
   }
 
   chunkCompressors(): number {

@@ -9,7 +9,9 @@ import {
   provideOriginPrivateFiles,
   readStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
-import { InstallStore, createPackageFile } from "./install_store.ts";
+import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
+import { provideGlobal } from "../browser_doubles/globals.ts";
+import { InstallStore, createPackageFile, requestPersistentStorage, storedPackageName } from "./install_store.ts";
 
 
 function isQuotaExceeded(failure: unknown): failure is DOMException {
@@ -143,4 +145,29 @@ test("a package file is the only file in a folder of its own in page storage", a
   assert.ok(folder !== undefined);
   assert.deepEqual(path, [folder, "second.zip"]);
   assert.deepEqual(await entryNames(await files.root.getDirectoryHandle(folder)), ["second.zip"]);
+});
+
+test("a package file has a stored name only when page storage holds it", async (context) => {
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  const inside = await files.root.getFileHandle("inside.zip", { create: true });
+  const outside = await new OriginPrivateFiles(ROOMY_QUOTA).root.getFileHandle("outside.zip", { create: true });
+  assert.equal(await storedPackageName(inside), "inside.zip");
+  assert.equal(await storedPackageName(outside), undefined);
+});
+
+function provideStorageRejectingPersist(context: TestContext, rejection: Error): void {
+  const storage: Pick<StorageManager, "persist"> = { persist: () => Promise.reject(rejection) };
+  provideGlobal(context, navigator, "storage", storage);
+}
+
+test("a request for persistent storage that the browser rejects as the Storage Standard does ends as a refusal", async (context) => {
+  provideStorageRejectingPersist(context, new TypeError("The page has no storage."));
+  await requestPersistentStorage();
+  await waitForEventLoopTurn();
+});
+
+test("any other failure of a request for persistent storage is rethrown", async (context) => {
+  const failure = new Error("The browser broke.");
+  provideStorageRejectingPersist(context, failure);
+  await assert.rejects(requestPersistentStorage(), failure);
 });

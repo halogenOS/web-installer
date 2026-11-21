@@ -10,14 +10,15 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host_link::{LinkFailure, PageLink};
-use crate::host_source::HostSource;
+use crate::images_for::ImagesFor;
 use crate::install_failure::InstallError;
 use crate::page::{InstallPage, OpenFailure, Page};
 use crate::phone_check_failure::PhoneUnfit;
 use crate::phone_check_report::PhoneCheckReport;
 use crate::progress::{Progress, ReleasePlan};
-use crate::release_images::{ImagesFor, StoredName, store_checked_images};
+use crate::release_images::store_checked_images;
 use crate::releases::read_release_of_tag;
+use crate::stored_files::StoredName;
 
 /// Checks the phone that the page opens, stores the images of the release tagged `release_tag`,
 /// installs them and reports the progress to `page`.
@@ -70,7 +71,11 @@ struct StoredImages {
 
 impl StoredImages {
     fn open(&self, name: &str) -> Result<Rc<dyn ByteSource>, SourceError> {
-        Ok(Rc::new(HostSource::open(self.page.file(name)?)?))
+        let stored = self
+            .page
+            .open_stored(name)
+            .map_err(|unreadable| unreadable.source)?;
+        Ok(Rc::new(stored))
     }
 }
 

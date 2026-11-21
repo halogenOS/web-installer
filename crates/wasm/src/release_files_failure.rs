@@ -16,6 +16,7 @@ use crate::host::HostFailure;
 use crate::page_failure::{PageFailure, REPORT_DEFECT};
 use crate::remote_file::RemoteFile;
 use crate::retry::TransferFailure;
+use crate::stored_files::StoredFileUnreadable;
 
 pub(crate) const FREE_STORAGE: &str =
     "Free space on this computer, or leave private browsing if you are using it, then try again.";
@@ -57,10 +58,7 @@ pub(crate) enum ReleaseFilesError {
     RangeEndedEarly(RangeEndedEarly),
     StockImageFile(Box<PackageError>),
     FileDiffers(Box<FileDifference>),
-    Stored {
-        name: String,
-        source: SourceError,
-    },
+    Stored(StoredFileUnreadable),
     StoreWrite {
         name: String,
         source: io::Error,
@@ -153,14 +151,10 @@ pub(crate) fn wrong_digest_failure(name: &str, found: Sha256Digest) -> PageFailu
 }
 
 impl ReleaseFilesError {
-    // Creating a store, a stock part, a built image or an unpacked stock image gives it its full
-    // size, so a refused resize is a refused write of that file. A whole image that the page
-    // fetches keeps only its stored bytes at creation and grows as its bytes arrive, so its
-    // download reports a full storage instead.
-    pub(crate) fn store_write(name: &str, failure: HostFailure) -> Self {
+    pub(crate) fn store_write(name: &str, source: impl Into<io::Error>) -> Self {
         Self::StoreWrite {
             name: name.to_owned(),
-            source: failure.into(),
+            source: source.into(),
         }
     }
 
@@ -171,7 +165,7 @@ impl ReleaseFilesError {
                 FREE_STORAGE
             }
             Self::Page(_)
-            | Self::Stored { .. }
+            | Self::Stored(_)
             | Self::StoreWrite { .. }
             | Self::ReleasesFetch { .. }
             | Self::RangeEndedEarly(_) => RELOAD,
@@ -252,9 +246,7 @@ impl fmt::Display for ReleaseFilesError {
                      SHA-256 {listed}. The file has {found_size} bytes with SHA-256 {found}"
                 )
             }
-            Self::Stored { name, source } => {
-                write!(f, "The stored file {name} cannot be read: {source}")
-            }
+            Self::Stored(unreadable) => write!(f, "{unreadable}"),
             Self::StoreWrite { name, source } => {
                 write!(f, "The stored file {name} cannot be written: {source}")
             }
@@ -285,7 +277,8 @@ impl Error for ReleaseFilesError {
             Self::Page(source) => Some(source),
             Self::Release { source, .. } => Some(source),
             Self::ReleasesUnreadable { source } => Some(source),
-            Self::Stored { source, .. } | Self::PickedRead { source, .. } => Some(source),
+            Self::Stored(unreadable) => unreadable.source(),
+            Self::PickedRead { source, .. } => Some(source),
             Self::StoreWrite { source, .. } => Some(source),
             Self::StockPackage { source, .. } | Self::StockImageFile(source) => Some(source),
             Self::ImageArchive(source) => Some(source),
@@ -308,37 +301,21 @@ impl From<HostFailure> for ReleaseFilesError {
     }
 }
 
+impl From<StoredFileUnreadable> for ReleaseFilesError {
+    fn from(unreadable: StoredFileUnreadable) -> Self {
+        Self::Stored(unreadable)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn refused(message: &str) -> HostFailure {
-        HostFailure::of_parts(
-            Some("QuotaExceededError".to_owned()),
-            Some(message.to_owned()),
-        )
-    }
-
-    #[test]
-    fn a_refused_write_of_a_stored_file_names_the_file_and_asks_for_free_space() {
-        let error = ReleaseFilesError::StoreWrite {
-            name: "system.img".to_owned(),
-            source: refused("No space available for this operation.").into(),
-        };
-
-        assert_eq!(
-            error.to_string(),
-            "The stored file system.img cannot be written: QuotaExceededError: No space \
-             available for this operation."
-        );
-        assert_eq!(error.next_step(), FREE_STORAGE);
-    }
 
     #[test]
     fn a_refused_resize_of_a_stored_file_names_the_file_and_asks_for_free_space() {
         let error = ReleaseFilesError::store_write(
             "system.img",
-            refused(
+            HostFailure::storage_full(
                 "Failed to execute 'truncate' on 'FileSystemSyncAccessHandle': No space \
                  available for this operation.",
             ),
@@ -351,5 +328,23 @@ mod tests {
              operation."
         );
         assert_eq!(error.next_step(), FREE_STORAGE);
+    }
+
+    #[test]
+    fn a_stored_file_that_cannot_be_opened_names_the_file_and_asks_for_a_reload() {
+        let error = ReleaseFilesError::from(StoredFileUnreadable {
+            name: "boot.img".to_owned(),
+            source: SourceError::Host {
+                name: "NotFoundError".to_owned(),
+                message: "A requested file or directory could not be found.".to_owned(),
+            },
+        });
+
+        assert_eq!(
+            error.to_string(),
+            "The stored file boot.img cannot be read: the host failed the read: NotFoundError: \
+             A requested file or directory could not be found."
+        );
+        assert_eq!(error.next_step(), RELOAD);
     }
 }

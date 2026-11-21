@@ -233,7 +233,7 @@ test("a range download asks for its range and stores the bytes the engine takes 
   const { page, sent } = pageOnHost(context, servedFile(IMAGE));
   const arrival = new ArrivalDouble(3);
   await page.createFile("stock.7z", 6);
-  assert.deepEqual(await page.downloadRange(IMAGE_HREF, "stock.7z", 2, 4, arrival), {
+  assert.deepEqual(await page.downloadRange(IMAGE_HREF, { name: "stock.7z", offset: 2, length: 4 }, arrival), {
     kind: TransferEnd.Received,
     value: 3,
   });
@@ -252,7 +252,7 @@ test("a range download broken in the middle starts the range and the arrival aga
   );
   const arrival = new ArrivalDouble(4);
   await page.createFile("stock.7z", 4);
-  assert.deepEqual(await page.downloadRange(IMAGE_HREF, "stock.7z", 0, 4, arrival), {
+  assert.deepEqual(await page.downloadRange(IMAGE_HREF, { name: "stock.7z", offset: 0, length: 4 }, arrival), {
     kind: TransferEnd.Received,
     value: 4,
   });

@@ -42,6 +42,20 @@ pub(crate) enum PackageFailure {
 }
 
 impl PackageFailure {
+    pub(crate) fn of_file_write(stored_name: Option<&str>, source: io::Error) -> Self {
+        match stored_name {
+            Some(name) => Self::Files(ReleaseFilesError::store_write(name, source)),
+            None => Self::FileWrite(source),
+        }
+    }
+
+    pub(crate) fn of_file_close(stored_name: Option<&str>, failure: HostFailure) -> Self {
+        match stored_name {
+            Some(name) => Self::Files(ReleaseFilesError::store_write(name, failure)),
+            None => Self::FileClose(failure),
+        }
+    }
+
     pub(crate) fn to_page_failure(&self) -> JsValue {
         page_failure(self, self.next_step())
     }
@@ -120,5 +134,39 @@ impl Error for PackageFailure {
 impl From<ReleaseFilesError> for PackageFailure {
     fn from(failure: ReleaseFilesError) -> Self {
         Self::Files(failure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::release_files_failure::FREE_STORAGE;
+
+    fn quota_exceeded() -> io::Error {
+        HostFailure::storage_full("No space available for this operation.").into()
+    }
+
+    #[test]
+    fn a_zip_in_page_storage_that_cannot_be_written_names_the_file_and_asks_for_free_space() {
+        let error = PackageFailure::of_file_write(Some("pong.zip"), quota_exceeded());
+
+        assert_eq!(
+            error.to_string(),
+            "The stored file pong.zip cannot be written: QuotaExceededError: No space available \
+             for this operation."
+        );
+        assert_eq!(error.next_step(), FREE_STORAGE);
+    }
+
+    #[test]
+    fn a_chosen_zip_file_that_cannot_be_written_asks_for_another_place() {
+        let error = PackageFailure::of_file_write(None, quota_exceeded());
+
+        assert_eq!(
+            error.to_string(),
+            "The zip cannot be written into the chosen file: QuotaExceededError: No space \
+             available for this operation."
+        );
+        assert_eq!(error.next_step(), CHOOSE_OTHER_PLACE);
     }
 }

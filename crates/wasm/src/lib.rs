@@ -18,15 +18,18 @@
 
 mod archive_ranges;
 mod arrived_bytes;
+mod built_images;
 mod carrier;
 mod chunk_compression;
 mod file_digest;
+mod file_fetches;
 mod github_releases;
 mod host;
 mod host_link;
 mod host_sink;
 mod host_source;
 mod image_archive_files;
+mod images_for;
 mod install;
 mod install_failure;
 mod kept_images;
@@ -48,6 +51,7 @@ mod releases;
 mod remote_file;
 mod retry;
 mod stock_files;
+mod stored_files;
 
 pub use chunk_compression::compress_chunk;
 pub use file_digest::FileDigest;

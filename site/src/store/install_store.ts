@@ -97,9 +97,18 @@ export async function createPackageFile(name: string): Promise<FileSystemFileHan
   return (await emptyDirectory(PACKAGE_DIRECTORY)).getFileHandle(name, { create: true });
 }
 
-// The run does not wait for the result of the request. A write that the browser refuses stops the run.
-export function askToKeepStoredFiles(): void {
-  void navigator.storage.persist();
+export async function storedPackageName(file: FileSystemFileHandle): Promise<string | undefined> {
+  return (await (await navigator.storage.getDirectory()).resolve(file)) === null ? undefined : file.name;
+}
+
+// The run goes on whatever the browser answers. persist() rejects only with a TypeError, where the page gets no storage
+// at all: https://storage.spec.whatwg.org/#dom-storagemanager-persist (checked 2026-11-21).
+export async function requestPersistentStorage(): Promise<void> {
+  try {
+    await navigator.storage.persist();
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause;
+  }
 }
 
 export class InstallStore {

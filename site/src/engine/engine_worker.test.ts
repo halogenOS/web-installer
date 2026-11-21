@@ -241,9 +241,11 @@ function saveOnFile(
 
 test("saving a package runs the engine on the release, compresses on the given ports and writes the chosen file", async (context) => {
   const saved: string[] = [];
+  const storedNames: (string | undefined)[] = [];
   const { folder, file } = await storedPackage(context);
   const scope = saveOnFile(context, file, async (page, releaseTag) => {
     saved.push(releaseTag);
+    storedNames.push(page.storedPackageName());
     const compressedBytes = await page.compressChunk(ChunkOperationKind.ReplaceXz, new Uint8Array([1, 2, 3]));
     await page.writePackage(new Uint8Array(compressedBytes));
     await page.closePackage();
@@ -251,6 +253,7 @@ test("saving a package runs the engine on the release, compresses on the given p
   });
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved }));
   assert.deepEqual(saved, [RELEASE_TAG]);
+  assert.deepEqual(storedNames, ["package.zip"]);
   assert.deepEqual(await readStoredFile(folder, "package.zip"), new Uint8Array([3, 2, 1]));
 });
 

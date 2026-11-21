@@ -35,6 +35,7 @@ async function packageOnFile({ quota = ROOMY_QUOTA, compressionPorts = [] }: Pac
   const page = new WorkerPackagePage(
     { filesPicked: () => Promise.resolve([]), pauseBeforeRetry: () => undefined, post: () => undefined },
     await file.createWritable(),
+    undefined,
     new CompressionPorts(compressionPorts),
   );
   return { page, folder, file };

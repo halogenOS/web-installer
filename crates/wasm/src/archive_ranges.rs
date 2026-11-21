@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::arrived_bytes::ArrivedBytes;
 use crate::image_archive_files::{PartDownload, StockArchive, StockPart, write_image};
-use crate::page::{Storage, Transfer};
+use crate::page::{RangeDownloadTarget, Storage, Transfer};
 use crate::progress::{BlockDownload, BlockEdge, Progress};
 use crate::range_arrival::{RangeArrival, RangeEnd};
 use crate::release_files_failure::ReleaseFilesError;
@@ -176,13 +176,13 @@ async fn download_range(
     let len = range.end - range.start;
     let arrival = RangeArrival::new(len, arrived.file(len), walk);
     let file = RemoteFile::Stock(download.address.clone());
+    let target = RangeDownloadTarget {
+        name: &download.stored,
+        offset: range.start,
+        length: len,
+    };
     let transfer = storage
-        .start_range_download(
-            download.address.as_str(),
-            &download.stored,
-            &range,
-            &arrival,
-        )?
+        .start_range_download(download.address.as_str(), &target, &arrival)?
         .end()
         .await?;
     match transfer {
