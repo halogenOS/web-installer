@@ -3,6 +3,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, watch } from "vue";
 import logoUrl from "../../website/public/logo.png";
+import { pageEngine } from "./engine/page_engine_main.ts";
 import { Phase, useInstallFlow } from "./install/install_flow.ts";
 import { InstallStep } from "./install/install_steps.ts";
 import { phoneChecksOfStop } from "./install/run_reports.ts";
@@ -25,7 +26,7 @@ import { PRIVACY_POLICY_ADDRESS } from "./ui/privacy_policy.ts";
 import ThemeSwitch from "./ui/ThemeSwitch.vue";
 import { Stage } from "./wasm/contract.ts";
 
-const flow = useInstallFlow();
+const flow = useInstallFlow(pageEngine);
 const { phase, step, reports } = flow;
 
 const checkingPhone = computed(

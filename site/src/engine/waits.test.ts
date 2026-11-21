@@ -2,30 +2,51 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { Waits } from "./waits.ts";
 
-function settle(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
-}
+const NEVER_ABORTED = new AbortController().signal;
 
 test("every wait begun before a value comes ends with that value", async () => {
   const waits = new Waits<string>();
-  const first = waits.next();
-  const second = waits.next();
-  waits.resolveAll("pixel");
+  const first = waits.next(NEVER_ABORTED);
+  const second = waits.next(NEVER_ABORTED);
+  waits.deliver("pixel");
   assert.deepEqual(await Promise.all([first, second]), ["pixel", "pixel"]);
 });
 
-test("a wait begun after a value came ends only with the next value", async () => {
+test("a wait begun after values came ends with the latest one, and the wait after it with the next value", async () => {
   const waits = new Waits<string>();
-  waits.resolveAll("before");
+  waits.deliver("older");
+  waits.deliver("latest");
+  assert.equal(await waits.next(NEVER_ABORTED), "latest");
   let ended: string | undefined;
-  void waits.next().then((value) => {
+  void waits.next(NEVER_ABORTED).then((value) => {
     ended = value;
   });
-  await settle();
+  await waitForEventLoopTurn();
   assert.equal(ended, undefined);
-  waits.resolveAll("after");
-  await settle();
-  assert.equal(ended, "after");
+  waits.deliver("next");
+  await waitForEventLoopTurn();
+  assert.equal(ended, "next");
+});
+
+test("a wait whose signal aborts rejects, and the value that comes after goes to the next wait", async () => {
+  const waits = new Waits<string>();
+  const choiceGivenUp = new AbortController();
+  const givenUp = waits.next(choiceGivenUp.signal);
+  choiceGivenUp.abort();
+  await assert.rejects(failWhenIdle(givenUp), { name: "AbortError" });
+  waits.deliver("pixel");
+  assert.equal(await waits.next(NEVER_ABORTED), "pixel");
+});
+
+test("a wait on a signal aborted before it begins rejects and leaves every value to the next wait", async () => {
+  const waits = new Waits<string>();
+  waits.deliver("kept");
+  await assert.rejects(waits.next(AbortSignal.abort()), { name: "AbortError" });
+  assert.equal(await waits.next(NEVER_ABORTED), "kept");
+  await assert.rejects(waits.next(AbortSignal.abort()), { name: "AbortError" });
+  waits.deliver("later");
+  assert.equal(await waits.next(NEVER_ABORTED), "later");
 });

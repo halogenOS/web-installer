@@ -5,7 +5,8 @@ import { FetchedReleaseSite } from "../remote/release_site.ts";
 import { RequestScheduler, monotonicMilliseconds } from "../remote/request_scheduler.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
 import type { InstallFailure, ReleasesToChoose } from "../wasm/contract.ts";
-import init, {
+import type init from "../wasm/web_installer_wasm.js";
+import type {
   listReleases,
   pauseBeforeRetry,
   phoneProblemFailure,
@@ -13,11 +14,12 @@ import init, {
 } from "../wasm/web_installer_wasm.js";
 import { isInstallFailure } from "./install_failure.ts";
 
-let engine: Promise<WebAssembly.Exports> | undefined;
-
-function loadEngine(): Promise<WebAssembly.Exports> {
-  engine ??= init();
-  return engine;
+export interface PageEngineExports {
+  init: typeof init;
+  listReleases: typeof listReleases;
+  pauseBeforeRetry: typeof pauseBeforeRetry;
+  phoneProblemFailure: typeof phoneProblemFailure;
+  saveDialogFailure: typeof saveDialogFailure;
 }
 
 export const ListingEnd = { Listed: "listed", Failed: "failed" } as const;
@@ -26,30 +28,35 @@ export type Listing =
   | ({ kind: typeof ListingEnd.Listed } & ReleasesToChoose)
   | { kind: typeof ListingEnd.Failed; failure: InstallFailure };
 
-export async function listPublishedReleases(
-  linkedTag: string | undefined,
-  reportRetry: ReportRetry,
-): Promise<Listing> {
-  await loadEngine();
-  const site = new FetchedReleaseSite(
-    pauseBeforeRetry,
-    reportRetry,
-    new RequestScheduler(monotonicMilliseconds),
-  );
-  try {
-    return { kind: ListingEnd.Listed, ...(await listReleases(site, linkedTag)) };
-  } catch (cause) {
-    if (isInstallFailure(cause)) return { kind: ListingEnd.Failed, failure: cause };
-    throw cause;
+export class PageEngine {
+  readonly #engine: PageEngineExports;
+
+  constructor(engine: PageEngineExports) {
+    this.#engine = engine;
   }
-}
 
-export async function failureOfPhoneProblem(problem: PhoneProblem): Promise<InstallFailure> {
-  await loadEngine();
-  return phoneProblemFailure(problem);
-}
+  async listPublishedReleases(linkedTag: string | undefined, reportRetry: ReportRetry): Promise<Listing> {
+    await this.#engine.init();
+    const site = new FetchedReleaseSite(
+      this.#engine.pauseBeforeRetry,
+      reportRetry,
+      new RequestScheduler(monotonicMilliseconds),
+    );
+    try {
+      return { kind: ListingEnd.Listed, ...(await this.#engine.listReleases(site, linkedTag)) };
+    } catch (cause) {
+      if (isInstallFailure(cause)) return { kind: ListingEnd.Failed, failure: cause };
+      throw cause;
+    }
+  }
 
-export async function failureOfSaveDialog(): Promise<InstallFailure> {
-  await loadEngine();
-  return saveDialogFailure();
+  async failureOfPhoneProblem(problem: PhoneProblem): Promise<InstallFailure> {
+    await this.#engine.init();
+    return this.#engine.phoneProblemFailure(problem);
+  }
+
+  async failureOfSaveDialog(): Promise<InstallFailure> {
+    await this.#engine.init();
+    return this.#engine.saveDialogFailure();
+  }
 }

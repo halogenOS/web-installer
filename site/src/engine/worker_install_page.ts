@@ -14,7 +14,7 @@ import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 export interface WorkerPorts extends StoragePorts {
   findUsb: () => UsbSystem;
   phone: PhoneId;
-  phoneChosenAgain: () => Promise<PhoneId>;
+  phoneChosenAgain: (signal: AbortSignal) => Promise<PhoneId>;
 }
 
 interface OpenPhone {
@@ -52,11 +52,16 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
     if (open === undefined) throw new Error("The phone was reopened before it was opened.");
     await open.link.close();
     const phone = this.#phone;
-    this.#phone = await Promise.race([
-      open.watch.returned().then(() => phone),
-      this.#ports.phoneChosenAgain(),
-    ]);
-    open.watch.stop();
+    const choiceGivenUp = new AbortController();
+    try {
+      this.#phone = await Promise.race([
+        open.watch.returned().then(() => phone),
+        this.#ports.phoneChosenAgain(choiceGivenUp.signal),
+      ]);
+    } finally {
+      choiceGivenUp.abort();
+      open.watch.stop();
+    }
     return this.openPhone();
   }
 

@@ -4,10 +4,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DeviceStep,
-  UsbDeviceDouble,
+  OTHER_PHONE,
+  OTHER_PHONE_ID,
+  PHONE_ID,
   UsbSystemDouble,
-  fastbootConfiguration,
-  type DeviceIds,
+  fastbootPhone,
 } from "../browser_doubles/web_usb.ts";
 import {
   PhoneNotReleased,
@@ -17,49 +18,35 @@ import {
   type PhoneId,
   type UsbSystem,
 } from "../device/usb.ts";
-import { OpeningKind, type PageLink, type PhoneOpening } from "../wasm/contract.ts";
+import { linkOf } from "../engine_doubles/contract_fixtures.ts";
+import { OpeningKind } from "../wasm/contract.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
+import { Waits } from "./waits.ts";
 import { WorkerInstallPage } from "./worker_install_page.ts";
-
-const PHONE: DeviceIds = { vendorId: 0x18d1, productId: 0x4ee0, serialNumber: "707317ab" };
-const PHONE_ID: PhoneId = { vendorId: PHONE.vendorId, productId: PHONE.productId, serialNumber: "707317ab" };
-const OTHER_PHONE: DeviceIds = { ...PHONE, serialNumber: "1b2c3d4e" };
-const OTHER_PHONE_ID: PhoneId = { ...PHONE_ID, serialNumber: "1b2c3d4e" };
-
-function fastbootPhone(ids: DeviceIds = PHONE): UsbDeviceDouble {
-  return new UsbDeviceDouble(ids, { configurations: [fastbootConfiguration(1, 0)], configurationValue: 1 });
-}
-
-function settle(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
-}
 
 interface PageOnUsb {
   page: WorkerInstallPage;
   posted: WorkerMessage[];
   choosePhone: (phone: PhoneId) => void;
+  choiceSignals: AbortSignal[];
 }
 
 function pageOnUsb(findUsb: () => UsbSystem): PageOnUsb {
   const posted: WorkerMessage[] = [];
-  let choosePhone: (phone: PhoneId) => void = () => undefined;
-  const chosen = new Promise<PhoneId>((resolve) => {
-    choosePhone = resolve;
-  });
+  const phonesChosenAgain = new Waits<PhoneId>();
+  const choiceSignals: AbortSignal[] = [];
   const page = new WorkerInstallPage({
     findUsb,
     phone: PHONE_ID,
-    phoneChosenAgain: () => chosen,
+    phoneChosenAgain: (choiceGivenUp) => {
+      choiceSignals.push(choiceGivenUp);
+      return phonesChosenAgain.next(choiceGivenUp);
+    },
     filesPicked: () => Promise.resolve([]),
     pauseBeforeRetry: () => undefined,
     post: (message) => posted.push(message),
   });
-  return { page, posted, choosePhone };
-}
-
-function linkOf(opening: PhoneOpening): PageLink {
-  assert.ok(OpeningKind.Opened in opening);
-  return opening[OpeningKind.Opened];
+  return { page, posted, choosePhone: (phone) => phonesChosenAgain.deliver(phone), choiceSignals };
 }
 
 test("opening a plugged phone opens a link to it", async () => {
@@ -89,21 +76,24 @@ test("a phone cannot be reopened before it was opened", async () => {
   await assert.rejects(page.reopenPhone(), /reopened before it was opened/);
 });
 
-test("reopening closes the link, waits for the phone to come back and opens it again under one watch", async () => {
+test("a phone that comes back by itself is opened again under one watch, and the wait for a phone choice ends", async () => {
   const phone = fastbootPhone();
   const usb = new UsbSystemDouble([phone]);
-  const { page } = pageOnUsb(() => usb);
+  const { page, choiceSignals } = pageOnUsb(() => usb);
   linkOf(await page.openPhone());
   const watching = usb.listenerCount;
   const reopened = page.reopenPhone();
-  await settle();
-  assert.equal(phone.opened, false);
+  await phone.closed();
   usb.unplug(phone);
   const returned = fastbootPhone();
   usb.plug(returned);
   await linkOf(await reopened).send(new Uint8Array([2]));
   assert.deepEqual(returned.sent.map(({ bytes }) => [...bytes]), [[2]]);
   assert.equal(usb.listenerCount, watching);
+  assert.deepEqual(
+    choiceSignals.map(({ aborted }) => aborted),
+    [true],
+  );
 });
 
 test("a phone chosen again while the page waits is the phone that opens", async () => {

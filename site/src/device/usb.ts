@@ -348,7 +348,9 @@ export class PhoneWatch {
   readonly #onConnect: UsbConnectionListener = ({ device }) => {
     if (!hasId(device, this.#id)) return;
     this.#listed = true;
-    if (this.#hasReturned) for (const resume of this.#waiting) resume();
+    if (!this.#hasReturned) return;
+    for (const resume of this.#waiting) resume();
+    this.#waiting.clear();
   };
 
   private constructor(usb: UsbSystem, id: PhoneId) {
@@ -371,18 +373,11 @@ export class PhoneWatch {
     return this.#left && this.#listed;
   }
 
-  async returned(): Promise<void> {
-    if (this.#hasReturned) return;
-    let resume = (): void => undefined;
-    const ended = new Promise<void>((resolve) => {
-      resume = resolve;
+  returned(): Promise<void> {
+    if (this.#hasReturned) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#waiting.add(resolve);
     });
-    this.#waiting.add(resume);
-    try {
-      await ended;
-    } finally {
-      this.#waiting.delete(resume);
-    }
   }
 
   stop(): void {

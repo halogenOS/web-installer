@@ -4,13 +4,13 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import {
   OriginPrivateFiles,
+  ROOMY_QUOTA,
   entryNames,
   provideOriginPrivateFiles,
   readStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
 import { InstallStore, createPackageFile } from "./install_store.ts";
 
-const ROOMY = 1 << 20;
 
 function isQuotaExceeded(failure: unknown): failure is DOMException {
   return failure instanceof DOMException && failure.name === "QuotaExceededError";
@@ -54,7 +54,7 @@ function storeWithFolder(context: TestContext, quota: number): StoreInPageStorag
 }
 
 test("a created file has the asked size, and its bytes read back as written", async (context) => {
-  const { store, folder } = storeWithFolder(context, ROOMY);
+  const { store, folder } = storeWithFolder(context, ROOMY_QUOTA);
   await store.create("boot.img", 6);
   const file = store.file("boot.img");
   file.writeAt(2, new Uint8Array([1, 2]));
@@ -78,7 +78,7 @@ test("a write fails as full storage when its bytes do not fit", async (context) 
 });
 
 test("a read past the end of a stored file fails as not readable", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY);
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
   await store.create("boot.img", 4);
   assert.throws(
     () => store.file("boot.img").read(2, 3),
@@ -87,7 +87,7 @@ test("a read past the end of a stored file fails as not readable", async (contex
 });
 
 test("a sink writes each piece after the one before, starting at its offset", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY);
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
   await store.create("super.img", 6);
   const sink = store.file("super.img").sinkFrom(1);
   assert.equal(sink.write(new Uint8Array([1, 2])), 2);
@@ -97,12 +97,12 @@ test("a sink writes each piece after the one before, starting at its offset", as
 });
 
 test("a file that was not created or kept is no file of the store", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY);
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
   assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
 });
 
 test("keeping files keeps the listed files with their sizes and removes every other entry of the folder", async (context) => {
-  const files = provideOriginPrivateFiles(context, ROOMY);
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const folder = await folderOfStore(files);
   await writeFile(folder, "boot.img", new Uint8Array([1, 2, 3]));
   await writeFile(folder, "vendor.img", new Uint8Array([4, 5]));
@@ -114,7 +114,7 @@ test("keeping files keeps the listed files with their sizes and removes every ot
 });
 
 test("a removed file is closed and gone from the folder and from the store", async (context) => {
-  const { store, folder } = storeWithFolder(context, ROOMY);
+  const { store, folder } = storeWithFolder(context, ROOMY_QUOTA);
   await store.create("boot.img", 2);
   await store.create("dtbo.img", 2);
   await store.remove("boot.img");
@@ -123,7 +123,7 @@ test("a removed file is closed and gone from the folder and from the store", asy
 });
 
 test("removing all files closes them and removes the folder of the store, and leaves other entries in page storage", async (context) => {
-  const files = provideOriginPrivateFiles(context, ROOMY);
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   await files.root.getDirectoryHandle("other", { create: true });
   const store = new InstallStore();
   await store.create("boot.img", 2);
@@ -134,7 +134,7 @@ test("removing all files closes them and removes the folder of the store, and le
 });
 
 test("a package file is the only file in a folder of its own in page storage", async (context) => {
-  const files = provideOriginPrivateFiles(context, ROOMY);
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   await createPackageFile("first.zip");
   const file = await createPackageFile("second.zip");
   const path = await files.root.resolve(file);

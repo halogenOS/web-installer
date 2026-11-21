@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
+import { BytesFile, provideFileReaderSync } from "../browser_doubles/file_reader_sync.ts";
+import {
+  ROOMY_QUOTA,
+  fileUnlocked,
+  provideOriginPrivateFiles,
+  readStoredFile,
+  writeStoredFile,
+} from "../browser_doubles/origin_private_files.ts";
+import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
+import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
+import { CompressionEngineDouble, compressionWorkerPort } from "../engine_doubles/compression_worker_double.ts";
+import { RELEASE_TAG, linkOf } from "../engine_doubles/contract_fixtures.ts";
+import {
+  AskedFiles,
+  ChunkOperationKind,
+  Stage,
+  type InstallFailure,
+  type InstallPage,
+  type PackagePage,
+  type Progress,
+} from "../wasm/contract.ts";
+import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
+import {
+  PageMessageKind,
+  UnreadableMessageError,
+  WorkerMessageKind,
+  type PageMessage,
+  type WorkerMessage,
+} from "./messages.ts";
+
+const NAMED_FAILURE: InstallFailure = {
+  cause: "The release does not include a build for this phone.",
+  nextStep: "Pick another release.",
+};
+const STORED = new Uint8Array([9, 9, 9]);
+
+function progress(reported: Progress): WorkerMessage {
+  return { kind: WorkerMessageKind.Progress, progress: reported };
+}
+
+// A failure that the engine does not name comes to the page with the thrown text in its cause. The rest of the failure
+// is text for people, so the test does not compare it.
+function assertStoppedBy(message: WorkerMessage, thrown: string): void {
+  assert.ok(message.kind === WorkerMessageKind.Failed);
+  assert.ok(message.failure.cause.includes(thrown), message.failure.cause);
+}
+
+class EngineWorkerScopeDouble extends WorkerScopeDouble<WorkerMessage> implements EngineWorkerScope {
+  readonly navigator: object;
+
+  constructor(usb: UsbSystemDouble) {
+    super();
+    this.navigator = { usb };
+  }
+}
+
+interface EngineStandIns {
+  init?: () => Promise<WebAssembly.Exports>;
+  install?: (page: InstallPage, releaseTag: string) => Promise<void>;
+  savePackage?: (page: PackagePage, releaseTag: string) => Promise<void>;
+}
+
+function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): EngineWorkerScopeDouble {
+  const scope = new EngineWorkerScopeDouble(usb);
+  const engine: EngineWorkerExports = {
+    init: standIns.init ?? (() => Promise.resolve({})),
+    install: standIns.install ?? (() => Promise.reject(new Error("The test does not run an install."))),
+    savePackage: standIns.savePackage ?? (() => Promise.reject(new Error("The test does not save a package."))),
+    pauseBeforeRetry: () => undefined,
+  };
+  runEngineWorker(scope, engine);
+  return scope;
+}
+
+function install(): PageMessage {
+  return { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG };
+}
+
+test("an install loads the engine, then runs it on the release and on the phone chosen on the page", async () => {
+  const phone = fastbootPhone();
+  let loaded = false;
+  const ran: { loaded: boolean; releaseTag: string }[] = [];
+  const scope = workerOnUsb(new UsbSystemDouble([phone]), {
+    init: () => {
+      loaded = true;
+      return Promise.resolve({});
+    },
+    install: async (page, releaseTag) => {
+      ran.push({ loaded, releaseTag });
+      await linkOf(await page.openPhone()).send(new Uint8Array([1]));
+      page.report({ stage: Stage.Done });
+    },
+  });
+  scope.receive(install());
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(ran, [{ loaded: true, releaseTag: RELEASE_TAG }]);
+  assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[1]]);
+});
+
+test("a page message that the worker cannot read makes the worker throw, and no run starts", async () => {
+  let runs = 0;
+  const scope = workerOnUsb(new UsbSystemDouble([]), {
+    install: () => {
+      runs += 1;
+      return Promise.resolve();
+    },
+  });
+  assert.throws(() => {
+    scope.receive({ kind: PageMessageKind.Install, releaseTag: RELEASE_TAG });
+  }, UnreadableMessageError);
+  await waitForEventLoopTurn();
+  assert.equal(runs, 0);
+});
+
+test("an install failure from the engine goes to the page as it is", async () => {
+  const scope = workerOnUsb(new UsbSystemDouble([]), { install: () => Promise.reject(NAMED_FAILURE) });
+  scope.receive(install());
+  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+});
+
+test("any other failure, also one while the engine loads, goes to the page as a stopped page", async () => {
+  const thrown = new TypeError("The engine cannot read the page.");
+  const failedRun = workerOnUsb(new UsbSystemDouble([]), { install: () => Promise.reject(thrown) });
+  const failedLoad = workerOnUsb(new UsbSystemDouble([]), { init: () => Promise.reject(thrown) });
+  failedRun.receive(install());
+  failedLoad.receive(install());
+  assertStoppedBy(await failedRun.nextPosted(), thrown.message);
+  assertStoppedBy(await failedLoad.nextPosted(), thrown.message);
+});
+
+test("files picked on the page while the run waits for them go to the run", async (context) => {
+  provideFileReaderSync(context);
+  const read: number[][] = [];
+  const asking = progress({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+  const scope = workerOnUsb(new UsbSystemDouble([]), {
+    install: async (page) => {
+      page.report({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+      for (const { file } of await page.pickedFiles()) read.push([...file.read(0, file.size())]);
+      page.report({ stage: Stage.Done });
+    },
+  });
+  scope.receive(install());
+  assert.deepEqual(await scope.nextPosted(), asking);
+  scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([5, 6]), "stock.zip")] });
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(read, [[5, 6]]);
+});
+
+test("files picked on the page before the run asks for them go to its next ask", async (context) => {
+  provideFileReaderSync(context);
+  const picked: string[] = [];
+  const scope = workerOnUsb(new UsbSystemDouble([]), {
+    install: async (page) => {
+      picked.push(...(await page.pickedFiles()).map(({ name }) => name));
+      page.report({ stage: Stage.Done });
+    },
+  });
+  scope.receive(install());
+  scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([1]), "older.zip")] });
+  scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([1]), "stock.zip")] });
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(picked, ["stock.zip"]);
+});
+
+test("a phone chosen again on the page before the run reopens the phone is the phone that the run reopens", async () => {
+  const phone = fastbootPhone();
+  const other = fastbootPhone(OTHER_PHONE);
+  const scope = workerOnUsb(new UsbSystemDouble([phone, other]), {
+    install: async (page) => {
+      linkOf(await page.openPhone());
+      await linkOf(await page.reopenPhone()).send(new Uint8Array([3]));
+      page.report({ stage: Stage.Done });
+    },
+  });
+  scope.receive(install());
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[3]]);
+});
+
+test("a phone chosen again after the phone came back by itself is the phone that the next reopen opens", async () => {
+  const phone = fastbootPhone();
+  const other = fastbootPhone(OTHER_PHONE);
+  const usb = new UsbSystemDouble([phone, other]);
+  const scope: EngineWorkerScopeDouble = workerOnUsb(usb, {
+    install: async (page) => {
+      linkOf(await page.openPhone());
+      const reopened = page.reopenPhone();
+      await phone.closed();
+      usb.unplug(phone);
+      usb.plug(fastbootPhone());
+      linkOf(await reopened);
+      scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
+      await linkOf(await page.reopenPhone()).send(new Uint8Array([4]));
+      page.report({ stage: Stage.Done });
+    },
+  });
+  scope.receive(install());
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[4]]);
+});
+
+interface StoredPackage {
+  folder: FileSystemDirectoryHandle;
+  file: FileSystemFileHandle;
+}
+
+// The file holds STORED before the save starts.
+async function storedPackage(context: TestContext): Promise<StoredPackage> {
+  const folder = provideOriginPrivateFiles(context, ROOMY_QUOTA).root;
+  const file = await folder.getFileHandle("package.zip", { create: true });
+  await writeStoredFile(file, STORED);
+  return { folder, file };
+}
+
+function saveOnFile(
+  context: TestContext,
+  file: FileSystemFileHandle,
+  savePackage: (page: PackagePage, releaseTag: string) => Promise<void>,
+): EngineWorkerScopeDouble {
+  const compressionPorts = [compressionWorkerPort(context, new CompressionEngineDouble())];
+  const scope = workerOnUsb(new UsbSystemDouble([]), {
+    // An open port could still deliver a message, so the event loop of the test can become idle only once the ports
+    // close.
+    savePackage: async (page, releaseTag) => {
+      try {
+        await savePackage(page, releaseTag);
+      } finally {
+        for (const port of compressionPorts) port.close();
+      }
+    },
+  });
+  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, compressionPorts });
+  return scope;
+}
+
+test("saving a package runs the engine on the release, compresses on the given ports and writes the chosen file", async (context) => {
+  const saved: string[] = [];
+  const { folder, file } = await storedPackage(context);
+  const scope = saveOnFile(context, file, async (page, releaseTag) => {
+    saved.push(releaseTag);
+    const compressedBytes = await page.compressChunk(ChunkOperationKind.ReplaceXz, new Uint8Array([1, 2, 3]));
+    await page.writePackage(new Uint8Array(compressedBytes));
+    await page.closePackage();
+    page.report({ stage: Stage.PackageSaved });
+  });
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved }));
+  assert.deepEqual(saved, [RELEASE_TAG]);
+  assert.deepEqual(await readStoredFile(folder, "package.zip"), new Uint8Array([3, 2, 1]));
+});
+
+test("a failed save goes to the page and aborts the package, which leaves the file as it was", async (context) => {
+  const { folder, file } = await storedPackage(context);
+  const scope = saveOnFile(context, file, async (page) => {
+    await page.writePackage(new Uint8Array([1]));
+    throw NAMED_FAILURE;
+  });
+  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  await fileUnlocked(file);
+  assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
+});
+
+test("a save whose file cannot be written goes to the page as a stopped page, and the engine does not run", async (context) => {
+  const { file } = await storedPackage(context);
+  assert.ok(file.createSyncAccessHandle !== undefined);
+  const handle = await file.createSyncAccessHandle();
+  let saves = 0;
+  const scope = workerOnUsb(new UsbSystemDouble([]), {
+    savePackage: () => {
+      saves += 1;
+      return Promise.resolve();
+    },
+  });
+  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, compressionPorts: [] });
+  assertStoppedBy(await scope.nextPosted(), "NoModificationAllowedError");
+  assert.equal(saves, 0);
+  handle.close();
+});

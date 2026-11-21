@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { browserUsb, type PhoneId } from "../device/usb.ts";
-import init, { install, pauseBeforeRetry, savePackage } from "../wasm/web_installer_wasm.js";
+import { browserUsb, type PhoneId, type UsbScope } from "../device/usb.ts";
+import type init from "../wasm/web_installer_wasm.js";
+import type { install, pauseBeforeRetry, savePackage } from "../wasm/web_installer_wasm.js";
 import type { InstallFailure } from "../wasm/contract.ts";
 import { CompressionPorts } from "./compression_ports.ts";
 import { isInstallFailure, pageStopped } from "./install_failure.ts";
 import {
   PageMessageKind,
+  UnreadableMessageError,
   WorkerMessageKind,
   readPageMessage,
   type WorkerMessage,
@@ -15,64 +17,91 @@ import { Waits } from "./waits.ts";
 import { WorkerInstallPage } from "./worker_install_page.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
 
-function post(message: WorkerMessage): void {
-  self.postMessage(message);
+export interface EngineWorkerExports {
+  init: typeof init;
+  install: typeof install;
+  savePackage: typeof savePackage;
+  pauseBeforeRetry: typeof pauseBeforeRetry;
 }
 
-const phonesChosenAgain = new Waits<PhoneId>();
-
-const filesPicked = new Waits<File[]>();
+export interface EngineWorkerScope extends UsbScope {
+  onmessage: ((event: MessageEvent<unknown>) => void) | null;
+  postMessage(message: WorkerMessage): void;
+}
 
 function failureOf(cause: unknown): InstallFailure {
   return isInstallFailure(cause) ? cause : pageStopped(String(cause));
 }
 
-async function runInstall(phone: PhoneId, releaseTag: string): Promise<void> {
-  try {
-    await init();
-    const page = new WorkerInstallPage({
-      findUsb: () => browserUsb(self),
-      phone,
-      phoneChosenAgain: () => phonesChosenAgain.next(),
-      filesPicked: () => filesPicked.next(),
-      pauseBeforeRetry,
-      post,
-    });
-    await install(page, releaseTag);
-  } catch (cause) {
-    post({ kind: WorkerMessageKind.Failed, failure: failureOf(cause) });
-  }
-}
+export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerExports): void {
+  const phonesChosenAgain = new Waits<PhoneId>();
+  const filesPicked = new Waits<File[]>();
 
-async function runSavePackage(
-  file: FileSystemFileHandle,
-  releaseTag: string,
-  compressionPorts: MessagePort[],
-): Promise<void> {
-  let page: WorkerPackagePage | undefined;
-  try {
-    await init();
-    page = new WorkerPackagePage(
-      { filesPicked: () => filesPicked.next(), pauseBeforeRetry, post },
-      await file.createWritable(),
-      new CompressionPorts(compressionPorts),
-    );
-    await savePackage(page, releaseTag);
-  } catch (cause) {
-    post({ kind: WorkerMessageKind.Failed, failure: failureOf(cause) });
-    await page?.abortPackage();
+  function post(message: WorkerMessage): void {
+    scope.postMessage(message);
   }
-}
 
-self.onmessage = (event: MessageEvent<unknown>) => {
-  const message = readPageMessage(event.data);
-  if (message?.kind === PageMessageKind.Install) {
-    void runInstall(message.phone, message.releaseTag);
-  } else if (message?.kind === PageMessageKind.SavePackage) {
-    void runSavePackage(message.file, message.releaseTag, message.compressionPorts);
-  } else if (message?.kind === PageMessageKind.PhoneChosen) {
-    phonesChosenAgain.resolveAll(message.phone);
-  } else if (message?.kind === PageMessageKind.FilesPicked) {
-    filesPicked.resolveAll(message.files);
+  async function runInstall(phone: PhoneId, releaseTag: string): Promise<void> {
+    const run = new AbortController();
+    try {
+      await engine.init();
+      const page = new WorkerInstallPage({
+        findUsb: () => browserUsb(scope),
+        phone,
+        phoneChosenAgain: (choiceGivenUp) => phonesChosenAgain.next(choiceGivenUp),
+        filesPicked: () => filesPicked.next(run.signal),
+        pauseBeforeRetry: engine.pauseBeforeRetry,
+        post,
+      });
+      await engine.install(page, releaseTag);
+    } catch (cause) {
+      post({ kind: WorkerMessageKind.Failed, failure: failureOf(cause) });
+    } finally {
+      run.abort();
+    }
   }
-};
+
+  async function runSavePackage(
+    file: FileSystemFileHandle,
+    releaseTag: string,
+    compressionPorts: MessagePort[],
+  ): Promise<void> {
+    let page: WorkerPackagePage | undefined;
+    const run = new AbortController();
+    try {
+      await engine.init();
+      page = new WorkerPackagePage(
+        { filesPicked: () => filesPicked.next(run.signal), pauseBeforeRetry: engine.pauseBeforeRetry, post },
+        await file.createWritable(),
+        new CompressionPorts(compressionPorts),
+      );
+      await engine.savePackage(page, releaseTag);
+    } catch (cause) {
+      post({ kind: WorkerMessageKind.Failed, failure: failureOf(cause) });
+      await page?.abortPackage();
+    } finally {
+      run.abort();
+    }
+  }
+
+  scope.onmessage = (event: MessageEvent<unknown>) => {
+    const message = readPageMessage(event.data);
+    if (message === undefined) {
+      throw new UnreadableMessageError("The page sent a message that the engine worker cannot read.");
+    }
+    switch (message.kind) {
+      case PageMessageKind.Install:
+        void runInstall(message.phone, message.releaseTag);
+        break;
+      case PageMessageKind.SavePackage:
+        void runSavePackage(message.file, message.releaseTag, message.compressionPorts);
+        break;
+      case PageMessageKind.PhoneChosen:
+        phonesChosenAgain.deliver(message.phone);
+        break;
+      case PageMessageKind.FilesPicked:
+        filesPicked.deliver(message.files);
+        break;
+    }
+  };
+}

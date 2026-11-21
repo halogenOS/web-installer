@@ -21,7 +21,7 @@ interface CompressionWorkers {
 function startCompressionWorkers(events: InstallEvents): CompressionWorkers {
   const channels = Array.from({ length: navigator.hardwareConcurrency }, () => new MessageChannel());
   const workers = channels.map(({ port1 }) => {
-    const worker = new Worker(new URL("./compression_worker.ts", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./compression_worker_main.ts", import.meta.url), { type: "module" });
     worker.onerror = (event) => {
       events.onCrash(event.message);
     };
@@ -53,7 +53,7 @@ export class InstallSession {
   }
 
   private constructor(events: InstallEvents, start: PageMessage, compression: CompressionWorkers) {
-    this.#worker = new Worker(new URL("./engine_worker.ts", import.meta.url), { type: "module" });
+    this.#worker = new Worker(new URL("./engine_worker_main.ts", import.meta.url), { type: "module" });
     this.#compressionWorkers = compression.workers;
     this.#worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = readWorkerMessage(event.data);

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { failWhenIdle } from "./event_loop.ts";
 import { provideGlobal } from "./globals.ts";
 
 // The steps and error names follow the File System standard, https://fs.spec.whatwg.org/ (read 2026-11-19).
@@ -82,12 +84,67 @@ class SyncHandleDouble implements FileSystemSyncAccessHandle {
   }
 }
 
+// A writable stream writes into a swap file, which replaces the file once the stream closes. Aborting the stream drops
+// the swap file.
+class WritableFileDouble extends WritableStream<FileSystemWriteChunkType> implements FileSystemWritableFileStream {
+  constructor(file: FileDouble, files: OriginPrivateFiles) {
+    const swap: Uint8Array<ArrayBuffer>[] = [];
+    let swapSize = 0;
+    const addToSwap = (chunk: FileSystemWriteChunkType): void => {
+      if (!(chunk instanceof Uint8Array)) throw new TypeError("The tests write bytes only.");
+      if (swapSize + chunk.length > files.room()) {
+        const size = String(swapSize + chunk.length);
+        throw refusal(FileSystemRefusal.QuotaExceeded, `The swap file of ${file.name} cannot grow to ${size} bytes.`);
+      }
+      swap.push(new Uint8Array(chunk));
+      swapSize += chunk.length;
+    };
+    super({
+      // A failed write errors the stream, which ends it without an abort.
+      write: (chunk) => {
+        try {
+          addToSwap(chunk);
+        } catch (failure) {
+          file.releaseWritable();
+          throw failure;
+        }
+      },
+      close: async () => {
+        file.bytes = new Uint8Array(await new Blob(swap).arrayBuffer());
+        file.releaseWritable();
+      },
+      abort: () => {
+        file.releaseWritable();
+      },
+    });
+  }
+
+  async write(data: FileSystemWriteChunkType): Promise<void> {
+    const writer = this.getWriter();
+    try {
+      await writer.write(data);
+    } finally {
+      writer.releaseLock();
+    }
+  }
+
+  seek(): Promise<void> {
+    return Promise.reject(new Error("The tests do not seek in a writable stream."));
+  }
+
+  truncate(): Promise<void> {
+    return Promise.reject(new Error("The tests do not truncate a writable stream."));
+  }
+}
+
 class FileDouble implements FileSystemFileHandle {
   readonly kind = "file";
   readonly name: string;
   bytes = new Uint8Array(0);
   readonly #files: OriginPrivateFiles;
   #locked = false;
+  #writables = 0;
+  readonly #unlockWaits: (() => void)[] = [];
 
   constructor(name: string, files: OriginPrivateFiles) {
     this.name = name;
@@ -102,24 +159,45 @@ class FileDouble implements FileSystemFileHandle {
     return Promise.resolve(new File([this.bytes], this.name));
   }
 
+  // Locks follow https://fs.spec.whatwg.org/#file-entry-lock-take (read 2026-11-21). A writable stream takes a shared
+  // lock, and the lock fails while an access handle is open. An access handle takes an exclusive lock, and the lock
+  // fails while a writable stream is open.
   createWritable(): Promise<FileSystemWritableFileStream> {
-    return Promise.reject(new Error("The tests write no stored file through a writable stream."));
+    if (this.#locked) return Promise.reject(this.#accessHandleRefusal());
+    this.#writables += 1;
+    return Promise.resolve(new WritableFileDouble(this, this.#files));
   }
 
   createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> {
-    if (this.#locked) {
-      return Promise.reject(refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} has an open access handle.`));
-    }
+    const refused = this.lockRefusal();
+    if (refused !== undefined) return Promise.reject(refused);
     this.#locked = true;
     return Promise.resolve(new SyncHandleDouble(this, this.#files));
   }
 
-  isLocked(): boolean {
-    return this.#locked;
+  lockRefusal(): DOMException | undefined {
+    if (this.#locked) return this.#accessHandleRefusal();
+    if (this.#writables > 0) {
+      return refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} has an open writable stream.`);
+    }
+    return undefined;
+  }
+
+  unlocked(): Promise<void> {
+    if (this.lockRefusal() === undefined) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#unlockWaits.push(resolve);
+    });
+  }
+
+  releaseWritable(): void {
+    this.#writables -= 1;
+    this.#endUnlockWaits();
   }
 
   unlock(): void {
     this.#locked = false;
+    this.#endUnlockWaits();
   }
 
   size(): number {
@@ -128,6 +206,15 @@ class FileDouble implements FileSystemFileHandle {
 
   markRemoved(): void {
     this.bytes = new Uint8Array(0);
+  }
+
+  #accessHandleRefusal(): DOMException {
+    return refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} has an open access handle.`);
+  }
+
+  #endUnlockWaits(): void {
+    if (this.lockRefusal() !== undefined) return;
+    for (const resolve of this.#unlockWaits.splice(0)) resolve();
   }
 }
 
@@ -165,7 +252,8 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
     if (entry instanceof DirectoryDouble && entry.#entries.size > 0 && options?.recursive !== true) {
       throw refusal(FileSystemRefusal.InvalidModification, `${name} is a folder with entries.`);
     }
-    if (entry.isLocked()) throw refusal(FileSystemRefusal.NoModificationAllowed, `${name} has an open access handle.`);
+    const refused = entry.lockRefusal();
+    if (refused !== undefined) throw refused;
     this.#entries.delete(name);
     entry.markRemoved();
   }
@@ -193,8 +281,12 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
     return this.entries();
   }
 
-  isLocked(): boolean {
-    return [...this.#entries.values()].some((entry) => entry.isLocked());
+  lockRefusal(): DOMException | undefined {
+    for (const entry of this.#entries.values()) {
+      const refused = entry.lockRefusal();
+      if (refused !== undefined) return refused;
+    }
+    return undefined;
   }
 
   size(): number {
@@ -239,8 +331,12 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
   }
 }
 
+// Room for every file a test stores.
+export const ROOMY_QUOTA = 1 << 20;
+
 export class OriginPrivateFiles {
   readonly root: FileSystemDirectoryHandle;
+  persistRequests = 0;
   readonly #directory: DirectoryDouble;
   readonly #quota: number;
 
@@ -260,8 +356,12 @@ export function provideOriginPrivateFiles(context: TestContext, quota: number): 
   const storage: StorageManager = {
     estimate: () => Promise.reject(new Error("The page does not read a storage estimate.")),
     getDirectory: () => Promise.resolve(files.root),
-    persist: () => Promise.reject(new Error("The tests do not ask for persistent storage.")),
-    persisted: () => Promise.reject(new Error("The tests do not ask for persistent storage.")),
+    // The double grants every request.
+    persist: () => {
+      files.persistRequests += 1;
+      return Promise.resolve(true);
+    },
+    persisted: () => Promise.reject(new Error("The page does not read whether the storage for this origin persists.")),
   };
   provideGlobal(context, navigator, "storage", storage);
   provideGlobal(context, globalThis, "FileSystemFileHandle", FileDouble);
@@ -271,6 +371,18 @@ export function provideOriginPrivateFiles(context: TestContext, quota: number): 
 
 export async function readStoredFile(directory: FileSystemDirectoryHandle, name: string): Promise<Uint8Array> {
   return new Uint8Array(await (await (await directory.getFileHandle(name)).getFile()).arrayBuffer());
+}
+
+export async function writeStoredFile(file: FileSystemFileHandle, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
+  assert.ok(file.createSyncAccessHandle !== undefined);
+  const handle = await file.createSyncAccessHandle();
+  handle.write(bytes);
+  handle.close();
+}
+
+export function fileUnlocked(handle: FileSystemFileHandle): Promise<void> {
+  assert.ok(handle instanceof FileDouble);
+  return failWhenIdle(handle.unlocked());
 }
 
 export async function entryNames(directory: FileSystemDirectoryHandle): Promise<string[]> {

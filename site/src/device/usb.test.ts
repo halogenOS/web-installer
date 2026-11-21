@@ -2,14 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import {
   DeviceStep,
-  FASTBOOT_FILTER,
+  FASTBOOT_INTERFACE_NUMBER,
+  OTHER_PHONE,
+  PHONE,
+  PHONE_ID,
   UsbDeviceDouble,
   UsbSystemDouble,
   adbConfiguration,
   fastbootConfiguration,
-  type DeviceIds,
+  fastbootPhone,
 } from "../browser_doubles/web_usb.ts";
 import {
   PhoneLink,
@@ -26,25 +30,12 @@ import {
   requestPhone,
   usbAvailable,
   windowUsb,
-  type PhoneId,
+  type UsbDevice,
   type UsbSystem,
 } from "./usb.ts";
 
-const PHONE: DeviceIds = { vendorId: 0x18d1, productId: 0x4ee0, serialNumber: "707317ab", productName: "Pixel" };
-const PHONE_ID: PhoneId = { vendorId: PHONE.vendorId, productId: PHONE.productId, serialNumber: "707317ab" };
-const OTHER_PHONE: DeviceIds = { ...PHONE, serialNumber: "1b2c3d4e" };
-const FASTBOOT_INTERFACE = 1;
-
-function fastbootPhone(ids: DeviceIds = PHONE): UsbDeviceDouble {
-  return new UsbDeviceDouble(ids, { configurations: [fastbootConfiguration(1, FASTBOOT_INTERFACE)], configurationValue: 1 });
-}
-
 function isUnavailableAs(problem: PhoneProblem): (failure: unknown) => failure is PhoneUnavailable {
   return (failure): failure is PhoneUnavailable => failure instanceof PhoneUnavailable && failure.problem === problem;
-}
-
-function settle(): Promise<void> {
-  return new Promise((resolve) => setImmediate(resolve));
 }
 
 test("a scope has USB when its navigator has a USB system, and only a window can ask for a device", () => {
@@ -75,10 +66,16 @@ test("a phone id is vendor and product numbers with a serial number or none", ()
 });
 
 test("asking for a phone offers devices with a fastboot interface and returns the id and name of the chosen one", async () => {
-  const usb = new UsbSystemDouble([]);
-  usb.choose = () => Promise.resolve(fastbootPhone());
+  const phone = fastbootPhone();
+  const adb = new UsbDeviceDouble(OTHER_PHONE, { configurations: [adbConfiguration(1)], configurationValue: 1 });
+  const usb = new UsbSystemDouble([adb, phone]);
+  let offered: readonly UsbDevice[] = [];
+  usb.choose = (devices) => {
+    offered = devices;
+    return Promise.resolve(phone);
+  };
   assert.deepEqual(await requestPhone(usb), { id: PHONE_ID, label: "Pixel" });
-  assert.deepEqual(usb.requestedFilters, [[FASTBOOT_FILTER]]);
+  assert.deepEqual(offered, [phone]);
 });
 
 test("a chosen phone without a name gets the label of an unnamed phone", async () => {
@@ -102,18 +99,18 @@ test("opening a phone claims the fastboot interface of the device with its ids",
   const other = fastbootPhone(OTHER_PHONE);
   await PhoneLink.open(new UsbSystemDouble([other, phone]), PHONE_ID);
   assert.equal(phone.opened, true);
-  assert.deepEqual(phone.claimedInterfaces, [FASTBOOT_INTERFACE]);
+  assert.deepEqual(phone.claimedInterfaces, [FASTBOOT_INTERFACE_NUMBER]);
   assert.equal(other.opened, false);
 });
 
 test("opening a phone without a configuration selects its first one", async () => {
   const phone = new UsbDeviceDouble(PHONE, {
-    configurations: [fastbootConfiguration(3, FASTBOOT_INTERFACE), adbConfiguration(4)],
+    configurations: [fastbootConfiguration(3, FASTBOOT_INTERFACE_NUMBER), adbConfiguration(4)],
     configurationValue: 0,
   });
   await PhoneLink.open(new UsbSystemDouble([phone]), PHONE_ID);
   assert.equal(phone.configuration?.configurationValue, 3);
-  assert.deepEqual(phone.claimedInterfaces, [FASTBOOT_INTERFACE]);
+  assert.deepEqual(phone.claimedInterfaces, [FASTBOOT_INTERFACE_NUMBER]);
 });
 
 test("a phone that is not plugged in is not found", async () => {
@@ -247,7 +244,7 @@ test("a watched phone has returned once it left and came back", async () => {
     returned = true;
   });
   usb.unplug(phone);
-  await settle();
+  await waitForEventLoopTurn();
   assert.equal(watch.hasLeft, true);
   assert.equal(returned, false);
   usb.plug(fastbootPhone());
@@ -266,7 +263,7 @@ test("a watched phone that never left has not returned when another device comes
   usb.plug(other);
   usb.unplug(other);
   usb.plug(fastbootPhone(OTHER_PHONE));
-  await settle();
+  await waitForEventLoopTurn();
   assert.equal(watch.hasLeft, false);
   assert.equal(returned, false);
   watch.stop();

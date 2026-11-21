@@ -1,0 +1,445 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { watch } from "vue";
+import { failWhenIdle } from "../browser_doubles/event_loop.ts";
+import { provideGlobal } from "../browser_doubles/globals.ts";
+import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
+import { provideWorkers, type StartedWorkers, type WorkerDouble } from "../browser_doubles/web_workers.ts";
+import { PhoneProblem, UsbErrorName } from "../device/usb.ts";
+import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
+import { ListingEnd, type Listing } from "../engine/page_engine.ts";
+import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
+import type { ReportRetry } from "../remote/transfer.ts";
+import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
+import { InstallMethod, InstallStep } from "./install_steps.ts";
+import { Phase, useInstallFlow, type InstallFlowEngine } from "./install_flow.ts";
+
+type InstallFlow = ReturnType<typeof useInstallFlow>;
+
+const OTHER_RELEASE: ListedRelease = { ...RELEASE, tag: "xos-17.0-20261119-pong", device: "pong" };
+const UNLISTED_TAG = "xos-16.2-20260101";
+const NAMED_FAILURE: InstallFailure = { cause: "The phone stopped answering.", nextStep: "Connect the phone again." };
+const SAVE_DIALOG_FAILURE: InstallFailure = { cause: "The save dialog failed.", nextStep: "Save the zip again." };
+
+function phoneProblemFailure(problem: PhoneProblem): InstallFailure {
+  return { cause: `The phone cannot be used: ${problem}.`, nextStep: "Connect the phone again." };
+}
+
+function listed(...releases: ListedRelease[]): Listing {
+  return { kind: ListingEnd.Listed, releases, unlistedTag: undefined };
+}
+
+function blockedUsb(): Promise<never> {
+  return Promise.reject(new DOMException("USB is blocked by the permissions policy.", UsbErrorName.Security));
+}
+
+// A failure that the flow names comes with the thrown text in its cause. The rest of the failure is text for people,
+// so the test does not compare it.
+function assertStoppedBy(failure: InstallFailure | undefined, thrown: string): void {
+  assert.ok(failure !== undefined);
+  assert.ok(failure.cause.includes(thrown), failure.cause);
+}
+
+class FlowEngineDouble implements InstallFlowEngine {
+  readonly linkedTags: (string | undefined)[] = [];
+  answerListing: (reportRetry: ReportRetry) => Promise<Listing> = () => Promise.resolve(listed(RELEASE));
+
+  listPublishedReleases(linkedTag: string | undefined, reportRetry: ReportRetry): Promise<Listing> {
+    this.linkedTags.push(linkedTag);
+    return this.answerListing(reportRetry);
+  }
+
+  failureOfPhoneProblem(problem: PhoneProblem): Promise<InstallFailure> {
+    return Promise.resolve(phoneProblemFailure(problem));
+  }
+
+  failureOfSaveDialog(): Promise<InstallFailure> {
+    return Promise.resolve(SAVE_DIALOG_FAILURE);
+  }
+}
+
+class PageWindowDouble extends EventTarget {
+  readonly location = { search: "" };
+  readonly navigator: object;
+  showSaveFilePicker: ((options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>) | undefined = undefined;
+
+  constructor(navigator: object) {
+    super();
+    this.navigator = navigator;
+  }
+
+  asksBeforeLeaving(): boolean {
+    const leaving = new Event("beforeunload", { cancelable: true });
+    this.dispatchEvent(leaving);
+    return leaving.defaultPrevented;
+  }
+}
+
+interface FlowOnPage {
+  flow: InstallFlow;
+  engine: FlowEngineDouble;
+  usbSystem: UsbSystemDouble;
+  page: PageWindowDouble;
+  workers: StartedWorkers;
+  files: OriginPrivateFiles;
+}
+
+function flowOnPage(context: TestContext, navigator?: object): FlowOnPage {
+  const usbSystem = new UsbSystemDouble([]);
+  const page = new PageWindowDouble(navigator ?? { usb: usbSystem });
+  provideGlobal(context, globalThis, "window", page);
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  provideGlobal(context, globalThis.navigator, "hardwareConcurrency", 1);
+  const workers = provideWorkers(context);
+  const engine = new FlowEngineDouble();
+  return { flow: useInstallFlow(engine), engine, usbSystem, page, workers, files };
+}
+
+async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWorker: WorkerDouble }> {
+  const onPage = flowOnPage(context);
+  onPage.usbSystem.choose = () => Promise.resolve(fastbootPhone());
+  await onPage.flow.start();
+  onPage.flow.riskAccepted.value = true;
+  await onPage.flow.connect();
+  return { ...onPage, engineWorker: onPage.workers.engine() };
+}
+
+function reachedPhase(flow: InstallFlow, phase: Phase): Promise<void> {
+  if (flow.phase.value === phase) return Promise.resolve();
+  return failWhenIdle(
+    new Promise((resolve) => {
+      const stop = watch(
+        flow.phase,
+        (now) => {
+          if (now !== phase) return;
+          stop();
+          resolve();
+        },
+        { flush: "sync" },
+      );
+    }),
+  );
+}
+
+test("starting lists the releases for the release linked in the address and chooses the only one listed", async (context) => {
+  const { flow, engine, page } = flowOnPage(context);
+  page.location.search = `?release=${RELEASE.tag}`;
+  await flow.start();
+  assert.deepEqual(engine.linkedTags, [RELEASE.tag]);
+  assert.deepEqual(flow.listing.value, listed(RELEASE));
+  assert.equal(flow.chosen.value, RELEASE);
+  assert.equal(flow.usbProblem.value, undefined);
+});
+
+test("nothing is chosen from several listed releases", async (context) => {
+  const { flow, engine } = flowOnPage(context);
+  engine.answerListing = () => Promise.resolve(listed(RELEASE, OTHER_RELEASE));
+  await flow.start();
+  assert.equal(flow.chosen.value, undefined);
+});
+
+test("nothing is chosen beside a linked release that is not listed", async (context) => {
+  const { flow, engine, page } = flowOnPage(context);
+  page.location.search = `?release=${UNLISTED_TAG}`;
+  engine.answerListing = () => Promise.resolve({ kind: ListingEnd.Listed, releases: [RELEASE], unlistedTag: UNLISTED_TAG });
+  await flow.start();
+  assert.deepEqual(engine.linkedTags, [UNLISTED_TAG]);
+  assert.equal(flow.chosen.value, undefined);
+});
+
+test("an empty `?release=` links nothing", async (context) => {
+  const { flow, engine, page } = flowOnPage(context);
+  page.location.search = "?release=";
+  await flow.start();
+  assert.deepEqual(engine.linkedTags, [undefined]);
+});
+
+test("a listing that fails in the page ends as failed with a stopped page", async (context) => {
+  const { flow, engine } = flowOnPage(context);
+  const thrown = new TypeError("The engine cannot read the site.");
+  engine.answerListing = () => Promise.reject(thrown);
+  await flow.start();
+  assert.ok(flow.listing.value?.kind === ListingEnd.Failed);
+  assertStoppedBy(flow.listing.value.failure, thrown.message);
+  assert.equal(flow.chosen.value, undefined);
+});
+
+test("a listing that ends as failed shows no USB problem, also in a browser without WebUSB", async (context) => {
+  const { flow, engine } = flowOnPage(context, {});
+  engine.answerListing = () => Promise.resolve({ kind: ListingEnd.Failed, failure: NAMED_FAILURE });
+  await flow.start();
+  assert.deepEqual(flow.listing.value, { kind: ListingEnd.Failed, failure: NAMED_FAILURE });
+  assert.equal(flow.usbProblem.value, undefined);
+});
+
+test("each retry of the listing shows while the releases load", async (context) => {
+  const { flow, engine } = flowOnPage(context);
+  const shown: (number | undefined)[] = [];
+  engine.answerListing = (reportRetry) => {
+    reportRetry(1);
+    shown.push(flow.listingRetries.value);
+    return Promise.resolve(listed(RELEASE));
+  };
+  await flow.start();
+  assert.deepEqual(shown, [1]);
+});
+
+test("a browser without WebUSB shows the problem that the engine returns for it once the releases are listed", async (context) => {
+  const { flow } = flowOnPage(context, {});
+  await flow.start();
+  assert.deepEqual(flow.usbProblem.value, phoneProblemFailure(PhoneProblem.NoWebUsb));
+});
+
+test("the step follows the phase, and the stage of the run while the run goes on or after it stopped", async (context) => {
+  const { flow, usbSystem, workers } = flowOnPage(context);
+  usbSystem.choose = () => Promise.resolve(fastbootPhone());
+  await flow.start();
+  const steps = [flow.step.value];
+  flow.chooseFlashOverUsb();
+  steps.push(flow.step.value);
+  flow.riskAccepted.value = true;
+  await flow.connect();
+  steps.push(flow.step.value);
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Sending, done: 1, total: 2 } });
+  steps.push(flow.step.value);
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  steps.push(flow.step.value);
+  assert.deepEqual(steps, [InstallStep.Release, InstallStep.Phone, InstallStep.Phone, InstallStep.Write, InstallStep.Write]);
+});
+
+test("saving the zip requests persistent storage and runs the release into the chosen file, and the page shows a leave prompt until the run ends", async (context) => {
+  const { flow, page, workers, files } = flowOnPage(context);
+  const chosen = await files.root.getFileHandle("chosen.zip", { create: true });
+  page.showSaveFilePicker = () => Promise.resolve(chosen);
+  await flow.start();
+  assert.equal(page.asksBeforeLeaving(), false);
+  await flow.saveZip();
+  assert.equal(files.persistRequests, 1);
+  assert.equal(flow.phase.value, Phase.Running);
+  assert.equal(flow.method.value, InstallMethod.Zip);
+  const [start] = workers.engine().received;
+  assert.ok(start !== undefined && !(start instanceof MessagePort) && start.kind === PageMessageKind.SavePackage);
+  assert.equal(start.file, chosen);
+  assert.equal(start.releaseTag, RELEASE.tag);
+  assert.equal(page.asksBeforeLeaving(), true);
+});
+
+test("a zip saved into a file chosen in the save dialog ends the run without a stored zip to hand over", async (context) => {
+  const { flow, page, workers, files } = flowOnPage(context);
+  const chosen = await files.root.getFileHandle("chosen.zip", { create: true });
+  page.showSaveFilePicker = () => Promise.resolve(chosen);
+  await flow.start();
+  await flow.saveZip();
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
+  await reachedPhase(flow, Phase.Saved);
+  assert.equal(flow.storedPackage.value, undefined);
+  assert.ok(workers.all.every((worker) => worker.terminated));
+});
+
+test("a closed save dialog starts nothing, and a failed one shows the failure the engine returns", async (context) => {
+  const { flow, page, workers } = flowOnPage(context);
+  await flow.start();
+  page.showSaveFilePicker = () => Promise.reject(new DOMException("The user aborted a request.", "AbortError"));
+  await flow.saveZip();
+  assert.equal(flow.zipProblem.value, undefined);
+  page.showSaveFilePicker = () => Promise.reject(new DOMException("The file cannot be chosen.", "SecurityError"));
+  await flow.saveZip();
+  assert.deepEqual(flow.zipProblem.value, SAVE_DIALOG_FAILURE);
+  assert.equal(flow.phase.value, Phase.Choosing);
+  assert.deepEqual(workers.all, []);
+});
+
+test("a zip kept in page storage is handed over once the run saved it, and the run ends", async (context) => {
+  const { flow, page, workers } = flowOnPage(context);
+  await flow.start();
+  await flow.saveZip();
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
+  await reachedPhase(flow, Phase.Saved);
+  assert.equal(flow.storedPackage.value?.name, `${RELEASE.build}.zip`);
+  assert.ok(workers.all.every((worker) => worker.terminated));
+  assert.equal(page.asksBeforeLeaving(), false);
+});
+
+test("a crash of a compression worker stops the zip as a stopped page with the crash message", async (context) => {
+  const { flow, workers } = flowOnPage(context);
+  await flow.start();
+  await flow.saveZip();
+  const [compression] = workers.compression();
+  assert.ok(compression !== undefined);
+  compression.fail("The compression worker ran out of memory.");
+  assert.equal(flow.phase.value, Phase.Stopped);
+  assertStoppedBy(flow.failure.value, "The compression worker ran out of memory.");
+});
+
+test("connecting needs the accepted risk, then installs the release on the phone chosen in the browser", async (context) => {
+  const { flow, usbSystem, workers } = flowOnPage(context);
+  usbSystem.choose = () => Promise.resolve(fastbootPhone());
+  await flow.start();
+  await flow.connect();
+  assert.equal(usbSystem.requestedFilters.length, 0);
+  flow.riskAccepted.value = true;
+  await flow.connect();
+  assert.equal(flow.phase.value, Phase.Running);
+  assert.equal(flow.method.value, InstallMethod.Flash);
+  assert.deepEqual(workers.engine().received, [{ kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE.tag }]);
+});
+
+test("a phone the browser blocks shows the problem that the engine returns", async (context) => {
+  const { flow, usbSystem, workers } = flowOnPage(context);
+  await flow.start();
+  flow.riskAccepted.value = true;
+  usbSystem.choose = blockedUsb;
+  await flow.connect();
+  assert.deepEqual(flow.usbProblem.value, phoneProblemFailure(PhoneProblem.NoWebUsb));
+  assert.deepEqual(workers.all, []);
+});
+
+test("a closed phone chooser starts nothing", async (context) => {
+  const { flow, workers } = flowOnPage(context);
+  await flow.start();
+  flow.riskAccepted.value = true;
+  await flow.connect();
+  assert.equal(flow.usbProblem.value, undefined);
+  assert.equal(flow.phase.value, Phase.Choosing);
+  assert.deepEqual(workers.all, []);
+});
+
+test("a failure of the phone chooser other than an unavailable phone is rethrown", async (context) => {
+  const { flow, usbSystem } = flowOnPage(context);
+  await flow.start();
+  flow.riskAccepted.value = true;
+  const thrown = new TypeError("The filters cannot be read.");
+  usbSystem.choose = () => Promise.reject(thrown);
+  await assert.rejects(flow.connect(), thrown);
+});
+
+test("messages from the run fill the reports, and the installed phone ends the run", async (context) => {
+  const { flow, engineWorker, page } = await flashRun(context);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Sending, done: 1, total: 2 } });
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Retrying, failedAttempts: 2 });
+  engineWorker.sendToPage({ kind: WorkerMessageKind.PhoneMessage, text: "erasing userdata" });
+  assert.equal(flow.reports.failedAttempts, 2);
+  assert.deepEqual(flow.reports.phoneMessages, ["erasing userdata"]);
+  assert.equal(flow.writesToPhone.value, true);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Done } });
+  assert.equal(flow.phase.value, Phase.Installed);
+  assert.equal(flow.step.value, InstallStep.Done);
+  assert.equal(flow.writesToPhone.value, false);
+  assert.equal(engineWorker.terminated, true);
+  assert.equal(page.asksBeforeLeaving(), false);
+});
+
+test("a failure in the run stops the run with that failure", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  assert.equal(flow.phase.value, Phase.Stopped);
+  assert.deepEqual(flow.failure.value, NAMED_FAILURE);
+  assert.equal(engineWorker.terminated, true);
+});
+
+test("a crash in the run stops the run as a stopped page with the crash message", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  engineWorker.fail("The engine ran out of memory.");
+  assert.equal(flow.phase.value, Phase.Stopped);
+  assertStoppedBy(flow.failure.value, "The engine ran out of memory.");
+});
+
+test("picked files and a phone chosen again go to the running install", async (context) => {
+  const { flow, usbSystem, engineWorker } = await flashRun(context);
+  const files = [new File([new Uint8Array([1])], "stock.zip")];
+  flow.pickFiles(files);
+  usbSystem.choose = () => Promise.resolve(fastbootPhone(OTHER_PHONE));
+  await flow.choosePhoneAgain();
+  assert.deepEqual(engineWorker.received.slice(1), [
+    { kind: PageMessageKind.FilesPicked, files },
+    { kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID },
+  ]);
+});
+
+test("choosing the phone again when the browser blocks it shows the problem and sends no phone", async (context) => {
+  const { flow, usbSystem, engineWorker } = await flashRun(context);
+  usbSystem.choose = blockedUsb;
+  await flow.choosePhoneAgain();
+  assert.deepEqual(flow.usbProblem.value, phoneProblemFailure(PhoneProblem.NoWebUsb));
+  assert.equal(engineWorker.received.length, 1);
+});
+
+test("choosing the phone again with the chooser closed sends no phone", async (context) => {
+  const { flow, usbSystem, engineWorker } = await flashRun(context);
+  usbSystem.choose = () => Promise.reject(new DOMException("No device was chosen.", UsbErrorName.NotFound));
+  await flow.choosePhoneAgain();
+  assert.equal(flow.usbProblem.value, undefined);
+  assert.equal(engineWorker.received.length, 1);
+});
+
+test("cancelling an install ends it and goes back to the phone step, marked as cancelled", async (context) => {
+  const { flow, engineWorker, page } = await flashRun(context);
+  flow.cancel();
+  assert.equal(engineWorker.terminated, true);
+  assert.equal(flow.phase.value, Phase.Connecting);
+  assert.equal(flow.cancelled.value, true);
+  assert.equal(page.asksBeforeLeaving(), false);
+});
+
+test("cancelling a zip ends it and goes back to the releases with the risk no longer accepted", async (context) => {
+  const { flow, workers } = flowOnPage(context);
+  await flow.start();
+  flow.riskAccepted.value = true;
+  await flow.saveZip();
+  flow.cancel();
+  assert.ok(workers.all.every((worker) => worker.terminated));
+  assert.equal(flow.phase.value, Phase.Choosing);
+  assert.equal(flow.cancelled.value, false);
+  assert.equal(flow.riskAccepted.value, false);
+});
+
+test("starting again after a stopped install goes back to the phone step", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  flow.startAgain();
+  assert.equal(flow.phase.value, Phase.Connecting);
+  assert.equal(flow.method.value, InstallMethod.Flash);
+});
+
+test("starting again after a stopped zip goes back to the releases with the risk no longer accepted", async (context) => {
+  const { flow, workers } = flowOnPage(context);
+  await flow.start();
+  flow.riskAccepted.value = true;
+  await flow.saveZip();
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  flow.startAgain();
+  assert.equal(flow.phase.value, Phase.Choosing);
+  assert.equal(flow.method.value, InstallMethod.Zip);
+  assert.equal(flow.riskAccepted.value, false);
+});
+
+test("choosing to flash over USB requests persistent storage and goes to the phone step", async (context) => {
+  const { flow, files } = flowOnPage(context);
+  await flow.start();
+  flow.chooseFlashOverUsb();
+  assert.equal(files.persistRequests, 1);
+  assert.equal(flow.phase.value, Phase.Connecting);
+  assert.equal(flow.method.value, InstallMethod.Flash);
+});
+
+test("going back to the releases from the phone step picks the zip again with the risk no longer accepted", async (context) => {
+  const { flow } = flowOnPage(context);
+  await flow.start();
+  flow.chooseFlashOverUsb();
+  flow.riskAccepted.value = true;
+  flow.goToRelease();
+  assert.equal(flow.phase.value, Phase.Choosing);
+  assert.equal(flow.method.value, InstallMethod.Zip);
+  assert.equal(flow.riskAccepted.value, false);
+});
+
+test("ending the session ends the run and removes the leave prompt, and the phase stays", async (context) => {
+  const { flow, engineWorker, page } = await flashRun(context);
+  flow.endSession();
+  assert.equal(engineWorker.terminated, true);
+  assert.equal(page.asksBeforeLeaving(), false);
+  assert.equal(flow.phase.value, Phase.Running);
+});

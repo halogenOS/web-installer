@@ -48,6 +48,11 @@ export type WorkerMessage =
   | { kind: typeof WorkerMessageKind.PhoneMessage; text: string }
   | { kind: typeof WorkerMessageKind.Failed; failure: InstallFailure };
 
+// A worker throws it for a message that it cannot read, so the page handles it as a worker crash.
+export class UnreadableMessageError extends Error {
+  override name = "UnreadableMessageError";
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }

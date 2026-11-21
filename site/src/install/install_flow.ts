@@ -12,13 +12,7 @@ import {
 import { pageStopped } from "../engine/install_failure.ts";
 import { InstallSession } from "../engine/install_session.ts";
 import { WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
-import {
-  failureOfPhoneProblem,
-  failureOfSaveDialog,
-  ListingEnd,
-  listPublishedReleases,
-  type Listing,
-} from "../engine/page_engine.ts";
+import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine.ts";
 import { askToKeepStoredFiles } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
 import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
@@ -42,11 +36,13 @@ function linkedReleaseTag(): string | undefined {
   return tag === null || tag === "" ? undefined : tag;
 }
 
+export type InstallFlowEngine = Pick<PageEngine, "listPublishedReleases" | "failureOfPhoneProblem" | "failureOfSaveDialog">;
+
 function preventUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
 }
 
-export function useInstallFlow() {
+export function useInstallFlow(engine: InstallFlowEngine) {
   const phase = ref<Phase>(Phase.Choosing);
   const listing = shallowRef<Listing | undefined>();
   const listingRetries = ref<number | undefined>();
@@ -88,7 +84,7 @@ export function useInstallFlow() {
     listing.value = undefined;
     listingRetries.value = undefined;
     try {
-      listing.value = await listPublishedReleases(linkedReleaseTag(), (failedAttempts) => {
+      listing.value = await engine.listPublishedReleases(linkedReleaseTag(), (failedAttempts) => {
         listingRetries.value = failedAttempts;
       });
     } catch (cause) {
@@ -104,7 +100,7 @@ export function useInstallFlow() {
     await loadReleases();
     if (listing.value?.kind !== ListingEnd.Listed) return;
     if (!usbAvailable(window)) {
-      usbProblem.value = await failureOfPhoneProblem(PhoneProblem.NoWebUsb);
+      usbProblem.value = await engine.failureOfPhoneProblem(PhoneProblem.NoWebUsb);
     }
   }
 
@@ -150,7 +146,7 @@ export function useInstallFlow() {
       return await requestPhone(windowUsb(window));
     } catch (cause) {
       if (!(cause instanceof PhoneUnavailable)) throw cause;
-      usbProblem.value = await failureOfPhoneProblem(cause.problem);
+      usbProblem.value = await engine.failureOfPhoneProblem(cause.problem);
       return undefined;
     }
   }
@@ -181,7 +177,7 @@ export function useInstallFlow() {
       case FileChoice.Cancelled:
         return;
       case FileChoice.DialogFailed:
-        zipProblem.value = await failureOfSaveDialog();
+        zipProblem.value = await engine.failureOfSaveDialog();
         return;
       case FileChoice.Chosen:
       case FileChoice.Stored:

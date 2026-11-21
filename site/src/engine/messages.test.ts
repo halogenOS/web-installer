@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OriginPrivateFiles, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
-import type { PhoneId } from "../device/usb.ts";
+import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { PHONE_ID } from "../browser_doubles/web_usb.ts";
+import { RELEASE_BUILD, RELEASE_TAG } from "../engine_doubles/contract_fixtures.ts";
 import {
   AskedFiles,
   BlockEdge,
@@ -17,11 +18,10 @@ import {
 } from "../wasm/contract.ts";
 import { PageMessageKind, WorkerMessageKind, readPageMessage, readWorkerMessage } from "./messages.ts";
 
-const PHONE: PhoneId = { vendorId: 0x18d1, productId: 0x4ee0, serialNumber: "707317ab" };
 const FAILURE: InstallFailure = { cause: "The phone left.", nextStep: "Plug the phone in again." };
 const PLAN: InstallPlan = {
   device: "guacamole",
-  build: "xos-17.0-20261119-guacamole",
+  build: RELEASE_BUILD,
   shipped: ["boot"],
   built: ["vendor"],
   sources: [{ repository: "maker/blobs", commit: "0123abcd" }],
@@ -96,19 +96,19 @@ test("a worker message with an unknown kind or a field of the wrong type is not 
 
 test("an install or a new choice of phone is read with the id of the phone", () => {
   const messages = [
-    { kind: PageMessageKind.Install, phone: PHONE, releaseTag: "xos-17.0-20261119" },
-    { kind: PageMessageKind.Install, phone: { ...PHONE, serialNumber: undefined }, releaseTag: "xos-17.0-20261119" },
-    { kind: PageMessageKind.PhoneChosen, phone: PHONE },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG },
+    { kind: PageMessageKind.Install, phone: { ...PHONE_ID, serialNumber: undefined }, releaseTag: RELEASE_TAG },
+    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
   ];
   for (const message of messages) assert.deepEqual(readPageMessage(message), message);
 });
 
 test("an install without a phone id or a release tag is not read", () => {
   const messages = [
-    { kind: PageMessageKind.Install, phone: { vendorId: PHONE.vendorId }, releaseTag: "xos-17.0-20261119" },
-    { kind: PageMessageKind.Install, phone: PHONE },
+    { kind: PageMessageKind.Install, phone: { vendorId: PHONE_ID.vendorId }, releaseTag: RELEASE_TAG },
+    { kind: PageMessageKind.Install, phone: PHONE_ID },
     { kind: PageMessageKind.PhoneChosen },
-    { kind: "uninstall", phone: PHONE },
+    { kind: "uninstall", phone: PHONE_ID },
   ];
   for (const message of messages) assert.equal(readPageMessage(message), undefined);
 });
@@ -123,7 +123,7 @@ test("picked files are read only as a list of files", () => {
 });
 
 test("a package to save is read with a file handle, a release tag and the ports of the compression workers", async (context) => {
-  const files = provideOriginPrivateFiles(context, 1 << 20);
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const file = await files.root.getFileHandle("package.zip", { create: true });
   const channel = new MessageChannel();
   context.after(() => {
@@ -132,7 +132,7 @@ test("a package to save is read with a file handle, a release tag and the ports 
   const message = {
     kind: PageMessageKind.SavePackage,
     file,
-    releaseTag: "xos-17.0-20261119",
+    releaseTag: RELEASE_TAG,
     compressionPorts: [channel.port1],
   };
   assert.deepEqual(readPageMessage(message), message);

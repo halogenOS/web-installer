@@ -5,6 +5,7 @@ import {
   UsbDirection,
   UsbTransferStatus,
   UsbTransferType,
+  type PhoneId,
   type UsbAlternate,
   type UsbConfiguration,
   type UsbConnectionListener,
@@ -15,6 +16,8 @@ import {
   type UsbOutResult,
   type WindowUsbSystem,
 } from "../device/usb.ts";
+import fastbootInterface from "../device/fastboot_interface.json" with { type: "json" };
+import { failWhenIdle } from "./event_loop.ts";
 
 // The steps and error names follow the WebUSB standard, https://usb.spec.whatwg.org/ (read 2026-11-19).
 const UsbRefusal = { NotFound: "NotFoundError", InvalidState: "InvalidStateError" } as const;
@@ -27,21 +30,19 @@ function refusal(name: UsbRefusal | UsbErrorName, message: string): DOMException
 const ENDPOINT_IN = 1;
 const ENDPOINT_OUT = 2;
 
-// The interface match of match_fastboot_with_serial in fastboot/fastboot.cpp of platform/system/core at
-// android-17.0.0_r1 (read 2026-11-19).
-const FASTBOOT_CODES = { interfaceClass: 0xff, interfaceSubclass: 0x42, interfaceProtocol: 0x03 } as const;
+type InterfaceCodes = Pick<UsbAlternate, "interfaceClass" | "interfaceSubclass" | "interfaceProtocol">;
+
+const FASTBOOT_CODES: InterfaceCodes = {
+  interfaceClass: fastbootInterface.interface.classCode,
+  interfaceSubclass: fastbootInterface.interface.subclassCode,
+  interfaceProtocol: fastbootInterface.interface.protocolCode,
+};
 
 // adb shares class and subclass with fastboot and uses protocol 0x01 (ADB_CLASS, ADB_SUBCLASS and ADB_PROTOCOL in adb.h
 // of platform/packages/modules/adb at android-17.0.0_r1, read 2026-11-19).
-const ADB_CODES = { interfaceClass: 0xff, interfaceSubclass: 0x42, interfaceProtocol: 0x01 } as const;
+const ADB_CODES: InterfaceCodes = { ...FASTBOOT_CODES, interfaceProtocol: 0x01 };
 
-export const FASTBOOT_FILTER = {
-  classCode: FASTBOOT_CODES.interfaceClass,
-  subclassCode: FASTBOOT_CODES.interfaceSubclass,
-  protocolCode: FASTBOOT_CODES.interfaceProtocol,
-} as const;
-
-function bulkAlternate(codes: typeof FASTBOOT_CODES | typeof ADB_CODES): UsbAlternate {
+function bulkAlternate(codes: InterfaceCodes): UsbAlternate {
   return {
     ...codes,
     endpoints: [
@@ -100,6 +101,7 @@ export class UsbDeviceDouble implements UsbDevice {
   readonly #refusals = new Map<DeviceStep, UsbErrorName>();
   readonly #packets: UsbInResult[] = [];
   readonly #sendResults: UsbOutResult[] = [];
+  readonly #closeWaits: (() => void)[] = [];
 
   constructor(ids: DeviceIds, setup: DeviceSetup) {
     this.vendorId = ids.vendorId;
@@ -151,6 +153,16 @@ export class UsbDeviceDouble implements UsbDevice {
     this.#refuseIfAsked(DeviceStep.Close);
     this.#claimed.clear();
     this.#opened = false;
+    for (const resolve of this.#closeWaits.splice(0)) resolve();
+  }
+
+  closed(): Promise<void> {
+    if (!this.#opened) return Promise.resolve();
+    return failWhenIdle(
+      new Promise((resolve) => {
+        this.#closeWaits.push(resolve);
+      }),
+    );
   }
 
   async selectConfiguration(configurationValue: number): Promise<void> {
@@ -228,9 +240,21 @@ export class UsbDeviceDouble implements UsbDevice {
   }
 }
 
+function hasInterfaceOf(device: UsbDevice, filter: UsbFilter): boolean {
+  return device.configurations.some(({ interfaces }) =>
+    interfaces.some(
+      ({ alternate }) =>
+        alternate.interfaceClass === filter.classCode &&
+        alternate.interfaceSubclass === filter.subclassCode &&
+        alternate.interfaceProtocol === filter.protocolCode,
+    ),
+  );
+}
+
 export class UsbSystemDouble implements WindowUsbSystem {
   readonly requestedFilters: (readonly UsbFilter[])[] = [];
-  choose: () => Promise<UsbDevice> = () => Promise.reject(refusal(UsbRefusal.NotFound, "No device was chosen."));
+  choose: (offered: readonly UsbDevice[]) => Promise<UsbDevice> = () =>
+    Promise.reject(refusal(UsbRefusal.NotFound, "No device was chosen."));
   readonly #devices: UsbDeviceDouble[] = [];
   readonly #listeners: Record<UsbConnection, Set<UsbConnectionListener>> = {
     [UsbConnection.Connect]: new Set(),
@@ -259,7 +283,8 @@ export class UsbSystemDouble implements WindowUsbSystem {
 
   requestDevice(options: { filters: readonly UsbFilter[] }): Promise<UsbDevice> {
     this.requestedFilters.push(options.filters);
-    return this.choose();
+    const matching = this.#devices.filter((device) => options.filters.some((filter) => hasInterfaceOf(device, filter)));
+    return this.choose(matching);
   }
 
   plug(device: UsbDeviceDouble): void {
@@ -272,4 +297,19 @@ export class UsbSystemDouble implements WindowUsbSystem {
     device.disconnect();
     for (const listener of this.#listeners[UsbConnection.Disconnect]) listener({ device });
   }
+}
+
+// The phone used by the tests and a second one of the same model, both with made-up serials.
+const PHONE_SERIAL = "test-phone-1";
+const OTHER_PHONE_SERIAL = "test-phone-2";
+export const PHONE: DeviceIds = { vendorId: 0x18d1, productId: 0x4ee0, serialNumber: PHONE_SERIAL, productName: "Pixel" };
+export const PHONE_ID: PhoneId = { vendorId: PHONE.vendorId, productId: PHONE.productId, serialNumber: PHONE_SERIAL };
+export const OTHER_PHONE: DeviceIds = { ...PHONE, serialNumber: OTHER_PHONE_SERIAL };
+export const OTHER_PHONE_ID: PhoneId = { ...PHONE_ID, serialNumber: OTHER_PHONE_SERIAL };
+export const FASTBOOT_INTERFACE_NUMBER = 1;
+
+export function fastbootPhone(ids: DeviceIds = PHONE): UsbDeviceDouble {
+  const configurationValue = 1;
+  const configuration = fastbootConfiguration(configurationValue, FASTBOOT_INTERFACE_NUMBER);
+  return new UsbDeviceDouble(ids, { configurations: [configuration], configurationValue });
 }

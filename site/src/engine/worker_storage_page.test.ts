@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import {
   HttpStatus,
   bodyBrokenAfter,
@@ -82,7 +82,7 @@ interface StoragePageOnHost {
 }
 
 function pageOnHost(context: TestContext, reply: Reply): StoragePageOnHost {
-  provideOriginPrivateFiles(context, 1 << 20);
+  provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const sent = provideFetch(context, reply);
   const posted: WorkerMessage[] = [];
   const page = new WorkerStoragePage({
