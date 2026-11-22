@@ -104,6 +104,12 @@ test("a sink writes each piece after the one before, starting at its offset", as
   assert.deepEqual(store.file("super.img").read(0, 6), new Uint8Array([0, 1, 2, 3, 0, 0]));
 });
 
+test("two creates of one file at the same time open one handle, and both see the size of the later one", async (context) => {
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
+  await Promise.all([store.create("super.img", 2), store.create("super.img", 3)]);
+  assert.equal(store.file("super.img").size(), 3);
+});
+
 test("a file that was not created or kept is no file of the store", async (context) => {
   const { store } = storeWithFolder(context, ROOMY_QUOTA);
   assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
@@ -177,6 +183,14 @@ test("a file that the store holds alone opens by name once the store creates it 
   await store.createShared("vendor.img", 2);
   const reader = await openSharedFile("vendor.img");
   assert.deepEqual(reader.read(0, 2), new Uint8Array([1, 2]));
+  reader.close();
+});
+
+test("a shared create started while a create of the same file is still opening ends with the file shared", async (context) => {
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
+  await Promise.all([store.create("vendor.img", 2), store.createShared("vendor.img", 2)]);
+  const reader = await openSharedFile("vendor.img");
+  assert.equal(reader.size(), 2);
   reader.close();
 });
 

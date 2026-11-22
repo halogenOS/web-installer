@@ -129,9 +129,15 @@ interface OpenedFile {
   mode: SyncAccessMode;
 }
 
+interface OpeningFile {
+  file: Promise<SyncFile>;
+  mode: SyncAccessMode;
+}
+
 export class InstallStore {
   #directory: Promise<FileSystemDirectoryHandle> | undefined;
   readonly #files = new Map<string, OpenedFile>();
+  readonly #opening = new Map<string, OpeningFile>();
 
   #installDirectory(): Promise<FileSystemDirectoryHandle> {
     this.#directory ??= navigator.storage
@@ -140,9 +146,27 @@ export class InstallStore {
     return this.#directory;
   }
 
-  async #open(name: string, mode: SyncAccessMode): Promise<SyncFile> {
+  #open(name: string, mode: SyncAccessMode): Promise<SyncFile> {
     const opened = this.#files.get(name);
-    if (opened?.mode === mode) return opened.file;
+    if (opened?.mode === mode) return Promise.resolve(opened.file);
+    const earlier = this.#opening.get(name);
+    if (earlier?.mode === mode) return earlier.file;
+    const opening: OpeningFile = {
+      file: this.#openAfter(earlier, name, mode).finally(() => {
+        if (this.#opening.get(name) === opening) this.#opening.delete(name);
+      }),
+      mode,
+    };
+    this.#opening.set(name, opening);
+    return opening.file;
+  }
+
+  async #openAfter(earlier: OpeningFile | undefined, name: string, mode: SyncAccessMode): Promise<SyncFile> {
+    await Promise.allSettled([earlier?.file]);
+    return this.#createHandle(name, mode);
+  }
+
+  async #createHandle(name: string, mode: SyncAccessMode): Promise<SyncFile> {
     this.#close(name);
     const entry = await (await this.#installDirectory()).getFileHandle(name, { create: true });
     const file = await openSyncFile(entry, mode);
