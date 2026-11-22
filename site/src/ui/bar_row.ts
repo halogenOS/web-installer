@@ -9,5 +9,6 @@ export interface BarRow {
   fillFrom: BarEdge;
   state: string;
   amount?: string;
+  waitingFor?: string;
   checked: boolean;
 }

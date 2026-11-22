@@ -11,7 +11,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
-use crate::page_failure::{REPORT_DEFECT, page_failure};
+use crate::page_failure::{PageFailure, REPORT_DEFECT, page_failure};
 use crate::release_files_failure::ReleaseFilesError;
 
 const CHOOSE_OTHER_PLACE: &str =
@@ -39,6 +39,7 @@ pub(crate) enum PackageFailure {
         found: Sha256Digest,
         found_size: u64,
     },
+    FilesKept(HostFailure),
 }
 
 impl PackageFailure {
@@ -60,6 +61,10 @@ impl PackageFailure {
         page_failure(self, self.next_step())
     }
 
+    pub(crate) fn to_note(&self) -> PageFailure {
+        PageFailure::new(self, self.next_step())
+    }
+
     fn next_step(&self) -> &'static str {
         match self {
             Self::Files(failure) => failure.next_step(),
@@ -71,6 +76,10 @@ impl PackageFailure {
             }
             Self::FileWrite(_) | Self::FileClose(_) => CHOOSE_OTHER_PLACE,
             Self::Differs { .. } => "Report this text to us.",
+            Self::FilesKept(_) => {
+                "The next run deletes them. To delete them now, clear the data of this site in \
+                 the settings of the browser."
+            }
         }
     }
 }
@@ -112,6 +121,11 @@ impl fmt::Display for PackageFailure {
                  SHA-256 {listed}, and the zip has {found_size} bytes with SHA-256 {found}. The \
                  chosen file is unchanged."
             ),
+            Self::FilesKept(failure) => write!(
+                f,
+                "The zip is saved, but the browser did not delete the images that it stored for \
+                 the zip: {failure}"
+            ),
         }
     }
 }
@@ -122,9 +136,10 @@ impl Error for PackageFailure {
             Self::Write(source) => Some(source),
             Self::ImagesUnreadable(source) => Some(source),
             Self::FileWrite(source) => Some(source),
-            Self::Page(source) | Self::Compression(source) | Self::FileClose(source) => {
-                Some(source)
-            }
+            Self::Page(source)
+            | Self::Compression(source)
+            | Self::FileClose(source)
+            | Self::FilesKept(source) => Some(source),
             Self::Files(source) => Some(source),
             Self::SaveDialogFailed | Self::Differs { .. } => None,
         }

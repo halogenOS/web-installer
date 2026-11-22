@@ -27,14 +27,18 @@ function recordEvents(): RecordedEvents {
   };
 }
 
-test("an install starts the engine worker with the phone and the release, and no compression worker", (context) => {
+test("an install starts the engine worker with the phone, the release and one processor worker for each hardware thread", (context) => {
+  provideGlobal(context, navigator, "hardwareConcurrency", 2);
   const workers = provideWorkers(context);
   InstallSession.install(PHONE_ID, RELEASE_TAG, recordEvents().events);
-  assert.equal(workers.all.length, 1);
-  assert.deepEqual(workers.engine().received, [{ kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG }]);
+  const [start, ...later] = workers.engine().received;
+  assert.ok(start !== undefined && !(start instanceof MessagePort) && start.kind === PageMessageKind.Install);
+  assert.deepEqual([start.phone, start.releaseTag, start.cpuPorts.length, later], [PHONE_ID, RELEASE_TAG, 2, []]);
+  assert.equal(workers.cpu().length, 2);
 });
 
 test("a message of the engine worker that the page reads goes to the page, and any other is a crash", (context) => {
+  provideGlobal(context, navigator, "hardwareConcurrency", 1);
   const workers = provideWorkers(context);
   const recorded = recordEvents();
   InstallSession.install(PHONE_ID, RELEASE_TAG, recorded.events);
@@ -53,11 +57,11 @@ test("an error in a worker is a crash with the message of the error", async (con
   const file = await files.root.getFileHandle("package.zip", { create: true });
   InstallSession.savePackage(file, RELEASE_TAG, recorded.events);
   workers.engine().fail("The engine ran out of memory.");
-  workers.compression()[0]?.fail("A compressor ran out of memory.");
-  assert.deepEqual(recorded.crashes, ["The engine ran out of memory.", "A compressor ran out of memory."]);
+  workers.cpu()[0]?.fail("A processor worker ran out of memory.");
+  assert.deepEqual(recorded.crashes, ["The engine ran out of memory.", "A processor worker ran out of memory."]);
 });
 
-test("saving a package starts one compression worker for each hardware thread, each linked to the engine worker by a channel", async (context) => {
+test("saving a package starts one processor worker for each hardware thread, each linked to the engine worker by a channel", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   provideGlobal(context, navigator, "hardwareConcurrency", 3);
   const workers = provideWorkers(context);
@@ -67,11 +71,11 @@ test("saving a package starts one compression worker for each hardware thread, e
   assert.ok(start !== undefined && !(start instanceof MessagePort) && start.kind === PageMessageKind.SavePackage);
   assert.equal(start.file, file);
   assert.equal(start.releaseTag, RELEASE_TAG);
-  const compressionPorts = workers.compression().map((worker) => worker.received);
-  assert.equal(compressionPorts.length, 3);
-  assert.equal(start.compressionPorts.length, 3);
-  for (const [index, enginePort] of start.compressionPorts.entries()) {
-    const [workerPort] = compressionPorts[index] ?? [];
+  const cpuPorts = workers.cpu().map((worker) => worker.received);
+  assert.equal(cpuPorts.length, 3);
+  assert.equal(start.cpuPorts.length, 3);
+  for (const [index, enginePort] of start.cpuPorts.entries()) {
+    const [workerPort] = cpuPorts[index] ?? [];
     assert.ok(workerPort instanceof MessagePort);
     const arrived = new Promise<number | undefined>((resolve) => {
       workerPort.onmessage = (event: MessageEvent<unknown>) => {
@@ -84,6 +88,7 @@ test("saving a package starts one compression worker for each hardware thread, e
 });
 
 test("a new choice of phone and picked files go to the engine worker", (context) => {
+  provideGlobal(context, navigator, "hardwareConcurrency", 1);
   const workers = provideWorkers(context);
   const session = InstallSession.install(PHONE_ID, RELEASE_TAG, recordEvents().events);
   const files = [new File([new Uint8Array([1])], "stock.zip")];
@@ -95,7 +100,7 @@ test("a new choice of phone and picked files go to the engine worker", (context)
   ]);
 });
 
-test("ending a session stops the engine worker and every compression worker", async (context) => {
+test("ending a session stops the engine worker and every processor worker", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   provideGlobal(context, navigator, "hardwareConcurrency", 2);
   const workers = provideWorkers(context);

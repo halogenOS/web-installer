@@ -320,7 +320,7 @@ dependencies = [
 [[package]]
 name = "image-archive"
 version = "1.0.0"
-source = "git+https://git.halogenos.org/halogenOS/android_external_xos?rev=c4fc5eadc4a920ccd5e2a37bd702fdfa4bcd7006#c4fc5eadc4a920ccd5e2a37bd702fdfa4bcd7006"
+source = "git+https://git.halogenos.org/halogenOS/android_external_xos?rev=2d2969613c885df40abefe51f32bfdea09c10fff#2d2969613c885df40abefe51f32bfdea09c10fff"
 dependencies = [
  "crc32fast",
  "lzma-rust2",
@@ -773,6 +773,8 @@ dependencies = [
  "byte-io",
  "failure-text",
  "fastboot",
+ "fs-read",
+ "futures-util",
  "image-archive",
  "image-build",
  "js-sys",
@@ -781,6 +783,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
+ "sevenz-rust2",
  "sha256",
  "stock-package",
  "transfer-retry",

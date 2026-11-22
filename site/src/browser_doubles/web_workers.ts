@@ -42,8 +42,6 @@ export class WorkerScopeDouble<Posted> implements MessageTarget<unknown> {
   }
 }
 
-// What a worker gets from the page: the engine worker gets messages from the page, and a compression worker gets the
-// port on which it compresses.
 export type WorkerInput = PageMessage | MessagePort;
 
 export class WorkerDouble implements MessageTarget<object> {
@@ -75,10 +73,21 @@ export class WorkerDouble implements MessageTarget<object> {
   }
 }
 
+function runPorts(message: PageMessage): MessagePort[] {
+  switch (message.kind) {
+    case PageMessageKind.Install:
+    case PageMessageKind.SavePackage:
+      return message.cpuPorts;
+    case PageMessageKind.PhoneChosen:
+    case PageMessageKind.FilesPicked:
+      return [];
+  }
+}
+
 export interface StartedWorkers {
   all: WorkerDouble[];
   engine: () => WorkerDouble;
-  compression: () => WorkerDouble[];
+  cpu: () => WorkerDouble[];
 }
 
 export function provideWorkers(context: TestContext): StartedWorkers {
@@ -98,7 +107,7 @@ export function provideWorkers(context: TestContext): StartedWorkers {
   context.after(() => {
     for (const worker of all) {
       for (const input of worker.received) {
-        const ports = input instanceof MessagePort ? [input] : input.kind === PageMessageKind.SavePackage ? input.compressionPorts : [];
+        const ports = input instanceof MessagePort ? [input] : runPorts(input);
         for (const port of ports) port.close();
       }
     }
@@ -112,6 +121,6 @@ export function provideWorkers(context: TestContext): StartedWorkers {
       assert.ok(engine !== undefined);
       return engine;
     },
-    compression: () => all.filter((worker) => !isEngine(worker)),
+    cpu: () => all.filter((worker) => !isEngine(worker)),
   };
 }

@@ -2,10 +2,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
+import { ROW_LABEL, rowLabel, type RowStep } from "../install/build_rows.ts";
 import type {
   Amount,
   FetchedImagesReport,
   ImageReport,
+  PickedFilesCheck,
   StockFirmwareReport,
 } from "../install/run_reports.ts";
 import { formatMegabytes, formatPercent, megabytesOf, shareOf } from "../ui/amounts.ts";
@@ -16,13 +18,21 @@ import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import WaitingNote from "../ui/WaitingNote.vue";
-import { BlockEdge, Stage, type BlockDownload, type InstallPlan } from "../wasm/contract.ts";
+import {
+  AskedFiles,
+  BlockEdge,
+  BuildStepKind,
+  Stage,
+  type BlockDownload,
+  type InstallPlan,
+} from "../wasm/contract.ts";
 
 const props = defineProps<{
   build: string;
   plan: InstallPlan | undefined;
   shipped: FetchedImagesReport | undefined;
   stockFirmware: StockFirmwareReport | undefined;
+  pickedFilesChecked: PickedFilesCheck | undefined;
   images: Partial<Record<string, ImageReport>>;
   failedAttempts: number | undefined;
   note: string | undefined;
@@ -43,6 +53,8 @@ const CHECKED: BarRow = {
   state: "Checked",
   checked: true,
 };
+const READY_MADE_IMAGES = ROW_LABEL[BuildStepKind.ReadyMadeImages];
+const STOCK_FIRMWARE = ROW_LABEL[BuildStepKind.StockFirmware];
 const FILL_FROM_BLOCK_EDGE: Record<BlockEdge, BarEdge> = {
   [BlockEdge.Start]: BarEdge.Start,
   [BlockEdge.End]: BarEdge.End,
@@ -53,6 +65,10 @@ function running(state: string, tone: BarTone, amount: Amount, format: (amount: 
   return { share: shareOf(amount), tone, fillFrom: BarEdge.Start, state, amount: format(amount), checked: false };
 }
 
+function waitingFor(awaited: RowStep): BarRow {
+  return { ...WAITING, state: "Waiting for", waitingFor: rowLabel(awaited) };
+}
+
 function blockAmount({ downloaded, block }: BlockDownload): Amount {
   return { done: downloaded, total: block };
 }
@@ -61,14 +77,24 @@ function blockFill(report: BlockDownload): Pick<BarRow, "share" | "fillFrom"> {
   return { share: shareOf(blockAmount(report)), fillFrom: FILL_FROM_BLOCK_EDGE[report.readFrom] };
 }
 
+function pickedFilesRow(asked: AskedFiles): BarRow | undefined {
+  const check = props.pickedFilesChecked;
+  if (check?.asked !== asked) return undefined;
+  return running("Checking", BarTone.Arriving, check, formatMegabytes);
+}
+
 function shippedRow(): BarRow {
   const { shipped } = props;
+  const checking = pickedFilesRow(AskedFiles.ReleaseFiles);
+  if (checking !== undefined) return checking;
   if (shipped === undefined) return WAITING;
   switch (shipped.stage) {
     case Stage.FetchingImages:
       return running("Downloading images", BarTone.Arriving, shipped, formatMegabytes);
     case Stage.FetchedImagesChecked:
       return CHECKED;
+    case Stage.Waiting:
+      return waitingFor(shipped.awaited);
   }
 }
 
@@ -86,6 +112,8 @@ function builtRow(partition: string): BarRow {
       return running("Building", BarTone.Writing, report, formatPercent);
     case Stage.ImageChecked:
       return CHECKED;
+    case Stage.Waiting:
+      return waitingFor(report.awaited);
   }
 }
 
@@ -113,8 +141,10 @@ function stockFirmwareRow(report: StockFirmwareReport): BarRow {
 }
 
 const shippedImages = computed(shippedRow);
-const stockFirmwareImages = computed(() =>
-  props.stockFirmware === undefined ? undefined : stockFirmwareRow(props.stockFirmware),
+const stockFirmwareImages = computed(
+  () =>
+    pickedFilesRow(AskedFiles.StockFirmware) ??
+    (props.stockFirmware === undefined ? undefined : stockFirmwareRow(props.stockFirmware)),
 );
 const builtImages = computed(() =>
   (props.plan?.built ?? []).map((partition) => ({ partition, row: builtRow(partition) })),
@@ -132,10 +162,10 @@ function shortCommit(commit: string): string {
     </WaitingNote>
     <template v-else>
       <section class="grid gap-[0.35rem]" aria-labelledby="images-shipped">
-        <h2 id="images-shipped" class="font-display font-bold">Ready-made images</h2>
+        <h2 id="images-shipped" class="font-display font-bold">{{ READY_MADE_IMAGES }}</h2>
         <p class="font-mono text-[0.8125rem] text-on-surface-secondary wrap-anywhere">{{ plan.shipped.join(" · ") }}</p>
         <ol class="mt-[0.6rem] grid gap-[0.15rem]">
-          <BarRowItem :row="shippedImages" label="Ready-made images" />
+          <BarRowItem :row="shippedImages" :label="READY_MADE_IMAGES" />
         </ol>
       </section>
 
@@ -157,9 +187,9 @@ function shortCommit(commit: string): string {
           <BarRowItem
             v-if="stockFirmwareImages !== undefined"
             :row="stockFirmwareImages"
-            label="Stock firmware"
+            :label="STOCK_FIRMWARE"
           >
-            Stock firmware
+            {{ STOCK_FIRMWARE }}
           </BarRowItem>
           <BarRowItem
             v-for="image in builtImages"

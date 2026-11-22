@@ -21,6 +21,7 @@ import type {
   StoragePage,
   TransferResult,
 } from "../wasm/contract.ts";
+import { CpuPorts } from "./cpu_ports.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
 
@@ -28,6 +29,7 @@ export interface StoragePorts {
   filesPicked: () => Promise<File[]>;
   pauseBeforeRetry: PauseBeforeRetry;
   post: (message: WorkerMessage) => void;
+  cpuPorts: readonly MessagePort[];
 }
 
 // A host that answers the range with 206 continues the stored bytes, and the digest goes on over them. A host that
@@ -38,6 +40,7 @@ function headersForMissingBytes(stored: number, size: number): Record<string, st
 
 export class WorkerStoragePage implements StoragePage {
   protected readonly post: (message: WorkerMessage) => void;
+  protected readonly cpu: CpuPorts;
   readonly #ports: StoragePorts;
   readonly #site: FetchedReleaseSite;
   readonly #reportRetry: ReportRetry;
@@ -51,6 +54,9 @@ export class WorkerStoragePage implements StoragePage {
       ports.post({ kind: WorkerMessageKind.Retrying, failedAttempts });
     };
     this.#site = new FetchedReleaseSite(ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
+    this.cpu = new CpuPorts(ports.cpuPorts, (progress) => {
+      this.report(progress);
+    });
   }
 
   fetchReleases(): Promise<TransferResult<string>> {
@@ -67,6 +73,10 @@ export class WorkerStoragePage implements StoragePage {
 
   createFile(name: string, size: number): Promise<void> {
     return this.#store.create(name, size);
+  }
+
+  createSharedFile(name: string, size: number): Promise<void> {
+    return this.#store.createShared(name, size);
   }
 
   async download(
@@ -112,7 +122,10 @@ export class WorkerStoragePage implements StoragePage {
         stored += taken;
         return taken === bytes.length;
       },
-      end: () => Promise.resolve(stored),
+      end: () => {
+        file.flush();
+        return Promise.resolve(stored);
+      },
     };
     try {
       return await fetchRemoteRange(
@@ -136,6 +149,18 @@ export class WorkerStoragePage implements StoragePage {
     return this.#store.file(name).sinkFrom(offset);
   }
 
+  sealedFile(name: string): Promise<File> {
+    return this.#store.seal(name);
+  }
+
+  readFile(file: File): PageFile {
+    return new PickedFile(file);
+  }
+
+  runOnCpu(job: object): Promise<object> {
+    return this.cpu.run(job);
+  }
+
   canReadByRange(address: string): Promise<boolean> {
     return canReadByRange(address, this.#ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
   }
@@ -155,7 +180,7 @@ export class WorkerStoragePage implements StoragePage {
 
   async pickedFiles(): Promise<PickedPageFile[]> {
     const files = await this.#ports.filesPicked();
-    return files.map((file) => ({ name: file.name, file: new PickedFile(file) }));
+    return files.map((file) => ({ name: file.name, file }));
   }
 
   removeFile(name: string): Promise<void> {

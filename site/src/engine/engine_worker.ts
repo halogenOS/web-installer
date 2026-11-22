@@ -5,7 +5,6 @@ import { storedPackageName } from "../store/install_store.ts";
 import type init from "../wasm/web_installer_wasm.js";
 import type { install, pauseBeforeRetry, savePackage } from "../wasm/web_installer_wasm.js";
 import type { InstallFailure } from "../wasm/contract.ts";
-import { CompressionPorts } from "./compression_ports.ts";
 import { isInstallFailure, pageStopped } from "./install_failure.ts";
 import {
   PageMessageKind,
@@ -42,7 +41,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     scope.postMessage(message);
   }
 
-  async function runInstall(phone: PhoneId, releaseTag: string): Promise<void> {
+  async function runInstall(phone: PhoneId, releaseTag: string, cpuPorts: MessagePort[]): Promise<void> {
     const run = new AbortController();
     try {
       await engine.init();
@@ -53,6 +52,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
         filesPicked: () => filesPicked.next(run.signal),
         pauseBeforeRetry: engine.pauseBeforeRetry,
         post,
+        cpuPorts,
       });
       await engine.install(page, releaseTag);
     } catch (cause) {
@@ -65,17 +65,16 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   async function runSavePackage(
     file: FileSystemFileHandle,
     releaseTag: string,
-    compressionPorts: MessagePort[],
+    cpuPorts: MessagePort[],
   ): Promise<void> {
     let page: WorkerPackagePage | undefined;
     const run = new AbortController();
     try {
       await engine.init();
       page = new WorkerPackagePage(
-        { filesPicked: () => filesPicked.next(run.signal), pauseBeforeRetry: engine.pauseBeforeRetry, post },
+        { filesPicked: () => filesPicked.next(run.signal), pauseBeforeRetry: engine.pauseBeforeRetry, post, cpuPorts },
         await file.createWritable(),
         await storedPackageName(file),
-        new CompressionPorts(compressionPorts),
       );
       await engine.savePackage(page, releaseTag);
     } catch (cause) {
@@ -93,10 +92,10 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     }
     switch (message.kind) {
       case PageMessageKind.Install:
-        void runInstall(message.phone, message.releaseTag);
+        void runInstall(message.phone, message.releaseTag, message.cpuPorts);
         break;
       case PageMessageKind.SavePackage:
-        void runSavePackage(message.file, message.releaseTag, message.compressionPorts);
+        void runSavePackage(message.file, message.releaseTag, message.cpuPorts);
         break;
       case PageMessageKind.PhoneChosen:
         phonesChosenAgain.deliver(message.phone);

@@ -11,7 +11,13 @@ import {
 } from "../browser_doubles/origin_private_files.ts";
 import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
-import { InstallStore, createPackageFile, requestPersistentStorage, storedPackageName } from "./install_store.ts";
+import {
+  InstallStore,
+  createPackageFile,
+  openSharedFile,
+  requestPersistentStorage,
+  storedPackageName,
+} from "./install_store.ts";
 
 
 function isQuotaExceeded(failure: unknown): failure is DOMException {
@@ -122,6 +128,56 @@ test("a removed file is closed and gone from the folder and from the store", asy
   await store.remove("boot.img");
   assert.deepEqual(await entryNames(await folder()), ["dtbo.img"]);
   assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
+});
+
+test("a sealed file reads as its stored bytes, leaves the store open for another handle, and can be removed", async (context) => {
+  const { store, folder } = storeWithFolder(context, ROOMY_QUOTA);
+  await store.create("vendor.store", 3);
+  store.file("vendor.store").writeAt(0, new Uint8Array([1, 2, 3]));
+  const sealed = await store.seal("vendor.store");
+  const twiceSealed = await store.seal("vendor.store");
+  assert.deepEqual(new Uint8Array(await sealed.arrayBuffer()), new Uint8Array([1, 2, 3]));
+  assert.deepEqual(new Uint8Array(await twiceSealed.arrayBuffer()), new Uint8Array([1, 2, 3]));
+  assert.throws(() => store.file("vendor.store"), /no stored file vendor.store/);
+  const file = await (await folder()).getFileHandle("vendor.store");
+  assert.ok(file.createSyncAccessHandle !== undefined);
+  (await file.createSyncAccessHandle()).close();
+  await store.remove("vendor.store");
+  assert.deepEqual(await entryNames(await folder()), []);
+});
+
+test("a shared file opened by name reads the bytes that the store writes into it while both stay open", async (context) => {
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
+  await store.createShared("stock-0-part-0.7z", 6);
+  const stored = store.file("stock-0-part-0.7z");
+  stored.writeAt(0, new Uint8Array([1, 2]));
+  const reader = await openSharedFile("stock-0-part-0.7z");
+  stored.writeAt(4, new Uint8Array([5, 6]));
+  stored.flush();
+  assert.deepEqual(reader.read(0, 6), new Uint8Array([1, 2, 0, 0, 5, 6]));
+  reader.close();
+  stored.writeAt(2, new Uint8Array([3, 4]));
+  assert.deepEqual(stored.read(0, 6), new Uint8Array([1, 2, 3, 4, 5, 6]));
+});
+
+test("a file that the store holds alone refuses to be opened by name", async (context) => {
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
+  await store.create("vendor.img", 2);
+  await assert.rejects(
+    openSharedFile("vendor.img"),
+    (failure) => failure instanceof DOMException && failure.name === "NoModificationAllowedError",
+  );
+  store.file("vendor.img").writeAt(0, new Uint8Array([1, 2]));
+});
+
+test("a file that the store holds alone opens by name once the store creates it shared, with the bytes it had", async (context) => {
+  const { store } = storeWithFolder(context, ROOMY_QUOTA);
+  await store.create("vendor.img", 2);
+  store.file("vendor.img").writeAt(0, new Uint8Array([1, 2]));
+  await store.createShared("vendor.img", 2);
+  const reader = await openSharedFile("vendor.img");
+  assert.deepEqual(reader.read(0, 2), new Uint8Array([1, 2]));
+  reader.close();
 });
 
 test("removing all files closes them and removes the folder of the store, and leaves other entries in page storage", async (context) => {

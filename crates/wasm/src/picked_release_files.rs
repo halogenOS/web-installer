@@ -11,7 +11,7 @@ use crate::arrived_bytes::FileArrival;
 use crate::file_fetches::Fetch;
 use crate::host_sink::HostSink;
 use crate::page::Storage;
-use crate::picked_files::{AskedFile, AskedFiles, PickedFileCheck, pick_files};
+use crate::picked_files::{AskedFile, AskedFiles, FilePicker, PickedFileCheck};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::remote_file::RemoteFile;
 use crate::stored_files::Destination;
@@ -35,6 +35,7 @@ impl PickedReleaseFiles {
 
 pub(crate) async fn pick_release_files_the_page_cannot_download<'f, 'a: 'f>(
     storage: &Storage,
+    file_picker: &FilePicker<'_>,
     fetches: impl IntoIterator<Item = &'f Fetch<'a>>,
 ) -> Result<PickedReleaseFiles, ReleaseFilesError> {
     let assets: BTreeMap<&str, AskedFile<'_>> = fetches
@@ -59,21 +60,17 @@ pub(crate) async fn pick_release_files_the_page_cannot_download<'f, 'a: 'f>(
         return Ok(PickedReleaseFiles::default());
     }
     let asked: Vec<AskedFile<'_>> = assets.into_values().collect();
-    let picked = pick_files(
-        storage,
-        AskedFiles::ReleaseFiles,
-        &asked,
-        PickedFileCheck::Content,
-    )
-    .await?;
+    let picked = file_picker
+        .pick_files(AskedFiles::ReleaseFiles, &asked, PickedFileCheck::Content)
+        .await?;
     Ok(PickedReleaseFiles(
         asked
             .into_iter()
             .zip(picked)
-            .map(|(file, source)| {
+            .map(|(file, picked)| {
                 let picked = PickedReleaseFile {
                     name: file.file_name.to_owned(),
-                    source,
+                    source: picked.bytes,
                 };
                 (file.address.to_owned(), picked)
             })

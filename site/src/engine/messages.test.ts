@@ -8,6 +8,7 @@ import { RELEASE_BUILD, RELEASE_TAG } from "../engine_doubles/contract_fixtures.
 import {
   AskedFiles,
   BlockEdge,
+  BuildStepKind,
   CheckVerdict,
   PhoneAnswer,
   PhoneCheckKind,
@@ -44,10 +45,20 @@ test("a progress message is read when it has the fields of its stage", () => {
       files: [{ file: PLAN.stockFiles[0], picked: false }],
       wrongPicks: [FAILURE],
     },
+    { stage: Stage.FilesPicked, asked: AskedFiles.StockFirmware },
+    { stage: Stage.CheckingPickedFiles, asked: AskedFiles.StockFirmware, done: 1, total: 4 },
+    { stage: Stage.PickedFilesAccepted, asked: AskedFiles.ReleaseFiles },
     { stage: Stage.FetchingStockFirmware, downloaded: 3, block: 1, readFrom: BlockEdge.End },
     { stage: Stage.Building, partition: "vendor", done: 1, total: 4 },
+    {
+      stage: Stage.Waiting,
+      step: { kind: BuildStepKind.Image, partition: "vendor" },
+      awaited: { kind: BuildStepKind.StockFirmware },
+    },
     { stage: Stage.Installing, index: 0, count: 1, step: PLAN.install[0] },
     { stage: Stage.ReleaseRead, ...PLAN },
+    { stage: Stage.PackageSaved, filesKept: undefined },
+    { stage: Stage.PackageSaved, filesKept: FAILURE },
   ];
   for (const progress of progresses) {
     assert.deepEqual(readWorkerMessage({ kind: WorkerMessageKind.Progress, progress }), {
@@ -66,6 +77,10 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Partitions, fit: { fitting: 11 } } },
     { stage: Stage.FetchingStockFirmware, downloaded: 3, block: 1, readFrom: "middle" },
     { stage: Stage.ChoosingFiles, asked: AskedFiles.ReleaseFiles, files: [], wrongPicks: [{ cause: "lost" }] },
+    { stage: Stage.CheckingPickedFiles, done: 1, total: 4 },
+    { stage: Stage.Waiting, step: { kind: BuildStepKind.Image }, awaited: { kind: BuildStepKind.StockFirmware } },
+    { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: { kind: "nap" } },
+    { stage: Stage.PackageSaved, filesKept: "kept" },
     { stage: "flying" },
   ];
   for (const progress of progresses) {
@@ -96,17 +111,18 @@ test("a worker message with an unknown kind or a field of the wrong type is not 
 
 test("an install or a new choice of phone is read with the id of the phone", () => {
   const messages = [
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG },
-    { kind: PageMessageKind.Install, phone: { ...PHONE_ID, serialNumber: undefined }, releaseTag: RELEASE_TAG },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [] },
+    { kind: PageMessageKind.Install, phone: { ...PHONE_ID, serialNumber: undefined }, releaseTag: RELEASE_TAG, cpuPorts: [] },
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
   ];
   for (const message of messages) assert.deepEqual(readPageMessage(message), message);
 });
 
-test("an install without a phone id or a release tag is not read", () => {
+test("an install without a phone id, a release tag or the ports of the processor workers is not read", () => {
   const messages = [
-    { kind: PageMessageKind.Install, phone: { vendorId: PHONE_ID.vendorId }, releaseTag: RELEASE_TAG },
-    { kind: PageMessageKind.Install, phone: PHONE_ID },
+    { kind: PageMessageKind.Install, phone: { vendorId: PHONE_ID.vendorId }, releaseTag: RELEASE_TAG, cpuPorts: [] },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, cpuPorts: [] },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG },
     { kind: PageMessageKind.PhoneChosen },
     { kind: "uninstall", phone: PHONE_ID },
   ];
@@ -122,7 +138,7 @@ test("picked files are read only as a list of files", () => {
   assert.equal(readPageMessage({ kind: PageMessageKind.FilesPicked, files: ["stock.zip"] }), undefined);
 });
 
-test("a package to save is read with a file handle, a release tag and the ports of the compression workers", async (context) => {
+test("a package to save is read with a file handle, a release tag and the ports of the processor workers", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const file = await files.root.getFileHandle("package.zip", { create: true });
   const channel = new MessageChannel();
@@ -133,9 +149,9 @@ test("a package to save is read with a file handle, a release tag and the ports 
     kind: PageMessageKind.SavePackage,
     file,
     releaseTag: RELEASE_TAG,
-    compressionPorts: [channel.port1],
+    cpuPorts: [channel.port1],
   };
   assert.deepEqual(readPageMessage(message), message);
-  assert.equal(readPageMessage({ ...message, compressionPorts: [file] }), undefined);
+  assert.equal(readPageMessage({ ...message, cpuPorts: [file] }), undefined);
   assert.equal(readPageMessage({ ...message, file: new OriginPrivateFiles(0).root }), undefined);
 });

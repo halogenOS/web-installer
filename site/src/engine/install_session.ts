@@ -13,15 +13,15 @@ export interface InstallEvents {
   onCrash: (report: string) => void;
 }
 
-interface CompressionWorkers {
+interface CpuWorkers {
   workers: Worker[];
   ports: MessagePort[];
 }
 
-function startCompressionWorkers(events: InstallEvents): CompressionWorkers {
+function startCpuWorkers(events: InstallEvents): CpuWorkers {
   const channels = Array.from({ length: navigator.hardwareConcurrency }, () => new MessageChannel());
   const workers = channels.map(({ port1 }) => {
-    const worker = new Worker(new URL("./compression_worker_main.ts", import.meta.url), { type: "module" });
+    const worker = new Worker(new URL("./cpu_worker_main.ts", import.meta.url), { type: "module" });
     worker.onerror = (event) => {
       events.onCrash(event.message);
     };
@@ -33,28 +33,25 @@ function startCompressionWorkers(events: InstallEvents): CompressionWorkers {
 
 export class InstallSession {
   readonly #worker: Worker;
-  readonly #compressionWorkers: Worker[];
+  readonly #cpuWorkers: Worker[];
 
   static install(phone: PhoneId, releaseTag: string, events: InstallEvents): InstallSession {
-    return new InstallSession(
-      events,
-      { kind: PageMessageKind.Install, phone, releaseTag },
-      { workers: [], ports: [] },
-    );
+    const cpu = startCpuWorkers(events);
+    return new InstallSession(events, { kind: PageMessageKind.Install, phone, releaseTag, cpuPorts: cpu.ports }, cpu);
   }
 
   static savePackage(file: FileSystemFileHandle, releaseTag: string, events: InstallEvents): InstallSession {
-    const compression = startCompressionWorkers(events);
+    const cpu = startCpuWorkers(events);
     return new InstallSession(
       events,
-      { kind: PageMessageKind.SavePackage, file, releaseTag, compressionPorts: compression.ports },
-      compression,
+      { kind: PageMessageKind.SavePackage, file, releaseTag, cpuPorts: cpu.ports },
+      cpu,
     );
   }
 
-  private constructor(events: InstallEvents, start: PageMessage, compression: CompressionWorkers) {
+  private constructor(events: InstallEvents, start: PageMessage, cpu: CpuWorkers) {
     this.#worker = new Worker(new URL("./engine_worker_main.ts", import.meta.url), { type: "module" });
-    this.#compressionWorkers = compression.workers;
+    this.#cpuWorkers = cpu.workers;
     this.#worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = readWorkerMessage(event.data);
       if (message === undefined) events.onCrash("The engine worker sent a message that the page cannot read.");
@@ -63,7 +60,7 @@ export class InstallSession {
     this.#worker.onerror = (event) => {
       events.onCrash(event.message);
     };
-    this.#worker.postMessage(start, compression.ports);
+    this.#worker.postMessage(start, cpu.ports);
   }
 
   choosePhoneAgain(phone: PhoneId): void {
@@ -75,7 +72,7 @@ export class InstallSession {
   }
 
   end(): void {
-    for (const worker of [this.#worker, ...this.#compressionWorkers]) worker.terminate();
+    for (const worker of [this.#worker, ...this.#cpuWorkers]) worker.terminate();
   }
 
   #post(message: PageMessage): void {

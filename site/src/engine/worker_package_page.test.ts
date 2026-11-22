@@ -9,16 +9,15 @@ import {
   readStoredFile,
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
-import { CompressionEngineDouble, compressionWorkerPort } from "../engine_doubles/compression_worker_double.ts";
+import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { ChunkOperationKind } from "../wasm/contract.ts";
-import { CompressionPorts } from "./compression_ports.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
 
 const STORED = new Uint8Array([9, 9, 9]);
 
 interface PackageSetup {
   quota?: number;
-  compressionPorts?: MessagePort[];
+  cpuPorts?: MessagePort[];
 }
 
 interface PackageOnFile {
@@ -28,15 +27,14 @@ interface PackageOnFile {
 }
 
 // The file holds STORED before the package starts.
-async function packageOnFile({ quota = ROOMY_QUOTA, compressionPorts = [] }: PackageSetup = {}): Promise<PackageOnFile> {
+async function packageOnFile({ quota = ROOMY_QUOTA, cpuPorts = [] }: PackageSetup = {}): Promise<PackageOnFile> {
   const folder = new OriginPrivateFiles(quota).root;
   const file = await folder.getFileHandle("package.zip", { create: true });
   await writeStoredFile(file, STORED);
   const page = new WorkerPackagePage(
-    { filesPicked: () => Promise.resolve([]), pauseBeforeRetry: () => undefined, post: () => undefined },
+    { filesPicked: () => Promise.resolve([]), pauseBeforeRetry: () => undefined, post: () => undefined, cpuPorts },
     await file.createWritable(),
     undefined,
-    new CompressionPorts(compressionPorts),
   );
   return { page, folder, file };
 }
@@ -69,10 +67,10 @@ test("a package larger than the room left in storage fails to write and releases
   await fileUnlocked(file);
 });
 
-test("the package has one compressor for each compression port, and the compressors compress chunks on those ports", async (context) => {
-  const engine = new CompressionEngineDouble();
-  const compressionPorts = [compressionWorkerPort(context, engine), compressionWorkerPort(context, engine)];
-  const { page } = await packageOnFile({ compressionPorts });
+test("the package has one compressor for each processor port, and the compressors compress chunks on those ports", async (context) => {
+  const engine = new CpuEngineDouble();
+  const cpuPorts = [cpuWorkerPort(context, engine), cpuWorkerPort(context, engine)];
+  const { page } = await packageOnFile({ cpuPorts });
   assert.equal(page.chunkCompressors(), 2);
   assert.deepEqual(await page.compressChunk(ChunkOperationKind.ReplaceXz, new Uint8Array([1, 2, 3])), new Uint8Array([3, 2, 1]));
   assert.deepEqual(engine.compressedKinds, [ChunkOperationKind.ReplaceXz]);

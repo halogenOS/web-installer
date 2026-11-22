@@ -40,10 +40,6 @@ watch(screenKey, async () => {
   document.getElementById("screen-title")?.focus();
 });
 
-const pickingFiles = computed(
-  () => reports.stage === Stage.ChoosingFiles || reports.stage === Stage.CheckingPickedFiles,
-);
-
 const activity = computed((): string => {
   if (phase.value !== Phase.Running) return "";
   const plan = reports.plan;
@@ -163,12 +159,11 @@ onBeforeUnmount(flow.endSession);
           @cancel="flow.cancel"
         />
         <PickFiles
-          v-else-if="pickingFiles && reports.plan !== undefined && reports.fileWait !== undefined"
+          v-else-if="reports.plan !== undefined && reports.fileWait !== undefined"
           :build="reports.plan.build"
           :asked="reports.fileWait.asked"
           :files="reports.fileWait.files"
           :wrong-picks="reports.fileWait.wrongPicks"
-          :checked="reports.pickedFilesChecked"
           @pick="flow.pickFiles"
           @cancel="flow.cancel"
         />
@@ -178,6 +173,7 @@ onBeforeUnmount(flow.endSession);
           :plan="reports.plan"
           :shipped="reports.shipped"
           :stock-firmware="reports.stockFirmware"
+          :picked-files-checked="reports.pickedFilesChecked"
           :images="reports.images"
           :failed-attempts="reports.failedAttempts"
           :note="flow.run.value.buildNote"
@@ -209,6 +205,7 @@ onBeforeUnmount(flow.endSession);
           :plan="reports.plan"
           :file-name="flow.packageFileName.value"
           :stored-zip="flow.storedPackage.value"
+          :files-kept="reports.filesKept"
           @again="flow.goToRelease"
         />
       </div>

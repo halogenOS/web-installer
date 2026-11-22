@@ -13,7 +13,7 @@ import {
 } from "../browser_doubles/origin_private_files.ts";
 import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
-import { CompressionEngineDouble, compressionWorkerPort } from "../engine_doubles/compression_worker_double.ts";
+import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf } from "../engine_doubles/contract_fixtures.ts";
 import {
   AskedFiles,
@@ -78,7 +78,7 @@ function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): EngineWork
 }
 
 function install(): PageMessage {
-  return { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG };
+  return { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [] };
 }
 
 test("an install loads the engine, then runs it on the release and on the phone chosen on the page", async () => {
@@ -140,7 +140,10 @@ test("files picked on the page while the run waits for them go to the run", asyn
   const scope = workerOnUsb(new UsbSystemDouble([]), {
     install: async (page) => {
       page.report({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
-      for (const { file } of await page.pickedFiles()) read.push([...file.read(0, file.size())]);
+      for (const { file } of await page.pickedFiles()) {
+        const picked = page.readFile(file);
+        read.push([...picked.read(0, picked.size())]);
+      }
       page.report({ stage: Stage.Done });
     },
   });
@@ -223,7 +226,7 @@ function saveOnFile(
   file: FileSystemFileHandle,
   savePackage: (page: PackagePage, releaseTag: string) => Promise<void>,
 ): EngineWorkerScopeDouble {
-  const compressionPorts = [compressionWorkerPort(context, new CompressionEngineDouble())];
+  const cpuPorts = [cpuWorkerPort(context, new CpuEngineDouble())];
   const scope = workerOnUsb(new UsbSystemDouble([]), {
     // An open port could still deliver a message, so the event loop of the test can become idle only once the ports
     // close.
@@ -231,11 +234,11 @@ function saveOnFile(
       try {
         await savePackage(page, releaseTag);
       } finally {
-        for (const port of compressionPorts) port.close();
+        for (const port of cpuPorts) port.close();
       }
     },
   });
-  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, compressionPorts });
+  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, cpuPorts });
   return scope;
 }
 
@@ -249,9 +252,9 @@ test("saving a package runs the engine on the release, compresses on the given p
     const compressedBytes = await page.compressChunk(ChunkOperationKind.ReplaceXz, new Uint8Array([1, 2, 3]));
     await page.writePackage(new Uint8Array(compressedBytes));
     await page.closePackage();
-    page.report({ stage: Stage.PackageSaved });
+    page.report({ stage: Stage.PackageSaved, filesKept: undefined });
   });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved }));
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved, filesKept: undefined }));
   assert.deepEqual(saved, [RELEASE_TAG]);
   assert.deepEqual(storedNames, ["package.zip"]);
   assert.deepEqual(await readStoredFile(folder, "package.zip"), new Uint8Array([3, 2, 1]));
@@ -279,7 +282,7 @@ test("a save whose file cannot be written goes to the page as a stopped page, an
       return Promise.resolve();
     },
   });
-  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, compressionPorts: [] });
+  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, cpuPorts: [] });
   assertStoppedBy(await scope.nextPosted(), "NoModificationAllowedError");
   assert.equal(saves, 0);
   handle.close();

@@ -47,6 +47,13 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = createFile)]
     fn create_file(this: &StoragePage, name: &str, size: JsValue) -> Result<Promise, JsValue>;
 
+    #[wasm_bindgen(method, catch, js_name = createSharedFile)]
+    fn create_shared_file(
+        this: &StoragePage,
+        name: &str,
+        size: JsValue,
+    ) -> Result<Promise, JsValue>;
+
     #[wasm_bindgen(method, catch)]
     fn download(
         this: &StoragePage,
@@ -68,6 +75,15 @@ extern "C" {
 
     #[wasm_bindgen(method, catch, js_name = fileFrom)]
     fn file_from(this: &StoragePage, name: &str, offset: JsValue) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = sealedFile)]
+    fn sealed_file(this: &StoragePage, name: &str) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = readFile)]
+    fn read_file(this: &StoragePage, file: &JsValue) -> Result<JsValue, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = runOnCpu)]
+    fn run_on_cpu(this: &StoragePage, job: JsValue) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = canReadByRange)]
     fn can_read_by_range(this: &StoragePage, address: &str) -> Result<Promise, JsValue>;
@@ -273,6 +289,16 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) async fn create_shared_file(
+        &self,
+        name: &str,
+        size: u64,
+    ) -> Result<(), HostFailure> {
+        let _created: JsValue =
+            settle_value(self.0.create_shared_file(name, page_number(size)?)).await?;
+        Ok(())
+    }
+
     /// Starts a download of `address` into `target`. The page writes each byte that the host sends
     /// at the place of the target that `digest` has received up to, hands it to `digest`, and asks
     /// the host only for the bytes past that place. A digest that already covers the first bytes
@@ -320,6 +346,18 @@ impl Storage {
         Ok(self.0.file_from(name, page_number(offset)?)?)
     }
 
+    pub(crate) async fn sealed_file(&self, name: &str) -> Result<JsValue, HostFailure> {
+        settle_value(self.0.sealed_file(name)).await
+    }
+
+    pub(crate) fn read_file(&self, file: &JsValue) -> Result<HostSource, SourceError> {
+        HostSource::opened(self.0.read_file(file))
+    }
+
+    pub(crate) fn start_cpu_job(&self, job: JsValue) -> Result<JsFuture, HostFailure> {
+        Ok(JsFuture::from(self.0.run_on_cpu(job)?))
+    }
+
     pub(crate) async fn can_read_by_range(&self, address: &str) -> Result<bool, HostFailure> {
         settle(self.0.can_read_by_range(address)).await
     }
@@ -357,9 +395,7 @@ impl Storage {
     }
 
     pub(crate) fn report(&self, progress: &Progress<'_>) {
-        let value =
-            serde_wasm_bindgen::to_value(progress).expect("every number of a report is below 2^53");
-        self.0.report(value);
+        self.0.report(progress.to_page_value());
     }
 }
 

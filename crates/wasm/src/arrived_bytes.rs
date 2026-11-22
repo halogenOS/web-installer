@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::progress::ShownPercent;
 
+#[derive(Clone)]
 pub(crate) struct ArrivedBytes(Rc<RefCell<ArrivalCount>>);
 
 struct ArrivalCount {

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { openSharedFile } from "../store/install_store.ts";
 import {
   HttpStatus,
   bodyBrokenAfter,
@@ -89,6 +90,7 @@ function pageOnHost(context: TestContext, reply: Reply): StoragePageOnHost {
     filesPicked: () => Promise.resolve([]),
     pauseBeforeRetry: PAUSE_ON_LOST_CONNECTION,
     post: (message) => posted.push(message),
+    cpuPorts: [],
   });
   return { page, sent, posted };
 }
@@ -257,4 +259,18 @@ test("a range download broken in the middle starts the range and the arrival aga
     value: 4,
   });
   assert.deepEqual(page.file("stock.7z").read(0, 4), IMAGE.slice(0, 4));
+});
+
+test("range downloads into a shared file go on while a handle opened by name reads the ranges stored before", async (context) => {
+  const { page } = pageOnHost(context, servedFile(IMAGE));
+  await page.createSharedFile("stock-0-part-0.7z", IMAGE.length);
+  await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 0, length: 3 }, new ArrivalDouble(3));
+  const reader = await openSharedFile("stock-0-part-0.7z");
+  assert.deepEqual(reader.read(0, 3), IMAGE.slice(0, 3));
+  assert.deepEqual(
+    await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 3, length: 5 }, new ArrivalDouble(5)),
+    { kind: TransferEnd.Received, value: 5 },
+  );
+  assert.deepEqual(reader.read(0, IMAGE.length), IMAGE);
+  reader.close();
 });

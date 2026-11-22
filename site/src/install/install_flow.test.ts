@@ -13,7 +13,14 @@ import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
 import { ListingEnd, type Listing } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
-import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
+import {
+  AskedFiles,
+  BuildStepKind,
+  Stage,
+  type InstallFailure,
+  type ListedRelease,
+  type Progress,
+} from "../wasm/contract.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
 import { Phase, useInstallFlow, type InstallFlowEngine } from "./install_flow.ts";
 
@@ -248,7 +255,7 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   page.showSaveFilePicker = () => Promise.resolve(chosen);
   await flow.start();
   await flow.saveZip();
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.storedPackage.value, undefined);
   assert.ok(workers.all.every((worker) => worker.terminated));
@@ -271,22 +278,22 @@ test("a zip kept in page storage is handed over once the run saved it, and the r
   const { flow, page, workers } = flowOnPage(context);
   await flow.start();
   await flow.saveZip();
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.storedPackage.value?.name, `${RELEASE.build}.zip`);
   assert.ok(workers.all.every((worker) => worker.terminated));
   assert.equal(page.asksBeforeLeaving(), false);
 });
 
-test("a crash of a compression worker stops the zip as a stopped page with the crash message", async (context) => {
+test("a crash of a processor worker stops the zip as a stopped page with the crash message", async (context) => {
   const { flow, workers } = flowOnPage(context);
   await flow.start();
   await flow.saveZip();
-  const [compression] = workers.compression();
-  assert.ok(compression !== undefined);
-  compression.fail("The compression worker ran out of memory.");
+  const [cpu] = workers.cpu();
+  assert.ok(cpu !== undefined);
+  cpu.fail("The processor worker ran out of memory.");
   assert.equal(flow.phase.value, Phase.Stopped);
-  assertStoppedBy(flow.failure.value, "The compression worker ran out of memory.");
+  assertStoppedBy(flow.failure.value, "The processor worker ran out of memory.");
 });
 
 test("connecting needs the accepted risk, then installs the release on the phone chosen in the browser", async (context) => {
@@ -299,7 +306,9 @@ test("connecting needs the accepted risk, then installs the release on the phone
   await flow.connect();
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.method.value, InstallMethod.Flash);
-  assert.deepEqual(workers.engine().received, [{ kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE.tag }]);
+  const [start, ...later] = workers.engine().received;
+  assert.ok(start !== undefined && !(start instanceof MessagePort) && start.kind === PageMessageKind.Install);
+  assert.deepEqual([start.phone, start.releaseTag, later], [PHONE_ID, RELEASE.tag, []]);
 });
 
 test("a phone the browser blocks shows the problem that the engine returns", async (context) => {
@@ -360,6 +369,65 @@ test("a crash in the run stops the run as a stopped page with the crash message"
   engineWorker.fail("The engine ran out of memory.");
   assert.equal(flow.phase.value, Phase.Stopped);
   assertStoppedBy(flow.failure.value, "The engine ran out of memory.");
+});
+
+test("files stay asked for while other steps of the run go on, until the engine has the picks", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  const progress = (report: Progress): void => {
+    engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
+  };
+  progress({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+  progress({ stage: Stage.FetchingFiles, partition: "system", done: 1, total: 4 });
+  flow.pickFiles([new File([new Uint8Array([1])], "stock.zip")]);
+  assert.deepEqual(flow.reports.fileWait, { asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+  progress({ stage: Stage.FilesPicked, asked: AskedFiles.StockFirmware });
+  assert.equal(flow.reports.fileWait, undefined);
+});
+
+test("the check of picked files shows until the engine accepts the picks", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  const progress = (report: Progress): void => {
+    engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
+  };
+  progress({ stage: Stage.CheckingPickedFiles, asked: AskedFiles.ReleaseFiles, done: 4, total: 4 });
+  assert.deepEqual(flow.reports.pickedFilesChecked, { asked: AskedFiles.ReleaseFiles, done: 4, total: 4 });
+  progress({ stage: Stage.PickedFilesAccepted, asked: AskedFiles.ReleaseFiles });
+  assert.equal(flow.reports.pickedFilesChecked, undefined);
+});
+
+test("a waiting step shows on its row the row of the step it waits for", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  const progress = (report: Progress): void => {
+    engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
+  };
+  progress({
+    stage: Stage.Waiting,
+    step: { kind: BuildStepKind.Image, partition: "vendor" },
+    awaited: { kind: BuildStepKind.StockFirmware },
+  });
+  progress({
+    stage: Stage.Waiting,
+    step: { kind: BuildStepKind.ReadyMadeImages },
+    awaited: { kind: BuildStepKind.Image, partition: "super_empty" },
+  });
+  progress({
+    stage: Stage.Waiting,
+    step: { kind: BuildStepKind.Image, partition: "system" },
+    awaited: { kind: BuildStepKind.ReleaseFiles },
+  });
+  progress({
+    stage: Stage.Waiting,
+    step: { kind: BuildStepKind.Zip },
+    awaited: { kind: BuildStepKind.Image, partition: "system" },
+  });
+  assert.deepEqual(flow.reports.images, {
+    vendor: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.StockFirmware } },
+  });
+  assert.deepEqual(flow.reports.shipped, {
+    stage: Stage.Waiting,
+    awaited: { kind: BuildStepKind.Image, partition: "super_empty" },
+  });
+  assert.equal(flow.step.value, InstallStep.Build);
 });
 
 test("picked files and a phone chosen again go to the running install", async (context) => {

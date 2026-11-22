@@ -22,10 +22,6 @@ pub(crate) enum StoredName<'a> {
         source: SourceIndex,
         part: usize,
     },
-    StockImage {
-        source: SourceIndex,
-        partition: &'a PartitionName,
-    },
     /// The start record of a whole stored image: the listed image, with the address fetched for it.
     StartRecord(&'a StoredName<'a>),
 }
@@ -38,9 +34,6 @@ impl Display for StoredName<'_> {
             Self::SharedStore => f.write_str("shared-files.store"),
             Self::SuperEmpty => f.write_str("super_empty.img"),
             Self::StockPart { source, part } => write!(f, "stock-{}-part-{part}.7z", source.0),
-            Self::StockImage { source, partition } => {
-                write!(f, "stock-{}-{partition}.img", source.0)
-            }
             Self::StartRecord(image) => write!(f, "{image}.start"),
         }
     }
@@ -72,6 +65,17 @@ pub(crate) async fn create_stored_file(
 ) -> Result<(), ReleaseFilesError> {
     storage
         .create_file(name, size)
+        .await
+        .map_err(|failure| ReleaseFilesError::store_write(name, failure))
+}
+
+pub(crate) async fn create_shared_stored_file(
+    storage: &Storage,
+    name: &str,
+    size: u64,
+) -> Result<(), ReleaseFilesError> {
+    storage
+        .create_shared_file(name, size)
         .await
         .map_err(|failure| ReleaseFilesError::store_write(name, failure))
 }

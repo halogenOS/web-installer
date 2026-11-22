@@ -30,6 +30,12 @@ impl HostSource {
         Self::connect(object.unchecked_into()).map_err(SourceError::from)
     }
 
+    pub(crate) fn opened(called: Result<JsValue, JsValue>) -> Result<Self, SourceError> {
+        called
+            .map_err(|thrown| SourceError::from(HostFailure::of_exception(&thrown)))
+            .and_then(Self::open)
+    }
+
     fn connect(file: PageFile) -> Result<Self, HostFailure> {
         let len = integer_of(number_from("size", file.size())?)?;
         Ok(Self { file, len })

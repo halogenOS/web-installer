@@ -9,9 +9,12 @@ import { Icon } from "./icons.ts";
 
 const props = defineProps<{ row: BarRow; label: string }>();
 
-const valueText = computed(() =>
-  props.row.amount === undefined ? props.row.state : `${props.row.state}, ${props.row.amount}`,
-);
+const detail = computed(() => props.row.amount ?? props.row.waitingFor);
+const valueText = computed(() => {
+  const { state, amount, waitingFor } = props.row;
+  if (waitingFor !== undefined) return `${state} ${waitingFor}`;
+  return amount === undefined ? state : `${state}, ${amount}`;
+});
 </script>
 
 <template>
@@ -36,13 +39,13 @@ const valueText = computed(() =>
       class="grid justify-items-end text-sm/tight whitespace-nowrap [--icon-size:17px] [--icon-stroke:2.25]"
     >
       <span
-        :class="{ 'text-on-surface': row.amount !== undefined }"
+        :class="{ 'text-on-surface': detail !== undefined }"
         class="flex items-center gap-[0.35rem]"
       >
         <AppIcon v-if="row.checked" :name="Icon.Check" />
         {{ row.state }}
       </span>
-      <span v-if="row.amount !== undefined" class="text-[0.8125rem] tabular-nums">{{ row.amount }}</span>
+      <span v-if="detail !== undefined" class="text-[0.8125rem] tabular-nums">{{ detail }}</span>
     </span>
   </li>
 </template>

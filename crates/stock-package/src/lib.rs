@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipArchive};
 use zip_records::LONGEST_END_RECORD_LEN;
 
 pub use error::{CopyFileError, PackageError};
-pub use files::PartitionFiles;
+pub use files::{PartitionFile, PartitionFiles};
 pub use package_files::PackageFiles;
 
 use crate::partition::PartitionImage;

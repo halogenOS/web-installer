@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { TestContext } from "node:test";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
-import { runCompressionWorker, type CompressionEngineExports } from "../engine/compression_worker.ts";
-import type { ChunkOperationKind } from "../wasm/contract.ts";
+import { runCpuWorker, type CpuEngineExports } from "../engine/cpu_worker.ts";
+import type { ChunkOperationKind, CpuPage } from "../wasm/contract.ts";
 
-export class CompressionEngineDouble implements CompressionEngineExports {
+export class CpuEngineDouble implements CpuEngineExports {
   loads = 0;
   readonly compressedKinds: ChunkOperationKind[] = [];
   failure: Error | string | undefined;
+  job: (page: CpuPage, job: object) => Promise<object> = () => Promise.reject(new Error("The test runs no job."));
 
   init = (): Promise<WebAssembly.Exports> => {
     this.loads += 1;
@@ -21,18 +22,21 @@ export class CompressionEngineDouble implements CompressionEngineExports {
     this.compressedKinds.push(kind);
     return new Uint8Array(chunk).reverse();
   };
+
+  runCpuJob = (page: CpuPage, job: object): Promise<object> => {
+    if (this.loads === 0) throw new Error("The engine was called before it was loaded.");
+    return this.job(page, job);
+  };
 }
 
-// Starts the compression worker on the engine and returns the end of its channel that the page hands to the engine
-// worker.
-export function compressionWorkerPort(context: TestContext, engine: CompressionEngineDouble): MessagePort {
+export function cpuWorkerPort(context: TestContext, engine: CpuEngineDouble): MessagePort {
   const channel = new MessageChannel();
   context.after(() => {
     channel.port1.close();
     channel.port2.close();
   });
   const scope = new WorkerScopeDouble<never>();
-  runCompressionWorker(scope, engine);
+  runCpuWorker(scope, engine);
   scope.receive(channel.port1);
   return channel.port2;
 }

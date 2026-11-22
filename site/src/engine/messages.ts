@@ -4,6 +4,7 @@ import { isPhoneId, type PhoneId } from "../device/usb.ts";
 import {
   AskedFiles,
   BlockEdge,
+  BuildStepKind,
   CheckVerdict,
   PhoneAnswer,
   PhoneCheckKind,
@@ -25,6 +26,7 @@ export type PageMessage =
       kind: typeof PageMessageKind.Install;
       phone: PhoneId;
       releaseTag: string;
+      cpuPorts: MessagePort[];
     }
   | { kind: typeof PageMessageKind.PhoneChosen; phone: PhoneId }
   | { kind: typeof PageMessageKind.FilesPicked; files: File[] }
@@ -32,7 +34,7 @@ export type PageMessage =
       kind: typeof PageMessageKind.SavePackage;
       file: FileSystemFileHandle;
       releaseTag: string;
-      compressionPorts: MessagePort[];
+      cpuPorts: MessagePort[];
     };
 
 export const WorkerMessageKind = {
@@ -107,6 +109,16 @@ function hasPlan(value: Record<string, unknown>): boolean {
   );
 }
 
+const BUILD_STEP_KINDS: readonly unknown[] = Object.values(BuildStepKind);
+
+function isBuildStep(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    BUILD_STEP_KINDS.includes(value.kind) &&
+    (value.kind !== BuildStepKind.Image || hasTexts(value, "partition"))
+  );
+}
+
 const ASKED_FILES: readonly unknown[] = Object.values(AskedFiles);
 const CHECK_VERDICTS: readonly unknown[] = Object.values(CheckVerdict);
 const PHONE_CHECK_KINDS: readonly unknown[] = Object.values(PhoneCheckKind);
@@ -154,7 +166,9 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
     ) &&
     Array.isArray(value.wrongPicks) &&
     value.wrongPicks.every(isInstallFailure),
-  [Stage.CheckingPickedFiles]: (value) => hasNumbers(value, "done", "total"),
+  [Stage.FilesPicked]: (value) => ASKED_FILES.includes(value.asked),
+  [Stage.CheckingPickedFiles]: (value) => ASKED_FILES.includes(value.asked) && hasNumbers(value, "done", "total"),
+  [Stage.PickedFilesAccepted]: (value) => ASKED_FILES.includes(value.asked),
   [Stage.FetchingStockFirmware]: isBlockDownload,
   [Stage.StockFirmwareChecked]: () => true,
   [Stage.StockFirmwareBlockChecked]: isBlockDownload,
@@ -168,6 +182,7 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
     hasTexts(value, "partition") && hasNumbers(value, "done", "total"),
   [Stage.Building]: (value) => hasTexts(value, "partition") && hasNumbers(value, "done", "total"),
   [Stage.ImageChecked]: (value) => hasTexts(value, "partition"),
+  [Stage.Waiting]: (value) => isBuildStep(value.step) && isBuildStep(value.awaited),
   [Stage.Installing]: (value) =>
     hasNumbers(value, "index", "count") && isRecord(value.step) && hasTexts(value.step, "step"),
   [Stage.Sending]: (value) => hasNumbers(value, "done", "total"),
@@ -175,7 +190,7 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.ReadingRelease]: () => true,
   [Stage.ReleaseRead]: hasPlan,
   [Stage.WritingPackage]: (value) => hasNumbers(value, "done", "total"),
-  [Stage.PackageSaved]: () => true,
+  [Stage.PackageSaved]: (value) => value.filesKept === undefined || isInstallFailure(value.filesKept),
 };
 
 const STAGES: readonly unknown[] = Object.values(Stage);
@@ -184,7 +199,7 @@ function isStage(value: unknown): value is Stage {
   return STAGES.includes(value);
 }
 
-function isProgress(value: unknown): value is Progress {
+export function isProgress(value: unknown): value is Progress {
   return isRecord(value) && isStage(value.stage) && PROGRESS_FIELDS[value.stage](value);
 }
 
@@ -202,18 +217,20 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
 
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, phone, releaseTag, file, files, compressionPorts } = data;
+  const { kind, phone, releaseTag, file, files, cpuPorts } = data;
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
   if (
     kind === PageMessageKind.SavePackage &&
     file instanceof FileSystemFileHandle &&
     typeof releaseTag === "string" &&
-    isPortList(compressionPorts)
+    isPortList(cpuPorts)
   ) {
-    return { kind, file, releaseTag, compressionPorts };
+    return { kind, file, releaseTag, cpuPorts };
   }
   if (!isPhoneId(phone)) return undefined;
   if (kind === PageMessageKind.PhoneChosen) return { kind, phone };
-  if (kind === PageMessageKind.Install && typeof releaseTag === "string") return { kind, phone, releaseTag };
+  if (kind === PageMessageKind.Install && typeof releaseTag === "string" && isPortList(cpuPorts)) {
+    return { kind, phone, releaseTag, cpuPorts };
+  }
   return undefined;
 }

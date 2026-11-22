@@ -60,7 +60,7 @@ pub(crate) async fn fetch_all(
     storage: &Storage,
     fetches: &[Fetch<'_>],
     picked: &PickedReleaseFiles,
-    arrived: ArrivedBytes,
+    arrived: &ArrivedBytes,
 ) -> Result<(), ReleaseFilesError> {
     let mut begun_fetches = Vec::new();
     for fetch in fetches {

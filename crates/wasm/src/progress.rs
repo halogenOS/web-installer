@@ -3,7 +3,9 @@
 
 use release::{GitRepository, Image, PartitionName, Release, Source, Step, StockPackage};
 use serde::Serialize;
+use wasm_bindgen::JsValue;
 
+use crate::build_step::BuildStep;
 use crate::images_for::ImagesFor;
 use crate::page_failure::PageFailure;
 use crate::phone_check_report::PhoneCheckReport;
@@ -26,9 +28,16 @@ pub(crate) enum Progress<'a> {
         files: Vec<AwaitedFile<'a>>,
         wrong_picks: Vec<PageFailure>,
     },
+    FilesPicked {
+        asked: AskedFiles,
+    },
     CheckingPickedFiles {
+        asked: AskedFiles,
         done: u64,
         total: u64,
+    },
+    PickedFilesAccepted {
+        asked: AskedFiles,
     },
     FetchingStockFirmware(BlockDownload),
     StockFirmwareChecked,
@@ -61,6 +70,10 @@ pub(crate) enum Progress<'a> {
     ImageChecked {
         partition: &'a str,
     },
+    Waiting {
+        step: BuildStep<'a>,
+        awaited: BuildStep<'a>,
+    },
     Installing {
         index: usize,
         count: usize,
@@ -75,7 +88,15 @@ pub(crate) enum Progress<'a> {
         done: u64,
         total: u64,
     },
-    PackageSaved,
+    PackageSaved {
+        files_kept: Option<PageFailure>,
+    },
+}
+
+impl Progress<'_> {
+    pub(crate) fn to_page_value(&self) -> JsValue {
+        serde_wasm_bindgen::to_value(self).expect("every number of a report is below 2^53")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

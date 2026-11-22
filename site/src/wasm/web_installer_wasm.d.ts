@@ -3,6 +3,7 @@
 import type { PhoneProblem } from "../device/usb.ts";
 import type {
   ChunkOperationKind,
+  CpuPage,
   InstallFailure,
   InstallPage,
   ReleasesToChoose,
@@ -20,6 +21,8 @@ export function install(page: InstallPage, releaseTag: string): Promise<void>;
 export function savePackage(page: PackagePage, releaseTag: string): Promise<void>;
 
 export function compressChunk(kind: ChunkOperationKind, chunk: Uint8Array): Uint8Array<ArrayBuffer>;
+
+export function runCpuJob(page: CpuPage, job: object): Promise<object>;
 
 export function phoneProblemFailure(problem: PhoneProblem): InstallFailure;
 

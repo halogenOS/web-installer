@@ -1,24 +1,16 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import type { ChunkOperationKind, PackagePage } from "../wasm/contract.ts";
-import type { CompressionPorts } from "./compression_ports.ts";
 import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 
 export class WorkerPackagePage extends WorkerStoragePage implements PackagePage {
   readonly #file: FileSystemWritableFileStream;
   readonly #storedName: string | undefined;
-  readonly #compressors: CompressionPorts;
 
-  constructor(
-    ports: StoragePorts,
-    file: FileSystemWritableFileStream,
-    storedName: string | undefined,
-    compressors: CompressionPorts,
-  ) {
+  constructor(ports: StoragePorts, file: FileSystemWritableFileStream, storedName: string | undefined) {
     super(ports);
     this.#file = file;
     this.#storedName = storedName;
-    this.#compressors = compressors;
   }
 
   writePackage(bytes: Uint8Array<ArrayBuffer>): Promise<void> {
@@ -34,11 +26,11 @@ export class WorkerPackagePage extends WorkerStoragePage implements PackagePage 
   }
 
   chunkCompressors(): number {
-    return this.#compressors.count();
+    return this.cpu.count();
   }
 
   compressChunk(kind: ChunkOperationKind, chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
-    return this.#compressors.compress(kind, chunk);
+    return this.cpu.compress(kind, chunk);
   }
 
   abortPackage(): Promise<void> {

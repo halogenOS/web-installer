@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { SyncAccessMode } from "../store/sync_access_mode.ts";
 import { failWhenIdle } from "./event_loop.ts";
 import { provideGlobal } from "./globals.ts";
 
@@ -18,6 +19,29 @@ type FileSystemRefusal = (typeof FileSystemRefusal)[keyof typeof FileSystemRefus
 
 function refusal(name: FileSystemRefusal, message: string): DOMException {
   return new DOMException(message, name);
+}
+
+const FileLock = {
+  WritableStreams: "writable streams",
+  AccessHandle: "an access handle",
+  UnsafeAccessHandles: "access handles in the mode readwrite-unsafe",
+} as const;
+type FileLock = (typeof FileLock)[keyof typeof FileLock];
+
+const LOCK_SHARED: Record<FileLock, boolean> = {
+  [FileLock.WritableStreams]: true,
+  [FileLock.AccessHandle]: false,
+  [FileLock.UnsafeAccessHandles]: true,
+};
+
+const LOCK_OF_MODE: Record<SyncAccessMode, FileLock> = {
+  [SyncAccessMode.ReadWrite]: FileLock.AccessHandle,
+  [SyncAccessMode.ReadWriteUnsafe]: FileLock.UnsafeAccessHandles,
+};
+
+interface HeldLock {
+  lock: FileLock;
+  holders: number;
 }
 
 class SyncHandleDouble implements FileSystemSyncAccessHandle {
@@ -67,7 +91,7 @@ class SyncHandleDouble implements FileSystemSyncAccessHandle {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#file.unlock();
+    this.#file.release();
   }
 
   #requireOpen(): void {
@@ -105,16 +129,16 @@ class WritableFileDouble extends WritableStream<FileSystemWriteChunkType> implem
         try {
           addToSwap(chunk);
         } catch (failure) {
-          file.releaseWritable();
+          file.release();
           throw failure;
         }
       },
       close: async () => {
         file.bytes = new Uint8Array(await new Blob(swap).arrayBuffer());
-        file.releaseWritable();
+        file.release();
       },
       abort: () => {
-        file.releaseWritable();
+        file.release();
       },
     });
   }
@@ -142,8 +166,7 @@ class FileDouble implements FileSystemFileHandle {
   readonly name: string;
   bytes = new Uint8Array(0);
   readonly #files: OriginPrivateFiles;
-  #locked = false;
-  #writables = 0;
+  #held: HeldLock | undefined;
   readonly #unlockWaits: (() => void)[] = [];
 
   constructor(name: string, files: OriginPrivateFiles) {
@@ -159,28 +182,25 @@ class FileDouble implements FileSystemFileHandle {
     return Promise.resolve(new File([this.bytes], this.name));
   }
 
-  // Locks follow https://fs.spec.whatwg.org/#file-entry-lock-take (read 2026-11-21). A writable stream takes a shared
-  // lock, and the lock fails while an access handle is open. An access handle takes an exclusive lock, and the lock
-  // fails while a writable stream is open.
+  // Locks follow https://fs.spec.whatwg.org/#file-entry-lock-take (read 2026-11-21) and the access handle modes of
+  // https://github.com/whatwg/fs/blob/main/proposals/MultipleReadersWriters.md (read 2026-11-22). Writable streams share
+  // a lock, and so do access handles in the mode readwrite-unsafe. An access handle in the mode readwrite takes the lock
+  // alone.
   createWritable(): Promise<FileSystemWritableFileStream> {
-    if (this.#locked) return Promise.reject(this.#accessHandleRefusal());
-    this.#writables += 1;
+    const refused = this.#take(FileLock.WritableStreams);
+    if (refused !== undefined) return Promise.reject(refused);
     return Promise.resolve(new WritableFileDouble(this, this.#files));
   }
 
-  createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> {
-    const refused = this.lockRefusal();
+  createSyncAccessHandle(options?: FileSystemCreateSyncAccessHandleOptions): Promise<FileSystemSyncAccessHandle> {
+    const refused = this.#take(LOCK_OF_MODE[options?.mode ?? SyncAccessMode.ReadWrite]);
     if (refused !== undefined) return Promise.reject(refused);
-    this.#locked = true;
     return Promise.resolve(new SyncHandleDouble(this, this.#files));
   }
 
   lockRefusal(): DOMException | undefined {
-    if (this.#locked) return this.#accessHandleRefusal();
-    if (this.#writables > 0) {
-      return refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} has an open writable stream.`);
-    }
-    return undefined;
+    if (this.#held === undefined) return undefined;
+    return refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} is open with ${this.#held.lock}.`);
   }
 
   unlocked(): Promise<void> {
@@ -190,14 +210,12 @@ class FileDouble implements FileSystemFileHandle {
     });
   }
 
-  releaseWritable(): void {
-    this.#writables -= 1;
-    this.#endUnlockWaits();
-  }
-
-  unlock(): void {
-    this.#locked = false;
-    this.#endUnlockWaits();
+  release(): void {
+    if (this.#held === undefined) return;
+    this.#held.holders -= 1;
+    if (this.#held.holders > 0) return;
+    this.#held = undefined;
+    for (const resolve of this.#unlockWaits.splice(0)) resolve();
   }
 
   size(): number {
@@ -208,13 +226,14 @@ class FileDouble implements FileSystemFileHandle {
     this.bytes = new Uint8Array(0);
   }
 
-  #accessHandleRefusal(): DOMException {
-    return refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} has an open access handle.`);
-  }
-
-  #endUnlockWaits(): void {
-    if (this.lockRefusal() !== undefined) return;
-    for (const resolve of this.#unlockWaits.splice(0)) resolve();
+  #take(lock: FileLock): DOMException | undefined {
+    if (this.#held === undefined) {
+      this.#held = { lock, holders: 1 };
+      return undefined;
+    }
+    if (this.#held.lock !== lock || !LOCK_SHARED[lock]) return this.lockRefusal();
+    this.#held.holders += 1;
+    return undefined;
   }
 }
 

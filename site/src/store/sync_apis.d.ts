@@ -13,6 +13,12 @@ declare class FileReaderSync {
   readAsArrayBuffer(blob: Blob): ArrayBuffer;
 }
 
+type FileSystemSyncAccessHandleMode = import("./sync_access_mode.ts").SyncAccessMode;
+
+interface FileSystemCreateSyncAccessHandleOptions {
+  mode?: FileSystemSyncAccessHandleMode;
+}
+
 interface FileSystemFileHandle {
-  createSyncAccessHandle?(): Promise<FileSystemSyncAccessHandle>;
+  createSyncAccessHandle?(options?: FileSystemCreateSyncAccessHandleOptions): Promise<FileSystemSyncAccessHandle>;
 }

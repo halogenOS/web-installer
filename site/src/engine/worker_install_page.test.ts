@@ -45,6 +45,7 @@ function pageOnUsb(findUsb: () => UsbSystem): PageOnUsb {
     filesPicked: () => Promise.resolve([]),
     pauseBeforeRetry: () => undefined,
     post: (message) => posted.push(message),
+    cpuPorts: [],
   });
   return { page, posted, choosePhone: (phone) => phonesChosenAgain.deliver(phone), choiceSignals };
 }

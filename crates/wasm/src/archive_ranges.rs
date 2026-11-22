@@ -7,18 +7,23 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use byte_io::{READ_PIECE_LEN, SourceError, clamp_len, to_len};
-use image_archive::{ArchiveError, ForwardWalk, ImageRanges, PieceLen};
+use byte_io::{ByteSource, READ_PIECE_LEN, clamp_len, to_len};
+use image_archive::{DecoderStart, ForwardWalk, ImageRanges, PieceLen};
 use release::PartitionName;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::arrived_bytes::ArrivedBytes;
-use crate::image_archive_files::{PartDownload, StockArchive, StockPart, write_image};
+use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
+use crate::image_archive_files::{
+    PartDownload, StockArchive, StockPart, WrittenBytes, files_by_partition,
+};
 use crate::page::{RangeDownloadTarget, Storage, Transfer};
 use crate::progress::{BlockDownload, BlockEdge, Progress};
 use crate::range_arrival::{RangeArrival, RangeEnd};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::remote_file::RemoteFile;
+use crate::reset_decode::{FromReset, ResetDecode};
+use crate::stock_files::{StockFile, StockFilesRead, StockImageUnpack, total_size};
 
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 
@@ -51,17 +56,57 @@ impl fmt::Display for RangeEndedEarly {
     }
 }
 
-pub(crate) async fn extract_from_ranges(
+pub(crate) async fn read_archive_files(
+    storage: &Storage,
+    archive: &StockArchive,
+    built: &PartitionName,
+    stock_files: &[StockFile],
+) -> Result<(), ReleaseFilesError> {
+    let total = total_size(stock_files);
+    let mut copied_before = 0;
+    for (partition, files) in files_by_partition(stock_files) {
+        decode_from_ranges(storage, archive, partition, |parts, from| StockFilesRead {
+            built: built.clone(),
+            parts,
+            files: files.iter().copied().cloned().collect(),
+            from,
+            copied_before,
+            total,
+        })
+        .await?;
+        copied_before += files.iter().map(|file| file.size).sum::<u64>();
+    }
+    Ok(())
+}
+
+pub(crate) async fn unpack_from_ranges(
     storage: &Storage,
     archive: &StockArchive,
     partition: &PartitionName,
-    name: &str,
     built: &PartitionName,
-) -> Result<(), ReleaseFilesError> {
-    let ranges = archive
-        .archive
-        .image_ranges(partition.as_str())
-        .map_err(archive_failure)?;
+) -> Result<WrittenBytes, ReleaseFilesError> {
+    decode_from_ranges(storage, archive, partition, |parts, from| {
+        StockImageUnpack {
+            partition: built.clone(),
+            stock_partition: partition.clone(),
+            parts,
+            from,
+        }
+    })
+    .await
+}
+
+async fn decode_from_ranges<W>(
+    storage: &Storage,
+    archive: &StockArchive,
+    partition: &PartitionName,
+    work: impl Fn(Vec<JobFile>, Option<DecoderStart>) -> W,
+) -> Result<W::Reply, ReleaseFilesError>
+where
+    W: CpuWork,
+    FromReset<W>: CpuWork<Reply = ResetDecode<W::Reply>>,
+{
+    let ranges = archive.archive.image_ranges(partition.as_str())?;
     match ranges {
         ImageRanges::FromBlockStart(walk) => {
             let range = walk.range();
@@ -70,20 +115,14 @@ pub(crate) async fn extract_from_ranges(
             let walk = Rc::new(RefCell::new(walk));
             fetch_range(storage, &archive.parts, range, Some(&walk), &arrived).await?;
             report_checked(storage, download, &arrived);
-            write_image(storage, name, built, |sink, progress| {
-                archive
-                    .archive
-                    .extract_image(archive.readers(), partition.as_str(), sink, progress)
-            })
+            run_on_cpu(storage, work(archive.job_parts(), None)).await
         }
         ImageRanges::ToBlockEnd(mut search) => {
             let download = block_download(&search.range(), BlockEdge::End);
             let arrived = report_arrival(storage, download);
             let mut piece_len = PieceLen::default();
             loop {
-                let range = search
-                    .next_piece(piece_len.get())
-                    .map_err(archive_failure)?;
+                let range = search.next_piece(piece_len.get())?;
                 let started = monotonic_milliseconds();
                 fetch_range(storage, &archive.parts, range.clone(), None, &arrived).await?;
                 piece_len.follow_speed(
@@ -91,26 +130,10 @@ pub(crate) async fn extract_from_ranges(
                     elapsed_since(started),
                 );
                 for start in search.read_piece(read_range(&archive.parts, &range)?) {
-                    let written = write_image(storage, name, built, |sink, progress| {
-                        archive.archive.extract_image_from(
-                            archive.readers(),
-                            partition.as_str(),
-                            start,
-                            sink,
-                            progress,
-                        )
-                    });
-                    match written {
-                        Err(ReleaseFilesError::ImageArchive(error))
-                            if matches!(
-                                *error,
-                                ArchiveError::ImageDiffers { .. } | ArchiveError::Data(_)
-                            ) => {}
-                        written => {
-                            written?;
-                            report_checked(storage, download, &arrived);
-                            return Ok(());
-                        }
+                    let from_reset = FromReset(work(archive.job_parts(), Some(start)));
+                    if let ResetDecode::Decoded(decoded) = run_on_cpu(storage, from_reset).await? {
+                        report_checked(storage, download, &arrived);
+                        return Ok(decoded);
                     }
                 }
             }
@@ -151,11 +174,13 @@ async fn fetch_range(
     arrived: &ArrivedBytes,
 ) -> Result<(), ReleaseFilesError> {
     for (part, in_part) in ranges_in_parts(parts, &range) {
-        match &part.download {
-            Some(download) => download_range(storage, download, in_part, walk, arrived).await?,
-            None => {
+        match part {
+            StockPart::Ranged { download, .. } => {
+                download_range(storage, download, in_part, walk, arrived).await?;
+            }
+            StockPart::Picked { bytes, .. } => {
                 if let Some(walk) = walk {
-                    walk_picked_part(part, in_part, walk)?;
+                    walk_picked_part(bytes, in_part, walk)?;
                 }
             }
         }
@@ -189,7 +214,7 @@ async fn download_range(
         Transfer::Failed { failure } => Err(ReleaseFilesError::Fetch { file, failure }),
         Transfer::Received {
             value: _stored_as_taken,
-        } => match arrival.end().map_err(archive_failure)? {
+        } => match arrival.end()? {
             RangeEnd::Complete => Ok(()),
             RangeEnd::EndedEarly { received } => {
                 Err(ReleaseFilesError::RangeEndedEarly(RangeEndedEarly {
@@ -203,18 +228,16 @@ async fn download_range(
 }
 
 fn walk_picked_part(
-    part: &StockPart,
+    part: &Rc<dyn ByteSource>,
     range: Range<u64>,
     walk: &Rc<RefCell<ForwardWalk>>,
 ) -> Result<(), ReleaseFilesError> {
     let mut at = range.start;
     while at < range.end && !walk.borrow().is_complete() {
         let mut piece = vec![0; clamp_len(range.end - at, READ_PIECE_LEN.get())];
-        part.bytes
-            .read_at(at, &mut piece)
-            .map_err(part_unreadable)?;
-        let _taken_up_to_the_end_of_the_walk: usize =
-            walk.borrow_mut().take(&piece).map_err(archive_failure)?;
+        part.read_at(at, &mut piece)
+            .map_err(ReleaseFilesError::archive_unreadable)?;
+        let _taken_up_to_the_end_of_the_walk: usize = walk.borrow_mut().take(&piece)?;
         at += to_len(piece.len());
     }
     Ok(())
@@ -224,9 +247,9 @@ fn read_range(parts: &[StockPart], range: &Range<u64>) -> Result<Vec<u8>, Releas
     let mut bytes = Vec::new();
     for (part, in_part) in ranges_in_parts(parts, range) {
         let mut piece = vec![0; clamp_len(in_part.end - in_part.start, usize::MAX)];
-        part.bytes
+        part.bytes()
             .read_at(in_part.start, &mut piece)
-            .map_err(part_unreadable)?;
+            .map_err(ReleaseFilesError::archive_unreadable)?;
         bytes.extend(piece);
     }
     Ok(bytes)
@@ -234,7 +257,7 @@ fn read_range(parts: &[StockPart], range: &Range<u64>) -> Result<Vec<u8>, Releas
 
 fn downloaded_bytes(parts: &[StockPart], range: &Range<u64>) -> u64 {
     ranges_in_parts(parts, range)
-        .filter(|(part, _)| part.download.is_some())
+        .filter(|(part, _)| matches!(part, StockPart::Ranged { .. }))
         .map(|(_, in_part)| in_part.end - in_part.start)
         .sum()
 }
@@ -247,12 +270,12 @@ fn ranges_in_parts<'a>(
         .iter()
         .scan(0, |part_start, part| {
             let start = *part_start;
-            *part_start += part.bytes.len();
+            *part_start += part.bytes().len();
             Some((part, start))
         })
         .filter_map(move |(part, part_start)| {
             let start = range.start.max(part_start);
-            let end = range.end.min(part_start + part.bytes.len());
+            let end = range.end.min(part_start + part.bytes().len());
             (start < end).then(|| (part, start - part_start..end - part_start))
         })
 }
@@ -260,12 +283,4 @@ fn ranges_in_parts<'a>(
 fn elapsed_since(start: f64) -> Duration {
     let seconds = (monotonic_milliseconds() - start) / MILLISECONDS_PER_SECOND;
     Duration::try_from_secs_f64(seconds).unwrap_or_default()
-}
-
-fn archive_failure(error: ArchiveError) -> ReleaseFilesError {
-    ReleaseFilesError::ImageArchive(Box::new(error))
-}
-
-fn part_unreadable(source: SourceError) -> ReleaseFilesError {
-    archive_failure(ArchiveError::Read(source.into()))
 }

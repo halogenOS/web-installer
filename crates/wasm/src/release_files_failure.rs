@@ -5,9 +5,11 @@ use std::error::Error;
 use std::{fmt, io, iter};
 
 use byte_io::SourceError;
+use failure_text::cause_sentence;
 use image_archive::ArchiveError;
 use image_build::ImageBuildError;
 use release::{PartitionName, ReleaseError, ReleaseFile};
+use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use stock_package::PackageError;
 
@@ -76,6 +78,54 @@ pub(crate) enum ReleaseFilesError {
         partition: PartitionName,
         sha256: Sha256Digest,
     },
+    OnCpu(CpuFailure),
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct CpuFailure {
+    cause: String,
+    next_step: NextStep,
+}
+
+impl CpuFailure {
+    pub(crate) fn of(failure: &ReleaseFilesError) -> Self {
+        Self {
+            cause: cause_sentence(failure),
+            next_step: failure.next(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+enum NextStep {
+    FreeStorage,
+    Reload,
+    ChooseReleaseAgain,
+    ChooseSamePackage,
+    DownloadPackageAgain,
+    ChooseSameFile,
+    ReportDefect,
+    ReportText,
+}
+
+impl NextStep {
+    fn text(self) -> &'static str {
+        match self {
+            Self::FreeStorage => FREE_STORAGE,
+            Self::Reload => RELOAD,
+            Self::ChooseReleaseAgain => "Reload the page, then choose a release again.",
+            Self::ChooseSamePackage => {
+                "Choose the same stock package on your next try. No new download is needed."
+            }
+            Self::DownloadPackageAgain => {
+                "On your next try, download the stock package again from \
+                 the link and choose the new file."
+            }
+            Self::ChooseSameFile => "Choose the same file on your next try.",
+            Self::ReportDefect => REPORT_DEFECT,
+            Self::ReportText => "Report this text to us.",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -101,22 +151,17 @@ impl PackageReading {
         }
     }
 
-    fn next_step(self, error: &PackageError) -> &'static str {
+    fn next_step(self, error: &PackageError) -> NextStep {
         match (self, is_unreadable(error)) {
-            (Self::Address, true) => RELOAD,
-            (Self::Address, false) => "Report this text to us.",
-            (Self::PickedFile, true) => {
-                "Choose the same stock package on your next try. No new download is needed."
-            }
-            (Self::PickedFile, false) => {
-                "On your next try, download the stock package again from \
-                 the link and choose the new file."
-            }
+            (Self::Address, true) => NextStep::Reload,
+            (Self::Address, false) => NextStep::ReportText,
+            (Self::PickedFile, true) => NextStep::ChooseSamePackage,
+            (Self::PickedFile, false) => NextStep::DownloadPackageAgain,
         }
     }
 }
 
-fn is_unreadable(error: &(dyn Error + 'static)) -> bool {
+pub(crate) fn is_unreadable(error: &(dyn Error + 'static)) -> bool {
     iter::successors(Some(error), |&error| error.source()).any(|error| {
         matches!(
             error.downcast_ref::<SourceError>(),
@@ -158,23 +203,34 @@ impl ReleaseFilesError {
         }
     }
 
+    pub(crate) fn archive_unreadable(source: impl Into<io::Error>) -> Self {
+        Self::from(ArchiveError::Read(source.into()))
+    }
+
     pub(crate) fn next_step(&self) -> &'static str {
+        self.next().text()
+    }
+
+    fn next(&self) -> NextStep {
         match self {
-            Self::Page(failure) if failure.is_storage_full() => FREE_STORAGE,
+            Self::OnCpu(failure) => failure.next_step,
+            Self::Page(failure) if failure.is_storage_full() => NextStep::FreeStorage,
             Self::StoreWrite { source, .. } if source.kind() == io::ErrorKind::QuotaExceeded => {
-                FREE_STORAGE
+                NextStep::FreeStorage
             }
             Self::Page(_)
             | Self::Stored(_)
             | Self::StoreWrite { .. }
             | Self::ReleasesFetch { .. }
-            | Self::RangeEndedEarly(_) => RELOAD,
-            Self::ReleaseMissing => "Reload the page, then choose a release again.",
+            | Self::RangeEndedEarly(_) => NextStep::Reload,
+            Self::ReleaseMissing => NextStep::ChooseReleaseAgain,
             Self::StockPackage { reading, source } => reading.next_step(source),
-            Self::PickedRead { .. } => "Choose the same file on your next try.",
-            Self::ImageArchive(source) if matches!(**source, ArchiveError::Read(_)) => RELOAD,
-            Self::StockImageFile(source) if is_unreadable(&**source) => RELOAD,
-            Self::Build { .. } | Self::FileNotInStore { .. } => REPORT_DEFECT,
+            Self::PickedRead { .. } => NextStep::ChooseSameFile,
+            Self::ImageArchive(source) if matches!(**source, ArchiveError::Read(_)) => {
+                NextStep::Reload
+            }
+            Self::StockImageFile(source) if is_unreadable(&**source) => NextStep::Reload,
+            Self::Build { .. } | Self::FileNotInStore { .. } => NextStep::ReportDefect,
             Self::Fetch { .. }
             | Self::ImageArchive(_)
             | Self::StockImageFile(_)
@@ -182,7 +238,7 @@ impl ReleaseFilesError {
             | Self::ReleasesUnreadable { .. }
             | Self::AssetMissing { .. }
             | Self::Release { .. }
-            | Self::ImageDiffers { .. } => "Report this text to us.",
+            | Self::ImageDiffers { .. } => NextStep::ReportText,
         }
     }
 }
@@ -267,6 +323,7 @@ impl fmt::Display for ReleaseFilesError {
                 "The image of {partition} is built from the file with SHA-256 {sha256}, which \
                  the stored files of the image lack"
             ),
+            Self::OnCpu(failure) => f.write_str(&failure.cause),
         }
     }
 }
@@ -290,7 +347,8 @@ impl Error for ReleaseFilesError {
             | Self::AssetMissing { .. }
             | Self::FileDiffers(_)
             | Self::ImageDiffers { .. }
-            | Self::FileNotInStore { .. } => None,
+            | Self::FileNotInStore { .. }
+            | Self::OnCpu(_) => None,
         }
     }
 }
@@ -298,6 +356,12 @@ impl Error for ReleaseFilesError {
 impl From<HostFailure> for ReleaseFilesError {
     fn from(failure: HostFailure) -> Self {
         Self::Page(failure)
+    }
+}
+
+impl From<ArchiveError> for ReleaseFilesError {
+    fn from(error: ArchiveError) -> Self {
+        Self::ImageArchive(Box::new(error))
     }
 }
 

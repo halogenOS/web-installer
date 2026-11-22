@@ -5,11 +5,23 @@ use std::io::Write;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use byte_io::{Body, ByteSource, CopyError, Scratch, SourceError, visit_pieces};
-use fs_read::ImageFiles;
+use byte_io::{ByteSource, CopyError, Scratch, SourceError, visit_pieces};
+use fs_read::{DataStart, ImageFile, ImageFiles};
 use sha256::{RunningDigest, Sha256Digest};
 
 use crate::{CopyFileError, PackageError};
+
+pub struct PartitionFile {
+    path: String,
+    file: ImageFile,
+}
+
+impl PartitionFile {
+    #[must_use]
+    pub fn data_start(&self) -> Option<DataStart> {
+        self.file.data_start
+    }
+}
 
 pub struct PartitionFiles {
     partition: String,
@@ -44,19 +56,58 @@ impl PartitionFiles {
     ///
     /// # Errors
     ///
-    /// Returns [`CopyFileError::Package`] when the function cannot search the filesystem for
-    /// `path`, finds no file `path`, cannot read the file or computes a SHA-256 other than `sha256`
-    /// for it. Returns [`CopyFileError::Sink`] when `sink` fails. On any error, `sink` may already
-    /// contain part or all of the file.
+    /// Returns the error of [`Self::find_file`] for `path`, and otherwise the error of
+    /// [`Self::copy_found_file`].
     pub fn copy_file(
         &mut self,
         path: &str,
         sha256: Sha256Digest,
         sink: &mut dyn Write,
     ) -> Result<u64, CopyFileError> {
-        let body = self.find_file(path)?;
+        let file = self.find_file(path)?;
+        self.copy_found_file(&file, sha256, sink)
+    }
+
+    /// The file `path`, found without reading its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PackageError::Filesystem`] when the function cannot search the filesystem for
+    /// `path`, and [`PackageError::FileMissing`] when it finds no file `path`.
+    pub fn find_file(&self, path: &str) -> Result<PartitionFile, PackageError> {
+        let file = self
+            .files
+            .file(path)
+            .map_err(|source| PackageError::Filesystem {
+                partition: self.partition.clone(),
+                source,
+            })?
+            .ok_or_else(|| PackageError::FileMissing {
+                partition: self.partition.clone(),
+                path: path.to_owned(),
+            })?;
+        Ok(PartitionFile {
+            path: path.to_owned(),
+            file,
+        })
+    }
+
+    /// Writes `file` to `sink` and returns the number of bytes written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CopyFileError::Package`] when the function cannot read the file or computes a
+    /// SHA-256 other than `sha256` for it. Returns [`CopyFileError::Sink`] when `sink` fails. On any
+    /// error, `sink` may already contain part or all of the file.
+    pub fn copy_found_file(
+        &mut self,
+        file: &PartitionFile,
+        sha256: Sha256Digest,
+        sink: &mut dyn Write,
+    ) -> Result<u64, CopyFileError> {
+        let path = file.path.as_str();
         let mut digest = RunningDigest::default();
-        let len = visit_pieces(&*body, &mut self.scratch, |piece| {
+        let len = visit_pieces(&*file.file.body, &mut self.scratch, |piece| {
             digest.update(piece);
             sink.write_all(piece).map_err(CopyError::Sink)
         })
@@ -66,19 +117,6 @@ impl PartitionFiles {
         })?;
         self.check_digest(path, sha256, digest.finish())?;
         Ok(len)
-    }
-
-    fn find_file(&mut self, path: &str) -> Result<Rc<dyn Body>, PackageError> {
-        self.files
-            .file(path)
-            .map_err(|source| PackageError::Filesystem {
-                partition: self.partition.clone(),
-                source,
-            })?
-            .ok_or_else(|| PackageError::FileMissing {
-                partition: self.partition.clone(),
-                path: path.to_owned(),
-            })
     }
 
     fn check_digest(

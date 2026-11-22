@@ -8,54 +8,56 @@ use std::rc::Rc;
 use byte_io::{Body, ByteSource, SliceSource, SourceBody};
 use image_build::{FileToFill, ImageBuildError, build_image};
 use release::{
-    BuiltImage, BuiltImageFiles, BuiltImageStores, FileStore, Origin, PartitionName, Release,
-    ReleaseFile, SourceIndex, StoredFile, WrittenImage,
+    BuiltImage, BuiltImageFiles, BuiltImageStores, Origin, PartitionName, Release, ReleaseFile,
+    SourceIndex, StoredFile,
 };
+use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 
 use crate::arrived_bytes::ArrivedBytes;
+use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
+use crate::cpu_page::CpuStorage;
 use crate::file_fetches::{Fetch, fetch_all};
-use crate::host_sink::HostSink;
 use crate::page::Storage;
 use crate::picked_release_files::PickedReleaseFiles;
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::releases::PublishedRelease;
 use crate::remote_file::RemoteFile;
-use crate::stock_files::{OpenedFirmware, StockFile};
-use crate::stored_files::{Destination, StoredFileUnreadable, StoredName, create_stored_file};
+use crate::stock_files::StockFile;
+use crate::stored_files::{
+    Destination, StoredFileUnreadable, StoredName, create_shared_stored_file,
+};
 
-#[derive(Clone, Copy)]
-struct NamedStore<'s, 'a> {
-    store: &'s FileStore<'a>,
-    name: StoredName<'s>,
+type StockFilesBySource = BTreeMap<SourceIndex, Vec<StockFile>>;
+
+pub(crate) struct ImageFetches<'a> {
+    pub(crate) partition: &'a PartitionName,
+    pub(crate) stock_files: StockFilesBySource,
+    pub(crate) fetches: Vec<Fetch<'a>>,
 }
 
-#[derive(Clone, Copy)]
-struct ImageStores<'s, 'a> {
-    own: NamedStore<'s, 'a>,
-    shared: NamedStore<'s, 'a>,
-}
+impl ImageFetches<'_> {
+    pub(crate) fn fetch_shared_files(&self) -> bool {
+        self.fetches
+            .iter()
+            .any(|fetch| matches!(fetch.to.name, StoredName::SharedStore))
+    }
 
-type StockFilesBySource<'a> = BTreeMap<SourceIndex, Vec<StockFile<'a>>>;
-
-pub(crate) struct ImageFetches<'s, 'a> {
-    files: &'s BuiltImageFiles<'a>,
-    stock_files: StockFilesBySource<'a>,
-    fetches: Vec<Fetch<'a>>,
-}
-
-impl<'a> ImageFetches<'_, 'a> {
-    pub(crate) fn fetches(&self) -> &[Fetch<'a>] {
-        &self.fetches
+    pub(crate) fn read_shared_stock_files(&self) -> bool {
+        let shared = StoredName::SharedStore.to_string();
+        self.stock_files
+            .values()
+            .flatten()
+            .any(|file| file.to == shared)
     }
 }
 
-pub(crate) fn built_image_fetches<'s, 'a>(
+pub(crate) fn built_image_fetches<'a>(
     release: &Release,
     published: &PublishedRelease,
-    stores: &'s BuiltImageStores<'a>,
-) -> Result<Vec<ImageFetches<'s, 'a>>, ReleaseFilesError> {
+    stores: &BuiltImageStores<'a>,
+) -> Result<Vec<ImageFetches<'a>>, ReleaseFilesError> {
     let mut fetched_shared = BTreeSet::new();
     stores
         .images
@@ -71,7 +73,7 @@ pub(crate) fn built_image_fetches<'s, 'a>(
             let (stock_files, fetches) =
                 split_store_files(release, published, unshared.chain(shared_first))?;
             Ok(ImageFetches {
-                files,
+                partition: files.partition,
                 stock_files,
                 fetches,
             })
@@ -79,49 +81,14 @@ pub(crate) fn built_image_fetches<'s, 'a>(
         .collect()
 }
 
-/// Fetches the files of each image of `built` into its own store and the shared store, builds and
-/// checks the image, and removes each store once no image needs it.
-pub(crate) async fn store_built_images(
+pub(crate) async fn fetch_image_files(
     storage: &Storage,
-    firmwares: &mut BTreeMap<SourceIndex, OpenedFirmware>,
-    built: &[ImageFetches<'_, '_>],
-    shared: &FileStore<'_>,
+    image: &ImageFetches<'_>,
     picked: &PickedReleaseFiles,
 ) -> Result<(), ReleaseFilesError> {
-    let shared_name = StoredName::SharedStore.to_string();
-    create_stored_file(storage, &shared_name, shared.len()).await?;
-    for image in built {
-        let files = image.files;
-        let own_name = StoredName::OwnStore(files.partition).to_string();
-        create_stored_file(storage, &own_name, files.unshared.len()).await?;
-        fetch_image_files(storage, firmwares, image, picked).await?;
-        build_checked_image(storage, files, shared).await?;
-        storage.remove_file(&own_name).await?;
-        storage.report(&Progress::ImageChecked {
-            partition: files.partition.as_str(),
-        });
-    }
-    storage.remove_file(&shared_name).await?;
-    Ok(())
-}
-
-async fn fetch_image_files(
-    storage: &Storage,
-    firmwares: &mut BTreeMap<SourceIndex, OpenedFirmware>,
-    image: &ImageFetches<'_, '_>,
-    picked: &PickedReleaseFiles,
-) -> Result<(), ReleaseFilesError> {
-    let partition = image.files.partition;
-    for (source, files) in &image.stock_files {
-        firmwares
-            .get_mut(source)
-            .expect("store_checked_images opens every firmware source used by the images")
-            .read_files(storage, partition, files)
-            .await?;
-    }
     let total = image.fetches.iter().map(|fetch| fetch.to.size).sum();
     let page = storage.clone();
-    let partition = partition.as_str().to_owned();
+    let partition = image.partition.as_str().to_owned();
     let arrived = ArrivedBytes::start(0, total, move |done| {
         page.report(&Progress::FetchingFiles {
             partition: &partition,
@@ -129,50 +96,82 @@ async fn fetch_image_files(
             total,
         });
     });
-    fetch_all(storage, &image.fetches, picked, arrived).await
+    fetch_all(storage, &image.fetches, picked, &arrived).await
 }
 
-async fn build_checked_image(
+pub(crate) fn uses_shared_store(files: &BuiltImageFiles<'_>) -> bool {
+    !files.shared_used.is_empty()
+}
+
+pub(crate) async fn build_checked_image(
     storage: &Storage,
     files: &BuiltImageFiles<'_>,
-    shared: &FileStore<'_>,
 ) -> Result<(), ReleaseFilesError> {
     let BuiltImageFiles {
         partition, image, ..
     } = *files;
+    let own_name = StoredName::OwnStore(partition).to_string();
+    let mut stores = vec![sealed_store(storage, own_name.clone()).await?];
+    let placed_shared = if uses_shared_store(files) {
+        let store = stores.len();
+        stores.push(JobFile::Filling {
+            name: StoredName::SharedStore.to_string(),
+        });
+        placed(&files.shared_used, store)
+    } else {
+        Vec::new()
+    };
     let image_name = StoredName::Image(partition).to_string();
-    create_stored_file(storage, &image_name, image.size).await?;
-    let written = write_image(
-        storage,
-        partition,
-        image,
-        ImageStores {
-            own: NamedStore {
-                store: &files.unshared,
-                name: StoredName::OwnStore(partition),
-            },
-            shared: NamedStore {
-                store: shared,
-                name: StoredName::SharedStore,
-            },
-        },
-        &image_name,
-    )?;
-    if written.sha256 != image.sha256 {
+    create_shared_stored_file(storage, &image_name, image.size).await?;
+    let build = ImageBuild {
+        partition: partition.clone(),
+        image: image.clone(),
+        files: placed(files.unshared.files(), 0)
+            .into_iter()
+            .chain(placed_shared)
+            .collect(),
+        stores,
+    };
+    let found = run_on_cpu(storage, build).await?;
+    if found != image.sha256 {
         return Err(ReleaseFilesError::ImageDiffers {
             partition: partition.clone(),
             listed: image.sha256,
-            found: written.sha256,
+            found,
         });
     }
+    storage.remove_file(&own_name).await?;
+    storage.report(&Progress::ImageChecked {
+        partition: partition.as_str(),
+    });
     Ok(())
+}
+
+async fn sealed_store(storage: &Storage, name: String) -> Result<JobFile, ReleaseFilesError> {
+    let file = storage.sealed_file(&name).await?;
+    Ok(JobFile::File { name, file })
+}
+
+fn placed<'f, 'a: 'f>(
+    files: impl IntoIterator<Item = &'f StoredFile<'a>>,
+    store: usize,
+) -> Vec<PlacedFile> {
+    files
+        .into_iter()
+        .map(|file| PlacedFile {
+            sha256: file.sha256,
+            store,
+            offset: file.offset,
+            size: file.size,
+        })
+        .collect()
 }
 
 fn split_store_files<'s, 'a: 's>(
     release: &Release,
     published: &PublishedRelease,
     files: impl IntoIterator<Item = (&'s StoredFile<'a>, StoredName<'a>)>,
-) -> Result<(StockFilesBySource<'a>, Vec<Fetch<'a>>), ReleaseFilesError> {
+) -> Result<(StockFilesBySource, Vec<Fetch<'a>>), ReleaseFilesError> {
     let mut stock_files = StockFilesBySource::new();
     let mut fetches = Vec::new();
     for (stored, name) in files {
@@ -188,9 +187,12 @@ fn split_store_files<'s, 'a: 's>(
                 partition,
                 path,
             } => stock_files.entry(source).or_default().push(StockFile {
-                partition,
-                path,
-                to,
+                partition: partition.clone(),
+                path: path.clone(),
+                sha256: stored.sha256,
+                size: stored.size,
+                to: name.to_string(),
+                offset: stored.offset,
             }),
             Origin::Source { source, path } => fetches.push(Fetch::in_store(
                 RemoteFile::Source {
@@ -212,94 +214,92 @@ fn split_store_files<'s, 'a: 's>(
     Ok((stock_files, fetches))
 }
 
-fn write_image(
-    storage: &Storage,
-    partition: &PartitionName,
-    image: &BuiltImage,
-    stores: ImageStores<'_, '_>,
-    image_name: &str,
-) -> Result<WrittenImage, ReleaseFilesError> {
-    let own = open_store(storage, stores.own)?;
-    let shared = open_store(storage, stores.shared)?;
-    let stored_file = |sha256: &Sha256Digest| {
-        own.file(sha256)
-            .or_else(|| shared.file(sha256))
-            .unwrap_or_else(|| {
-                Err(ReleaseFilesError::FileNotInStore {
-                    partition: partition.clone(),
-                    sha256: *sha256,
-                })
-            })
-    };
-    let build_failure = |source| ReleaseFilesError::Build {
-        partition: partition.clone(),
-        source,
-    };
-    let files = image
-        .unfree_files
-        .iter()
-        .map(|(path, content)| {
-            FileToFill::new(
-                path,
-                content,
-                stored_file(&content.fetched_file().sha256)?,
-                |sha256| {
-                    stored_file(sha256)
-                        .map(|file| -> Rc<dyn Body> { Rc::new(SourceBody::new(file)) })
-                },
-            )
-        })
-        .collect::<Result<Vec<_>, ReleaseFilesError>>()?;
-    let mut out = HostSink::open(storage.file_from(image_name, 0)?)?;
-    let mut shown = ShownPercent::default();
-    let written = build_image(
-        stored_file(&image.free_bytes.sha256)?,
-        &files,
-        &mut out,
-        &mut |done| {
-            if shown.advances_to(done, image.size) {
-                storage.report(&Progress::Building {
-                    partition: partition.as_str(),
-                    done,
-                    total: image.size,
-                });
-            }
-        },
-    )
-    .map_err(build_failure)?;
-    out.flush()
-        .map_err(|error| build_failure(ImageBuildError::Output(error)))?;
-    Ok(written)
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ImageBuild {
+    partition: PartitionName,
+    image: BuiltImage,
+    stores: Vec<JobFile>,
+    files: Vec<PlacedFile>,
 }
 
-struct OpenedStore<'s, 'a> {
-    store: &'s FileStore<'a>,
-    name: String,
-    source: Rc<dyn ByteSource>,
+#[derive(Deserialize, Serialize)]
+struct PlacedFile {
+    sha256: Sha256Digest,
+    store: usize,
+    offset: u64,
+    size: u64,
 }
 
-impl OpenedStore<'_, '_> {
-    fn file(&self, sha256: &Sha256Digest) -> Option<Result<Rc<dyn ByteSource>, ReleaseFilesError>> {
-        let stored = self.store.file(sha256)?;
-        let slice = SliceSource::new(Rc::clone(&self.source), stored.offset, stored.size);
-        Some(match slice {
-            Ok(slice) => Ok(Rc::new(slice)),
-            Err(source) => Err(ReleaseFilesError::Stored(StoredFileUnreadable {
-                name: self.name.clone(),
+impl CpuWork for ImageBuild {
+    type Reply = Sha256Digest;
+
+    async fn run(self, page: &CpuStorage) -> Result<Sha256Digest, ReleaseFilesError> {
+        let stores = page
+            .read_job_files(&self.stores, |store, source| StoredFileUnreadable {
+                name: store.name().to_owned(),
                 source,
-            })),
-        })
+            })
+            .await?;
+        let placed: BTreeMap<Sha256Digest, &PlacedFile> =
+            self.files.iter().map(|file| (file.sha256, file)).collect();
+        let stored_file = |sha256: &Sha256Digest| -> Result<Rc<dyn ByteSource>, ReleaseFilesError> {
+            let not_in_store = || ReleaseFilesError::FileNotInStore {
+                partition: self.partition.clone(),
+                sha256: *sha256,
+            };
+            let file = placed.get(sha256).ok_or_else(not_in_store)?;
+            let store = stores.get(file.store).ok_or_else(not_in_store)?;
+            let slice =
+                SliceSource::new(Rc::clone(store), file.offset, file.size).map_err(|source| {
+                    StoredFileUnreadable {
+                        name: self.stores[file.store].name().to_owned(),
+                        source,
+                    }
+                })?;
+            Ok(Rc::new(slice))
+        };
+        let build_failure = |source| ReleaseFilesError::Build {
+            partition: self.partition.clone(),
+            source,
+        };
+        let files = self
+            .image
+            .unfree_files
+            .iter()
+            .map(|(path, content)| {
+                FileToFill::new(
+                    path,
+                    content,
+                    stored_file(&content.fetched_file().sha256)?,
+                    |sha256| {
+                        stored_file(sha256)
+                            .map(|file| -> Rc<dyn Body> { Rc::new(SourceBody::new(file)) })
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, ReleaseFilesError>>()?;
+        let mut out = page
+            .file_from(&StoredName::Image(&self.partition).to_string(), 0)
+            .await?;
+        let mut shown = ShownPercent::default();
+        let size = self.image.size;
+        let written = build_image(
+            stored_file(&self.image.free_bytes.sha256)?,
+            &files,
+            &mut out,
+            &mut |done| {
+                if shown.advances_to(done, size) {
+                    page.report(&Progress::Building {
+                        partition: self.partition.as_str(),
+                        done,
+                        total: size,
+                    });
+                }
+            },
+        )
+        .map_err(build_failure)?;
+        out.flush()
+            .map_err(|error| build_failure(ImageBuildError::Output(error)))?;
+        Ok(written.sha256)
     }
-}
-
-fn open_store<'s, 'a>(
-    storage: &Storage,
-    NamedStore { store, name }: NamedStore<'s, 'a>,
-) -> Result<OpenedStore<'s, 'a>, ReleaseFilesError> {
-    let name = name.to_string();
-    Ok(OpenedStore {
-        store,
-        source: Rc::new(storage.open_stored(&name)?),
-        name,
-    })
 }

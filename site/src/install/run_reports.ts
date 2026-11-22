@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import {
+  BuildStepKind,
   Stage,
   type InstallFailure,
   type InstallPlan,
@@ -10,6 +11,7 @@ import {
   type PhoneCheck,
   type Step,
 } from "../wasm/contract.ts";
+import { rowOfStep, type RowStep } from "./build_rows.ts";
 import { InstallStep, STEP_OF_STAGE } from "./install_steps.ts";
 
 export interface Amount {
@@ -17,17 +19,28 @@ export interface Amount {
   total: number;
 }
 
-export type ImageReport = Extract<
-  Progress,
-  {
-    stage:
-      | typeof Stage.UnpackingStockImage
-      | typeof Stage.ReadingStockFiles
-      | typeof Stage.FetchingFiles
-      | typeof Stage.Building
-      | typeof Stage.ImageChecked;
-  }
->;
+export interface RowWait {
+  stage: typeof Stage.Waiting;
+  awaited: RowStep;
+}
+
+export type ImageReport =
+  | Extract<
+      Progress,
+      {
+        stage:
+          | typeof Stage.UnpackingStockImage
+          | typeof Stage.ReadingStockFiles
+          | typeof Stage.FetchingFiles
+          | typeof Stage.Building
+          | typeof Stage.ImageChecked;
+      }
+    >
+  | RowWait;
+
+export interface PickedFilesCheck extends Amount {
+  asked: AskedFiles;
+}
 
 export interface FileWait {
   asked: AskedFiles;
@@ -35,10 +48,11 @@ export interface FileWait {
   wrongPicks: InstallFailure[];
 }
 
-export type FetchedImagesReport = Extract<
-  Progress,
-  { stage: typeof Stage.FetchingImages | typeof Stage.FetchedImagesChecked }
->;
+export type FetchedImagesReport =
+  | Extract<Progress, { stage: typeof Stage.FetchingImages | typeof Stage.FetchedImagesChecked }>
+  | RowWait;
+
+type StepWait = Extract<Progress, { stage: typeof Stage.Waiting }>;
 
 export type StockFirmwareReport = Extract<
   Progress,
@@ -61,13 +75,14 @@ export interface RunReports {
   plan: InstallPlan | undefined;
   phoneChecks: PhoneCheck[];
   fileWait: FileWait | undefined;
-  pickedFilesChecked: Amount | undefined;
+  pickedFilesChecked: PickedFilesCheck | undefined;
   stockFirmware: StockFirmwareReport | undefined;
   shipped: FetchedImagesReport | undefined;
   images: Partial<Record<string, ImageReport>>;
   step: StepReport | undefined;
   sent: Amount | undefined;
   packageWritten: Amount | undefined;
+  filesKept: InstallFailure | undefined;
   failedAttempts: number | undefined;
   phoneMessages: string[];
 }
@@ -85,6 +100,7 @@ export function emptyReports(stage: Stage): RunReports {
     step: undefined,
     sent: undefined,
     packageWritten: undefined,
+    filesKept: undefined,
     failedAttempts: undefined,
     phoneMessages: [],
   };
@@ -94,6 +110,25 @@ export function phoneChecksOfStop(reports: RunReports): readonly PhoneCheck[] {
   return STEP_OF_STAGE[reports.stage] === InstallStep.Phone ? reports.phoneChecks : [];
 }
 
+function recordWait(reports: RunReports, wait: StepWait): void {
+  const awaited = rowOfStep(wait.awaited);
+  if (awaited === undefined) return;
+  const shown: RowWait = { stage: Stage.Waiting, awaited };
+  switch (wait.step.kind) {
+    case BuildStepKind.Image:
+      reports.images[wait.step.partition] = shown;
+      break;
+    case BuildStepKind.ReadyMadeImages:
+      reports.shipped = shown;
+      break;
+    case BuildStepKind.ReleaseFiles:
+    case BuildStepKind.StockFirmware:
+    case BuildStepKind.SharedStoreRemoval:
+    case BuildStepKind.Zip:
+      break;
+  }
+}
+
 export function recordProgress(reports: RunReports, progress: Progress): void {
   reports.stage = progress.stage;
   reports.failedAttempts = undefined;
@@ -101,7 +136,9 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
     case Stage.Connecting:
     case Stage.Done:
     case Stage.ReadingRelease:
+      break;
     case Stage.PackageSaved:
+      reports.filesKept = progress.filesKept;
       break;
     case Stage.Checking:
     case Stage.ReleaseRead: {
@@ -120,8 +157,14 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       };
       reports.pickedFilesChecked = undefined;
       break;
+    case Stage.FilesPicked:
+      reports.fileWait = undefined;
+      break;
     case Stage.CheckingPickedFiles:
-      reports.pickedFilesChecked = { done: progress.done, total: progress.total };
+      reports.pickedFilesChecked = { asked: progress.asked, done: progress.done, total: progress.total };
+      break;
+    case Stage.PickedFilesAccepted:
+      reports.pickedFilesChecked = undefined;
       break;
     case Stage.FetchingStockFirmware:
     case Stage.StockFirmwareChecked:
@@ -138,6 +181,9 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
     case Stage.Building:
     case Stage.ImageChecked:
       reports.images[progress.partition] = progress;
+      break;
+    case Stage.Waiting:
+      recordWait(reports, progress);
       break;
     case Stage.Installing:
       reports.step = { index: progress.index, count: progress.count, step: progress.step };

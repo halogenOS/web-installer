@@ -9,7 +9,7 @@ export interface PageFile {
 
 export interface PickedPageFile {
   name: string;
-  file: PageFile;
+  file: File;
 }
 
 export interface PageSink {
@@ -131,6 +131,7 @@ export type ReleaseFetch =
 export interface StoragePage extends ReleaseSite {
   keepFiles(names: string[]): Promise<KeptFile[]>;
   createFile(name: string, size: number): Promise<void>;
+  createSharedFile(name: string, size: number): Promise<void>;
   // Writes each byte that the host sends at the place of the target that the digest has received up to, hands it to
   // the digest, and asks the host only for the bytes past that place. A digest that already covers the first bytes of
   // the target makes the download continue them.
@@ -138,6 +139,9 @@ export interface StoragePage extends ReleaseSite {
   downloadRange(address: string, target: RangeDownloadTarget, arrival: RangeArrival): Promise<TransferResult<number>>;
   file(name: string): PageFile;
   fileFrom(name: string, offset: number): PageSink;
+  sealedFile(name: string): Promise<File>;
+  readFile(file: File): PageFile;
+  runOnCpu(job: object): Promise<object>;
   canReadByRange(address: string): Promise<boolean>;
   canDownload(address: string): Promise<boolean>;
   remoteFile(address: string, size: number): PageFile;
@@ -146,6 +150,11 @@ export interface StoragePage extends ReleaseSite {
   removeFile(name: string): Promise<void>;
   removeAllFiles(): Promise<void>;
   report(progress: Progress): void;
+}
+
+export interface CpuPage extends Pick<StoragePage, "readFile" | "report"> {
+  sharedFile(name: string): Promise<PageFile>;
+  fileFrom(name: string, offset: number): Promise<PageSink>;
 }
 
 export interface InstallPage extends StoragePage {
@@ -209,12 +218,28 @@ export interface Source {
   commit: string;
 }
 
+export const BuildStepKind = {
+  ReleaseFiles: "release_files",
+  StockFirmware: "stock_firmware",
+  ReadyMadeImages: "ready_made_images",
+  Image: "image",
+  SharedStoreRemoval: "shared_store_removal",
+  Zip: "zip",
+} as const;
+export type BuildStepKind = (typeof BuildStepKind)[keyof typeof BuildStepKind];
+
+export type BuildStep =
+  | { kind: typeof BuildStepKind.Image; partition: string }
+  | { kind: Exclude<BuildStepKind, typeof BuildStepKind.Image> };
+
 export const Stage = {
   Connecting: "connecting",
   Checking: "checking",
   PhoneChecked: "phone_checked",
   ChoosingFiles: "choosing_files",
+  FilesPicked: "files_picked",
   CheckingPickedFiles: "checking_picked_files",
+  PickedFilesAccepted: "picked_files_accepted",
   FetchingStockFirmware: "fetching_stock_firmware",
   StockFirmwareChecked: "stock_firmware_checked",
   StockFirmwareBlockChecked: "stock_firmware_block_checked",
@@ -225,6 +250,7 @@ export const Stage = {
   FetchingFiles: "fetching_files",
   Building: "building",
   ImageChecked: "image_checked",
+  Waiting: "waiting",
   Installing: "installing",
   Sending: "sending",
   Done: "done",
@@ -293,7 +319,9 @@ export type Progress =
       files: AwaitedFile[];
       wrongPicks: InstallFailure[];
     }
-  | { stage: typeof Stage.CheckingPickedFiles; done: number; total: number }
+  | { stage: typeof Stage.FilesPicked; asked: AskedFiles }
+  | { stage: typeof Stage.CheckingPickedFiles; asked: AskedFiles; done: number; total: number }
+  | { stage: typeof Stage.PickedFilesAccepted; asked: AskedFiles }
   | ({ stage: typeof Stage.FetchingStockFirmware } & BlockDownload)
   | { stage: typeof Stage.StockFirmwareChecked }
   | ({ stage: typeof Stage.StockFirmwareBlockChecked } & BlockDownload)
@@ -304,13 +332,14 @@ export type Progress =
   | { stage: typeof Stage.FetchingFiles; partition: string; done: number; total: number }
   | { stage: typeof Stage.Building; partition: string; done: number; total: number }
   | { stage: typeof Stage.ImageChecked; partition: string }
+  | { stage: typeof Stage.Waiting; step: BuildStep; awaited: BuildStep }
   | { stage: typeof Stage.Installing; index: number; count: number; step: Step }
   | { stage: typeof Stage.Sending; done: number; total: number }
   | { stage: typeof Stage.Done }
   | { stage: typeof Stage.ReadingRelease }
   | ({ stage: typeof Stage.ReleaseRead } & InstallPlan)
   | { stage: typeof Stage.WritingPackage; done: number; total: number }
-  | { stage: typeof Stage.PackageSaved };
+  | { stage: typeof Stage.PackageSaved; filesKept: InstallFailure | undefined };
 
 export interface InstallFailure {
   cause: string;
