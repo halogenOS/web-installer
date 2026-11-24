@@ -6,6 +6,7 @@ use std::{fmt, io};
 
 use byte_io::SourceError;
 use ota_package::PackageError;
+use release::PartitionName;
 use sha256::Sha256Digest;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -31,6 +32,11 @@ pub(crate) enum PackageFailure {
     Files(ReleaseFilesError),
     Write(PackageError),
     ImagesUnreadable(SourceError),
+    StoredImageSizeDiffers {
+        partition: PartitionName,
+        listed: u64,
+        found: u64,
+    },
     FileWrite(io::Error),
     FileClose(HostFailure),
     Differs {
@@ -74,6 +80,10 @@ impl PackageFailure {
                 "Reload the page, then download the zip again. If this happens again, report this \
                  text to us."
             }
+            Self::StoredImageSizeDiffers { .. } => {
+                "Download the zip again. The page checks the size of each stored image first, \
+                 then completes or replaces each image of the wrong size."
+            }
             Self::FileWrite(_) | Self::FileClose(_) => CHOOSE_OTHER_PLACE,
             Self::Differs { .. } => "Report this text to us.",
             Self::FilesKept(_) => {
@@ -100,6 +110,15 @@ impl fmt::Display for PackageFailure {
             Self::ImagesUnreadable(source) => {
                 write!(f, "The stored images cannot be read for the zip: {source}")
             }
+            Self::StoredImageSizeDiffers {
+                partition,
+                listed,
+                found,
+            } => write!(
+                f,
+                "The stored image of {partition} has {found} bytes, and the release lists \
+                 {listed} bytes for it"
+            ),
             Self::FileWrite(source) => {
                 write!(
                     f,
@@ -141,7 +160,9 @@ impl Error for PackageFailure {
             | Self::FileClose(source)
             | Self::FilesKept(source) => Some(source),
             Self::Files(source) => Some(source),
-            Self::SaveDialogFailed | Self::Differs { .. } => None,
+            Self::SaveDialogFailed | Self::StoredImageSizeDiffers { .. } | Self::Differs { .. } => {
+                None
+            }
         }
     }
 }
@@ -183,5 +204,24 @@ mod tests {
              available for this operation."
         );
         assert_eq!(error.next_step(), CHOOSE_OTHER_PLACE);
+    }
+
+    #[test]
+    fn a_stored_image_of_the_wrong_size_names_both_sizes_and_asks_for_the_zip_again() {
+        let error = PackageFailure::StoredImageSizeDiffers {
+            partition: "system".parse().expect("system is a partition name"),
+            listed: 8192,
+            found: 4096,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "The stored image of system has 4096 bytes, and the release lists 8192 bytes for it"
+        );
+        assert_eq!(
+            error.next_step(),
+            "Download the zip again. The page checks the size of each stored image first, then \
+             completes or replaces each image of the wrong size."
+        );
     }
 }

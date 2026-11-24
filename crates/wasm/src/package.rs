@@ -141,6 +141,15 @@ async fn write_operation_data<'a>(
 fn package_failure(error: PackageError) -> PackageFailure {
     match error {
         PackageError::Read { source, .. } => PackageFailure::ImagesUnreadable(source),
+        PackageError::SizeDiffers {
+            partition,
+            listed,
+            found,
+        } => PackageFailure::StoredImageSizeDiffers {
+            partition,
+            listed,
+            found,
+        },
         error => PackageFailure::Write(error),
     }
 }
