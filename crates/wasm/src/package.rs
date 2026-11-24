@@ -95,7 +95,7 @@ async fn write_package<'s>(
         stored.wait_for(needs, partition.partition()).await;
         let source = open_stored_image(storage, partition.partition())?;
         write_operation_data(
-            partition.chunks(&source),
+            partition.chunks(&source).map_err(package_failure)?,
             &compressors,
             &mut ota_package,
             &mut out,
