@@ -320,10 +320,11 @@ dependencies = [
 [[package]]
 name = "image-archive"
 version = "1.0.0"
-source = "git+https://git.halogenos.org/halogenOS/android_external_xos?rev=2d2969613c885df40abefe51f32bfdea09c10fff#2d2969613c885df40abefe51f32bfdea09c10fff"
+source = "git+https://git.halogenos.org/halogenOS/android_external_xos?rev=9ecbce6a47e8b9895c96ac5788ff7f1984e3add0#9ecbce6a47e8b9895c96ac5788ff7f1984e3add0"
 dependencies = [
  "crc32fast",
  "lzma-rust2",
+ "serde",
  "sevenz-rust2",
 ]
 
