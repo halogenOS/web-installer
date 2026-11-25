@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, SourceCursor, to_len};
-use image_archive::{ArchiveError, Decoded, DecoderStart, ImageArchive};
+use image_archive::{ArchiveError, Decoded, ImageArchive};
 use release::{PartitionName, SourceIndex, StockPackage, StockPackageAddress};
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
@@ -14,12 +14,14 @@ use stock_package::{CopyFileError, PartitionFile, PartitionFiles};
 
 use crate::cpu_job::JobFile;
 use crate::cpu_page::CpuStorage;
+use crate::filled_ranges::FilledRanges;
 use crate::host_source::HostSource;
 use crate::mirrored_part::MirroredPart;
 use crate::packed_image::PackedImage;
 use crate::page::Storage;
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
+use crate::reset_decode::DecodeStart;
 use crate::stock_files::StockFile;
 use crate::stock_firmware_picks::PickedParts;
 use crate::stored_files::{StoredFileUnreadable, StoredName, create_stored_file};
@@ -43,6 +45,7 @@ pub(crate) enum StockPart {
 pub(crate) struct PartDownload {
     pub(crate) address: StockPackageAddress,
     pub(crate) stored: String,
+    pub(crate) filled: FilledRanges,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -113,35 +116,40 @@ impl JobArchive {
     pub(crate) async fn read_files(
         &self,
         page: &CpuStorage,
+        partition: &PartitionName,
         stock_files: &[StockFile],
-        from: Option<DecoderStart>,
-        report: impl Fn(u64),
+        from: DecodeStart,
+        copied: &dyn Fn(u64),
     ) -> Result<(), ReleaseFilesError> {
-        read_stock_files(stock_files, report, async |partition, files, copied| {
-            let (readers, partition_name) = (readers(&self.parts), partition.as_str());
-            let reader = match from {
-                None => self.archive.image_reader(readers, partition_name),
-                Some(start) => self
-                    .archive
-                    .image_reader_from(readers, partition_name, start),
-            }?;
-            let image = PackedImage::of(&self.archive, partition.as_str(), reader)?;
-            copy_partition_files(
-                image,
-                partition,
-                files,
-                async |name, offset| Ok(page.file_from(name, offset).await?),
-                copied,
-            )
-            .await
-        })
-        .await
+        let (readers, partition_name) = (readers(&self.parts), partition.as_str());
+        let reader = match from {
+            DecodeStart::BlockStart => self.archive.image_reader(readers, partition_name),
+            DecodeStart::Walked(starts) => {
+                self.archive
+                    .image_reader_from_walk(readers, partition_name, &starts)
+            }
+            DecodeStart::Reset(start) => {
+                self.archive
+                    .image_reader_from(readers, partition_name, start)
+            }
+        }?;
+        let image = PackedImage::of(&self.archive, partition_name, reader)?;
+        let files: Vec<&StockFile> = stock_files.iter().collect();
+        let _copied: u64 = copy_partition_files(
+            image,
+            partition,
+            &files,
+            async |name, offset| Ok(page.file_from(name, offset).await?),
+            copied,
+        )
+        .await?;
+        Ok(())
     }
 
     pub(crate) fn unpack(
         &self,
         partition: &PartitionName,
-        from: Option<DecoderStart>,
+        from: &DecodeStart,
         sink: impl Write,
         report: &dyn Fn(&Progress<'_>),
         built: &PartitionName,
@@ -149,12 +157,12 @@ impl JobArchive {
         write_image(sink, report, built, |sink, progress| {
             let (readers, partition) = (readers(&self.parts), partition.as_str());
             match from {
-                None => self
+                DecodeStart::BlockStart | DecodeStart::Walked(_) => self
                     .archive
                     .extract_image(readers, partition, sink, progress),
-                Some(start) => self
+                DecodeStart::Reset(start) => self
                     .archive
-                    .extract_image_from(readers, partition, start, sink, progress),
+                    .extract_image_from(readers, partition, *start, sink, progress),
             }
         })
     }
@@ -219,6 +227,7 @@ async fn store_ranged_part(
         download: PartDownload {
             address: part.address,
             stored,
+            filled: FilledRanges::default(),
         },
     };
     Ok((Rc::new(header), part))
@@ -232,24 +241,6 @@ pub(crate) fn files_by_partition(
         by_partition.entry(&file.partition).or_default().push(file);
     }
     by_partition
-}
-
-pub(crate) async fn read_stock_files(
-    stock_files: &[StockFile],
-    report: impl Fn(u64),
-    mut copy_partition: impl AsyncFnMut(
-        &PartitionName,
-        &[&StockFile],
-        &dyn Fn(u64),
-    ) -> Result<u64, ReleaseFilesError>,
-) -> Result<(), ReleaseFilesError> {
-    let mut done = 0;
-    for (partition, files) in files_by_partition(stock_files) {
-        report(done);
-        let before = done;
-        done += copy_partition(partition, &files, &|copied| report(before + copied)).await?;
-    }
-    Ok(())
 }
 
 pub(crate) async fn copy_partition_files<S: Write>(
@@ -289,7 +280,10 @@ fn find_in_disk_order<'f>(
                 .map_err(|error| ReleaseFilesError::StockImageFile(Box::new(error)))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    found.sort_by_key(|(found, _)| found.data_start());
+    found.sort_by_key(|(found, _)| {
+        let start = found.data_start();
+        (start.is_none(), start)
+    });
     Ok(found)
 }
 
@@ -375,6 +369,7 @@ mod tests {
                 download: PartDownload {
                     address: "https://stock.example/firmware.7z".parse().unwrap(),
                     stored: STORED.to_owned(),
+                    filled: FilledRanges::default(),
                 },
             }],
         }

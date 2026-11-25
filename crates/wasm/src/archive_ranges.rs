@@ -8,12 +8,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, clamp_len, to_len};
-use image_archive::{DecoderStart, ForwardWalk, ImageRanges, PieceLen};
+use image_archive::{ForwardWalk, ImageRanges, PieceLen};
 use release::PartitionName;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::arrived_bytes::ArrivedBytes;
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
+use crate::filled_ranges::{FillAt, FillClaim};
 use crate::image_archive_files::{
     PartDownload, StockArchive, StockPart, WrittenBytes, files_by_partition,
 };
@@ -22,7 +23,7 @@ use crate::progress::{BlockDownload, BlockEdge, Progress};
 use crate::range_arrival::{RangeArrival, RangeEnd};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::remote_file::RemoteFile;
-use crate::reset_decode::{FromReset, ResetDecode};
+use crate::reset_decode::{ArchiveDecode, FromBlockStart, FromReset, ResetDecode};
 use crate::stock_files::{StockFile, StockFilesRead, StockImageUnpack, total_size};
 
 const MILLISECONDS_PER_SECOND: f64 = 1000.0;
@@ -65,11 +66,11 @@ pub(crate) async fn read_archive_files(
     let total = total_size(stock_files);
     let mut copied_before = 0;
     for (partition, files) in files_by_partition(stock_files) {
-        decode_from_ranges(storage, archive, partition, |parts, from| StockFilesRead {
+        decode_from_ranges(storage, archive, partition, |parts| StockFilesRead {
             built: built.clone(),
             parts,
+            partition: partition.clone(),
             files: files.iter().copied().cloned().collect(),
-            from,
             copied_before,
             total,
         })
@@ -85,13 +86,10 @@ pub(crate) async fn unpack_from_ranges(
     partition: &PartitionName,
     built: &PartitionName,
 ) -> Result<WrittenBytes, ReleaseFilesError> {
-    decode_from_ranges(storage, archive, partition, |parts, from| {
-        StockImageUnpack {
-            partition: built.clone(),
-            stock_partition: partition.clone(),
-            parts,
-            from,
-        }
+    decode_from_ranges(storage, archive, partition, |parts| StockImageUnpack {
+        partition: built.clone(),
+        stock_partition: partition.clone(),
+        parts,
     })
     .await
 }
@@ -100,12 +98,20 @@ async fn decode_from_ranges<W>(
     storage: &Storage,
     archive: &StockArchive,
     partition: &PartitionName,
-    work: impl Fn(Vec<JobFile>, Option<DecoderStart>) -> W,
-) -> Result<W::Reply, ReleaseFilesError>
+    work: impl Fn(Vec<JobFile>) -> W,
+) -> Result<W::Decoded, ReleaseFilesError>
 where
-    W: CpuWork,
-    FromReset<W>: CpuWork<Reply = ResetDecode<W::Reply>>,
+    W: ArchiveDecode,
+    FromBlockStart<W>: CpuWork<Reply = W::Decoded>,
+    FromReset<W>: CpuWork<Reply = ResetDecode<W::Decoded>>,
 {
+    if let Some(parts) = archive.picked_files() {
+        let decode = FromBlockStart {
+            walked: None,
+            work: work(parts),
+        };
+        return run_on_cpu(storage, decode).await;
+    }
     let ranges = archive.archive.image_ranges(partition.as_str())?;
     match ranges {
         ImageRanges::FromBlockStart(walk) => {
@@ -115,7 +121,11 @@ where
             let walk = Rc::new(RefCell::new(walk));
             fetch_range(storage, &archive.parts, range, Some(&walk), &arrived).await?;
             report_checked(storage, download, &arrived);
-            run_on_cpu(storage, work(archive.job_parts(), None)).await
+            let decode = FromBlockStart {
+                walked: walk.borrow().walked_starts(),
+                work: work(archive.job_parts()),
+            };
+            run_on_cpu(storage, decode).await
         }
         ImageRanges::ToBlockEnd(mut search) => {
             let download = block_download(&search.range(), BlockEdge::End);
@@ -130,7 +140,10 @@ where
                     elapsed_since(started),
                 );
                 for start in search.read_piece(read_range(&archive.parts, &range)?) {
-                    let from_reset = FromReset(work(archive.job_parts(), Some(start)));
+                    let from_reset = FromReset {
+                        start,
+                        work: work(archive.job_parts()),
+                    };
                     if let ResetDecode::Decoded(decoded) = run_on_cpu(storage, from_reset).await? {
                         report_checked(storage, download, &arrived);
                         return Ok(decoded);
@@ -175,12 +188,12 @@ async fn fetch_range(
 ) -> Result<(), ReleaseFilesError> {
     for (part, in_part) in ranges_in_parts(parts, &range) {
         match part {
-            StockPart::Ranged { download, .. } => {
-                download_range(storage, download, in_part, walk, arrived).await?;
+            StockPart::Ranged { bytes, download } => {
+                download_range(storage, bytes, download, in_part, walk, arrived).await?;
             }
             StockPart::Picked { bytes, .. } => {
                 if let Some(walk) = walk {
-                    walk_picked_part(bytes, in_part, walk)?;
+                    let _walked_without_a_download: u64 = walk_part_bytes(bytes, in_part, walk)?;
                 }
             }
         }
@@ -191,20 +204,51 @@ async fn fetch_range(
     Ok(())
 }
 
+/// Fills `range` of the stored file `stored` of a part, or as much of it as `walk` needs. Bytes
+/// that another download filled or fills are read from `stored`, the others are downloaded.
 async fn download_range(
     storage: &Storage,
+    stored: &Rc<dyn ByteSource>,
     download: &PartDownload,
     range: Range<u64>,
     walk: Option<&Rc<RefCell<ForwardWalk>>>,
     arrived: &ArrivedBytes,
 ) -> Result<(), ReleaseFilesError> {
-    let len = range.end - range.start;
-    let arrival = RangeArrival::new(len, arrived.file(len), walk);
+    let mut at = range.start;
+    while at < range.end && !walk.is_some_and(|walk| walk.borrow().is_complete()) {
+        at = match download.filled.at(at, range.end).await {
+            FillAt::Filled { end } => {
+                let walked = match walk {
+                    Some(walk) => walk_part_bytes(stored, at..end, walk)?,
+                    None => end - at,
+                };
+                arrived.file(walked).add(walked);
+                end
+            }
+            FillAt::Unclaimed(claim) => {
+                download_claim(storage, download, claim, walk, arrived).await?
+            }
+        };
+    }
+    Ok(())
+}
+
+/// Downloads the bytes of `claim`, or as many of them as `walk` needs, and returns the offset in
+/// the part after the last one stored.
+async fn download_claim(
+    storage: &Storage,
+    download: &PartDownload,
+    claim: FillClaim,
+    walk: Option<&Rc<RefCell<ForwardWalk>>>,
+    arrived: &ArrivedBytes,
+) -> Result<u64, ReleaseFilesError> {
+    let range = claim.range();
+    let arrival = RangeArrival::new(claim, arrived.file(range.end - range.start), walk);
     let file = RemoteFile::Stock(download.address.clone());
     let target = RangeDownloadTarget {
         name: &download.stored,
         offset: range.start,
-        length: len,
+        length: range.end - range.start,
     };
     let transfer = storage
         .start_range_download(download.address.as_str(), &target, &arrival)?
@@ -212,10 +256,8 @@ async fn download_range(
         .await?;
     match transfer {
         Transfer::Failed { failure } => Err(ReleaseFilesError::Fetch { file, failure }),
-        Transfer::Received {
-            value: _stored_as_taken,
-        } => match arrival.end()? {
-            RangeEnd::Complete => Ok(()),
+        Transfer::Received { value: stored } => match arrival.end()? {
+            RangeEnd::Complete => Ok(range.start + stored),
             RangeEnd::EndedEarly { received } => {
                 Err(ReleaseFilesError::RangeEndedEarly(RangeEndedEarly {
                     file,
@@ -227,20 +269,21 @@ async fn download_range(
     }
 }
 
-fn walk_picked_part(
+/// Hands `walk` the bytes of `range` of `part` until it has every byte it needs, and returns how
+/// many it took.
+fn walk_part_bytes(
     part: &Rc<dyn ByteSource>,
     range: Range<u64>,
     walk: &Rc<RefCell<ForwardWalk>>,
-) -> Result<(), ReleaseFilesError> {
+) -> Result<u64, ReleaseFilesError> {
     let mut at = range.start;
     while at < range.end && !walk.borrow().is_complete() {
         let mut piece = vec![0; clamp_len(range.end - at, READ_PIECE_LEN.get())];
         part.read_at(at, &mut piece)
             .map_err(ReleaseFilesError::archive_unreadable)?;
-        let _taken_up_to_the_end_of_the_walk: usize = walk.borrow_mut().take(&piece)?;
-        at += to_len(piece.len());
+        at += to_len(walk.borrow_mut().take(&piece)?);
     }
-    Ok(())
+    Ok(at - range.start)
 }
 
 fn read_range(parts: &[StockPart], range: &Range<u64>) -> Result<Vec<u8>, ReleaseFilesError> {

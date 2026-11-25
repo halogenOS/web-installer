@@ -71,7 +71,7 @@ mod tests {
     use sha256::Sha256Digest;
 
     use super::*;
-    use crate::image_archive_files::{copy_partition_files, read_stock_files};
+    use crate::image_archive_files::copy_partition_files;
     use crate::stock_files::StockFile;
     use crate::stored_files::StockFileStore;
 
@@ -179,24 +179,17 @@ mod tests {
         let store = RefCell::new(vec![0; offset + content.len() + BLOCK]);
         let reports = RefCell::new(Vec::new());
 
-        read_stock_files(
-            &stock_files,
-            |done| reports.borrow_mut().push(done),
-            async |partition, files, copied| {
-                copy_partition_files(
-                    packed_vendor(&vendor),
-                    partition,
-                    files,
-                    async |_, at| {
-                        Ok(StoreSink {
-                            store: &store,
-                            at: usize::try_from(at).unwrap(),
-                        })
-                    },
-                    copied,
-                )
-                .await
+        let _copied: u64 = copy_partition_files(
+            packed_vendor(&vendor),
+            &"vendor".parse().unwrap(),
+            &stock_files.iter().collect::<Vec<_>>(),
+            async |_, at| {
+                Ok(StoreSink {
+                    store: &store,
+                    at: usize::try_from(at).unwrap(),
+                })
             },
+            &|done| reports.borrow_mut().push(done),
         )
         .now_or_never()
         .unwrap()
@@ -210,7 +203,7 @@ mod tests {
                 .iter()
                 .all(|&byte| byte == 0)
         );
-        assert_eq!(*reports.borrow(), [0, to_len(content.len())]);
+        assert_eq!(*reports.borrow(), [to_len(content.len())]);
     }
 
     const META_BLOCK: usize = 1;
@@ -309,25 +302,18 @@ mod tests {
         let store = RefCell::new(vec![0; first.len() + second.len()]);
         let copied_to = RefCell::new(Vec::new());
 
-        read_stock_files(
-            &stock_files,
-            |_| {},
-            async |partition, files, copied| {
-                copy_partition_files(
-                    packed_vendor(&vendor),
-                    partition,
-                    files,
-                    async |to: &str, at| {
-                        copied_to.borrow_mut().push(to.to_owned());
-                        Ok(StoreSink {
-                            store: &store,
-                            at: usize::try_from(at).unwrap(),
-                        })
-                    },
-                    copied,
-                )
-                .await
+        let _copied: u64 = copy_partition_files(
+            packed_vendor(&vendor),
+            &"vendor".parse().unwrap(),
+            &stock_files.iter().collect::<Vec<_>>(),
+            async |to: &str, at| {
+                copied_to.borrow_mut().push(to.to_owned());
+                Ok(StoreSink {
+                    store: &store,
+                    at: usize::try_from(at).unwrap(),
+                })
             },
+            &|_| {},
         )
         .now_or_never()
         .unwrap()

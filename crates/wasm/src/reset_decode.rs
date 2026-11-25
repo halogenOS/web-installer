@@ -1,15 +1,51 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use image_archive::ArchiveError;
+use std::error::Error;
+use std::iter;
+
+use byte_io::SourceError;
+use image_archive::{ArchiveError, DecoderStart, WalkedStarts};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use stock_package::PackageError;
 
 use crate::cpu_job::{CpuJob, CpuWork};
 use crate::cpu_page::CpuStorage;
-use crate::release_files_failure::{ReleaseFilesError, is_unreadable};
+use crate::release_files_failure::ReleaseFilesError;
+
+pub(crate) trait ArchiveDecode {
+    type Decoded: Serialize + DeserializeOwned;
+
+    async fn decode(
+        self,
+        page: &CpuStorage,
+        from: DecodeStart,
+    ) -> Result<Self::Decoded, ReleaseFilesError>;
+}
+
+/// Where the decode of an image starts, and what is known of the runs from there.
+pub(crate) enum DecodeStart {
+    /// The start of the block, from which the decode reads the chunk headers itself.
+    BlockStart,
+    /// The start of the block, with the decoder starts that the walk to the image passed.
+    Walked(WalkedStarts),
+    /// A reset of the dictionary that the reset search found.
+    Reset(DecoderStart),
+}
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct FromReset<W>(pub(crate) W);
+pub(crate) struct FromBlockStart<W> {
+    /// `None` for parts that the engine read without a walk.
+    pub(crate) walked: Option<WalkedStarts>,
+    pub(crate) work: W,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct FromReset<W> {
+    pub(crate) start: DecoderStart,
+    pub(crate) work: W,
+}
 
 #[derive(Deserialize, Serialize)]
 pub(crate) enum ResetDecode<T> {
@@ -17,18 +53,39 @@ pub(crate) enum ResetDecode<T> {
     NoResetHere,
 }
 
-impl<W> CpuWork for FromReset<W>
+impl<W> CpuWork for FromBlockStart<W>
 where
-    W: CpuWork,
+    W: ArchiveDecode,
     Self: Into<CpuJob>,
 {
-    type Reply = ResetDecode<W::Reply>;
+    type Reply = W::Decoded;
 
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError> {
-        match self.0.run(page).await {
-            Err(error) if decodes_from_no_reset(&error) => Ok(ResetDecode::NoResetHere),
-            decoded => decoded.map(ResetDecode::Decoded),
-        }
+        let from = self
+            .walked
+            .map_or(DecodeStart::BlockStart, DecodeStart::Walked);
+        self.work.decode(page, from).await
+    }
+}
+
+impl<W> CpuWork for FromReset<W>
+where
+    W: ArchiveDecode,
+    Self: Into<CpuJob>,
+{
+    type Reply = ResetDecode<W::Decoded>;
+
+    async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError> {
+        reset_decode_of(self.work.decode(page, DecodeStart::Reset(self.start)).await)
+    }
+}
+
+fn reset_decode_of<T>(
+    decoded: Result<T, ReleaseFilesError>,
+) -> Result<ResetDecode<T>, ReleaseFilesError> {
+    match decoded {
+        Err(error) if decodes_from_no_reset(&error) => Ok(ResetDecode::NoResetHere),
+        decoded => decoded.map(ResetDecode::Decoded),
     }
 }
 
@@ -40,7 +97,90 @@ fn decodes_from_no_reset(error: &ReleaseFilesError) -> bool {
                 ArchiveError::ImageDiffers { .. } | ArchiveError::Data(_)
             )
         }
-        ReleaseFilesError::StockImageFile(error) => !is_unreadable(&**error),
+        ReleaseFilesError::StockImageFile(error) => {
+            matches!(**error, PackageError::Filesystem { .. }) || is_undecodable(&**error)
+        }
         _ => false,
+    }
+}
+
+fn is_undecodable(error: &(dyn Error + 'static)) -> bool {
+    iter::successors(Some(error), |&error| error.source()).any(|error| {
+        matches!(
+            error.downcast_ref::<SourceError>(),
+            Some(SourceError::Decode { .. })
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use fs_read::FsReadError;
+    use sha256::Sha256Digest;
+
+    use super::*;
+
+    fn stock_image_file(error: PackageError) -> ReleaseFilesError {
+        ReleaseFilesError::StockImageFile(Box::new(error))
+    }
+
+    fn file_read(source: SourceError) -> ReleaseFilesError {
+        stock_image_file(PackageError::FileRead {
+            partition: "vendor".to_owned(),
+            path: "etc/firmware.bin".to_owned(),
+            source,
+        })
+    }
+
+    #[test]
+    fn bytes_that_do_not_decode_from_a_start_mean_that_no_reset_is_there() {
+        let undecodable = [
+            ReleaseFilesError::ImageArchive(Box::new(ArchiveError::Data(io::Error::other("bad")))),
+            file_read(SourceError::Decode {
+                range: 0..4,
+                source: io::Error::other("bad"),
+            }),
+            stock_image_file(PackageError::Filesystem {
+                partition: "vendor".to_owned(),
+                source: FsReadError::MissingSymlinkTarget,
+            }),
+        ];
+
+        for error in undecodable {
+            assert!(matches!(
+                reset_decode_of::<()>(Err(error)),
+                Ok(ResetDecode::NoResetHere)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_missing_or_different_stock_file_and_an_unreadable_part_end_the_search_as_they_are() {
+        let ending = [
+            stock_image_file(PackageError::FileMissing {
+                partition: "vendor".to_owned(),
+                path: "etc/firmware.bin".to_owned(),
+            }),
+            stock_image_file(PackageError::FileMismatch {
+                partition: "vendor".to_owned(),
+                path: "etc/firmware.bin".to_owned(),
+                expected: Sha256Digest::of(b"listed"),
+                found: Sha256Digest::of(b"found"),
+            }),
+            file_read(SourceError::Io(io::Error::other("gone"))),
+        ];
+
+        for error in ending {
+            assert!(matches!(
+                reset_decode_of::<()>(Err(error)),
+                Err(ReleaseFilesError::StockImageFile(_))
+            ));
+        }
+        assert!(matches!(
+            reset_decode_of(Ok(())),
+            Ok(ResetDecode::Decoded(()))
+        ));
     }
 }

@@ -9,12 +9,13 @@ use image_archive::{ArchiveError, ForwardWalk};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::arrived_bytes::FileArrival;
+use crate::filled_ranges::FillClaim;
 
 #[wasm_bindgen]
 pub struct RangeArrival(Rc<RefCell<RangeCount>>);
 
 struct RangeCount {
-    len: u64,
+    claim: FillClaim,
     taken: u64,
     arrival: FileArrival,
     walk: Option<WalkOverRange>,
@@ -46,7 +47,7 @@ impl RangeArrival {
     #[must_use]
     pub fn take(&self, piece: &[u8]) -> usize {
         let mut count = self.0.borrow_mut();
-        let piece = &piece[..clamp_len(count.len - count.taken, piece.len())];
+        let piece = &piece[..clamp_len(count.claim.len() - count.taken, piece.len())];
         let taken = match &count.walk {
             Some(walk) => walk.walk.borrow_mut().take(piece),
             None => Ok(piece.len()),
@@ -56,6 +57,7 @@ impl RangeArrival {
             0
         });
         let taken_len = to_len(taken);
+        count.claim.fill(count.taken, taken_len);
         count.taken += taken_len;
         count.arrival.add(taken_len);
         taken
@@ -64,12 +66,12 @@ impl RangeArrival {
 
 impl RangeArrival {
     pub(crate) fn new(
-        len: u64,
+        claim: FillClaim,
         arrival: FileArrival,
         walk: Option<&Rc<RefCell<ForwardWalk>>>,
     ) -> Self {
         Self(Rc::new(RefCell::new(RangeCount {
-            len,
+            claim,
             taken: 0,
             arrival,
             walk: walk.map(|walk| WalkOverRange {
@@ -93,7 +95,7 @@ impl RangeArrival {
             .walk
             .as_ref()
             .is_some_and(|walk| walk.walk.borrow().is_complete());
-        Ok(if walked || count.taken == count.len {
+        Ok(if walked || count.taken == count.claim.len() {
             RangeEnd::Complete
         } else {
             RangeEnd::EndedEarly {

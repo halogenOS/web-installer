@@ -12,8 +12,8 @@ use crate::host::HostFailure;
 use crate::page::Storage;
 use crate::picked_files::PickedFilesCheck;
 use crate::release_files_failure::{CpuFailure, ReleaseFilesError};
-use crate::reset_decode::FromReset;
-use crate::stock_files::{StockFilesRead, StockImageUnpack};
+use crate::reset_decode::{FromBlockStart, FromReset};
+use crate::stock_files::{PackageFilesRead, StockFilesRead, StockImageUnpack};
 
 macro_rules! cpu_jobs {
     ($($kind:ident($work:ty)),* $(,)?) => {
@@ -41,10 +41,11 @@ macro_rules! cpu_jobs {
 
 cpu_jobs!(
     CheckPickedFiles(PickedFilesCheck),
-    ReadStockFiles(StockFilesRead),
+    ReadStockFiles(FromBlockStart<StockFilesRead>),
     ReadStockFilesFromReset(FromReset<StockFilesRead>),
-    UnpackStockImage(StockImageUnpack),
+    UnpackStockImage(FromBlockStart<StockImageUnpack>),
     UnpackStockImageFromReset(FromReset<StockImageUnpack>),
+    ReadPackageFiles(PackageFilesRead),
     BuildImage(ImageBuild),
 );
 

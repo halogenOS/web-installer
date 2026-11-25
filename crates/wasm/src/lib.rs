@@ -26,6 +26,7 @@ mod cpu_job;
 mod cpu_page;
 mod file_digest;
 mod file_fetches;
+mod filled_ranges;
 mod github_releases;
 mod host;
 mod host_link;
