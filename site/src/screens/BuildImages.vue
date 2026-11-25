@@ -2,17 +2,18 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { ROW_LABEL, rowLabel, type RowStep } from "../install/build_rows.ts";
+import { ROW_LABEL, rowLabel } from "../install/build_rows.ts";
 import type {
   Amount,
   FetchedImagesReport,
   ImageReport,
   PickedFilesCheck,
+  RowWait,
   StockFirmwareReport,
 } from "../install/run_reports.ts";
 import { formatMegabytes, formatPercent, megabytesOf, shareOf } from "../ui/amounts.ts";
 import { BarEdge } from "../ui/bar_edge.ts";
-import type { BarRow } from "../ui/bar_row.ts";
+import { RowDetail, type BarRow, type BarRowDetail } from "../ui/bar_row.ts";
 import { BarTone } from "../ui/bar_tone.ts";
 import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
@@ -46,6 +47,7 @@ const WAITING: BarRow = {
   state: "Waiting",
   checked: false,
 };
+const STARTING: BarRow = { ...WAITING, state: "Starting" };
 const CHECKED: BarRow = {
   share: 1,
   tone: BarTone.Writing,
@@ -62,11 +64,23 @@ const FILL_FROM_BLOCK_EDGE: Record<BlockEdge, BarEdge> = {
 const GIT_SHORT_COMMIT_LENGTH = 7;
 
 function running(state: string, tone: BarTone, amount: Amount, format: (amount: Amount) => string): BarRow {
-  return { share: shareOf(amount), tone, fillFrom: BarEdge.Start, state, amount: format(amount), checked: false };
+  return {
+    share: shareOf(amount),
+    tone,
+    fillFrom: BarEdge.Start,
+    state,
+    detail: amountDetail(format(amount)),
+    checked: false,
+  };
 }
 
-function waitingFor(awaited: RowStep): BarRow {
-  return { ...WAITING, state: "Waiting for", waitingFor: rowLabel(awaited) };
+function amountDetail(amount: string): BarRowDetail {
+  return { kind: RowDetail.Amount, amount };
+}
+
+function waitingRow({ awaited }: RowWait): BarRow {
+  if (awaited === undefined) return STARTING;
+  return { ...WAITING, detail: { kind: RowDetail.WaitingFor, awaitedRow: rowLabel(awaited) } };
 }
 
 function blockAmount({ downloaded, block }: BlockDownload): Amount {
@@ -94,7 +108,7 @@ function shippedRow(): BarRow {
     case Stage.FetchedImagesChecked:
       return CHECKED;
     case Stage.Waiting:
-      return waitingFor(shipped.awaited);
+      return waitingRow(shipped);
   }
 }
 
@@ -113,7 +127,7 @@ function builtRow(partition: string): BarRow {
     case Stage.ImageChecked:
       return CHECKED;
     case Stage.Waiting:
-      return waitingFor(report.awaited);
+      return waitingRow(report);
   }
 }
 
@@ -125,7 +139,7 @@ function stockFirmwareRow(report: StockFirmwareReport): BarRow {
         ...blockFill(report),
         tone: BarTone.Arriving,
         state: "Downloading",
-        amount: `${megabytes.done} MB of up to ${megabytes.total} MB`,
+        detail: amountDetail(`${megabytes.done} MB of up to ${megabytes.total} MB`),
         checked: false,
       };
     }
@@ -135,7 +149,7 @@ function stockFirmwareRow(report: StockFirmwareReport): BarRow {
       return {
         ...CHECKED,
         ...blockFill(report),
-        amount: `Needed ${formatMegabytes(blockAmount(report))}`,
+        detail: amountDetail(`Needed ${formatMegabytes(blockAmount(report))}`),
       };
   }
 }

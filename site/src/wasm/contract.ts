@@ -332,7 +332,7 @@ export type Progress =
   | { stage: typeof Stage.FetchingFiles; partition: string; done: number; total: number }
   | { stage: typeof Stage.Building; partition: string; done: number; total: number }
   | { stage: typeof Stage.ImageChecked; partition: string }
-  | { stage: typeof Stage.Waiting; step: BuildStep; awaited: BuildStep }
+  | { stage: typeof Stage.Waiting; step: BuildStep; awaited: BuildStep | undefined }
   | { stage: typeof Stage.Installing; index: number; count: number; step: Step }
   | { stage: typeof Stage.Sending; done: number; total: number }
   | { stage: typeof Stage.Done }

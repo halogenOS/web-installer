@@ -3,18 +3,30 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import AppIcon from "./AppIcon.vue";
-import type { BarRow } from "./bar_row.ts";
+import { RowDetail, type BarRow } from "./bar_row.ts";
 import BlockBar from "./BlockBar.vue";
 import { Icon } from "./icons.ts";
 
 const props = defineProps<{ row: BarRow; label: string }>();
 
-const detail = computed(() => props.row.amount ?? props.row.waitingFor);
-const valueText = computed(() => {
-  const { state, amount, waitingFor } = props.row;
-  if (waitingFor !== undefined) return `${state} ${waitingFor}`;
-  return amount === undefined ? state : `${state}, ${amount}`;
-});
+interface ShownRowText {
+  state: string;
+  detail: string | undefined;
+  valueText: string;
+}
+
+function shownTextOf({ state, detail }: BarRow): ShownRowText {
+  switch (detail?.kind) {
+    case undefined:
+      return { state, detail: undefined, valueText: state };
+    case RowDetail.Amount:
+      return { state, detail: detail.amount, valueText: `${state}, ${detail.amount}` };
+    case RowDetail.WaitingFor:
+      return { state: "Waiting for", detail: detail.awaitedRow, valueText: `Waiting for ${detail.awaitedRow}` };
+  }
+}
+
+const shown = computed(() => shownTextOf(props.row));
 </script>
 
 <template>
@@ -32,20 +44,20 @@ const valueText = computed(() => {
       :fill-from="row.fillFrom"
       :rest-skipped="row.checked"
       :label="label"
-      :value-text="valueText"
+      :value-text="shown.valueText"
     />
     <span
       :class="row.checked ? 'font-semibold text-accent' : 'text-on-surface-secondary'"
       class="grid justify-items-end text-sm/tight whitespace-nowrap [--icon-size:17px] [--icon-stroke:2.25]"
     >
       <span
-        :class="{ 'text-on-surface': detail !== undefined }"
+        :class="{ 'text-on-surface': shown.detail !== undefined }"
         class="flex items-center gap-[0.35rem]"
       >
         <AppIcon v-if="row.checked" :name="Icon.Check" />
-        {{ row.state }}
+        {{ shown.state }}
       </span>
-      <span v-if="detail !== undefined" class="text-[0.8125rem] tabular-nums">{{ detail }}</span>
+      <span v-if="shown.detail !== undefined" class="text-[0.8125rem] tabular-nums">{{ shown.detail }}</span>
     </span>
   </li>
 </template>

@@ -4,6 +4,7 @@ import { BuildStepKind, type BuildStep } from "../wasm/contract.ts";
 
 export const ROW_LABEL = {
   [BuildStepKind.StockFirmware]: "Stock firmware",
+  [BuildStepKind.ReleaseFiles]: "Release files",
   [BuildStepKind.ReadyMadeImages]: "Ready-made images",
 } as const satisfies Partial<Record<BuildStepKind, string>>;
 

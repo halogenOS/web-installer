@@ -14,7 +14,9 @@ pub(crate) struct StepGraph<'g, N, E> {
     watch: Rc<WaitWatch<'g, N>>,
 }
 
-type WaitWatch<'g, N> = dyn Fn(&N, &N) + 'g;
+/// Called with a step and the step it waits for when the wait starts, and with `None` when a
+/// wait that it was called for ends.
+type WaitWatch<'g, N> = dyn Fn(&N, Option<&N>) + 'g;
 
 pub(crate) struct StepResult<N, T> {
     slot: Rc<ResultSlot<T>>,
@@ -30,7 +32,12 @@ struct ResultSlot<T> {
 
 struct WaitingStep<N> {
     name: N,
-    awaited: RefCell<Option<Rc<WaitingStep<N>>>>,
+    awaited: RefCell<Option<Wait<N>>>,
+}
+
+struct Wait<N> {
+    step: Rc<WaitingStep<N>>,
+    watched: bool,
 }
 
 pub(crate) struct Needs<'g, N> {
@@ -39,7 +46,7 @@ pub(crate) struct Needs<'g, N> {
 }
 
 impl<'g, N: PartialEq + 'g, E: 'g> StepGraph<'g, N, E> {
-    pub(crate) fn new(watch: impl Fn(&N, &N) + 'g) -> Self {
+    pub(crate) fn new(watch: impl Fn(&N, Option<&N>) + 'g) -> Self {
         Self {
             steps: Vec::new(),
             watch: Rc::new(watch),
@@ -160,7 +167,7 @@ impl<N: PartialEq> WaitingStep<N> {
     fn first_awaited_not_called(step: &Rc<Self>, name: &N) -> Option<Rc<Self>> {
         let mut step = Rc::clone(step);
         while step.name == *name {
-            let awaited = step.awaited.borrow().clone()?;
+            let awaited = Rc::clone(&step.awaited.borrow().as_ref()?.step);
             step = awaited;
         }
         Some(step)
@@ -179,7 +186,9 @@ impl<N: PartialEq> Needs<'_, N> {
             Poll::Pending
         })
         .await;
-        *self.step.awaited.borrow_mut() = None;
+        if self.step.awaited.take().is_some_and(|wait| wait.watched) {
+            (self.watch)(&self.step.name, None);
+        }
         value
     }
 
@@ -188,13 +197,22 @@ impl<N: PartialEq> Needs<'_, N> {
     }
 
     fn start_waiting_for(&self, awaited: &Rc<WaitingStep<N>>) {
-        let earlier = self.step.awaited.replace(Some(Rc::clone(awaited)));
         let name = &self.step.name;
-        if earlier.is_none()
-            && let Some(other) = WaitingStep::first_awaited_not_called(awaited, name)
-        {
-            (self.watch)(name, &other.name);
-        }
+        let earlier = self.step.awaited.take();
+        let watched = earlier.map_or_else(
+            || {
+                let other = WaitingStep::first_awaited_not_called(awaited, name);
+                if let Some(other) = &other {
+                    (self.watch)(name, Some(&other.name));
+                }
+                other.is_some()
+            },
+            |wait| wait.watched,
+        );
+        *self.step.awaited.borrow_mut() = Some(Wait {
+            step: Rc::clone(awaited),
+            watched,
+        });
     }
 }
 
@@ -356,11 +374,11 @@ mod tests {
         assert!(log.borrow().is_empty());
     }
 
-    type Waits = Rc<RefCell<Vec<(&'static str, &'static str)>>>;
+    type Waits = Rc<RefCell<Vec<(&'static str, Option<&'static str>)>>>;
 
     fn graph_noting_waits<'g>(waits: &Waits) -> StepGraph<'g, &'static str, ()> {
         let waits = Rc::clone(waits);
-        StepGraph::new(move |step, awaited| waits.borrow_mut().push((*step, *awaited)))
+        StepGraph::new(move |step, awaited| waits.borrow_mut().push((*step, awaited.copied())))
     }
 
     #[test]
@@ -381,7 +399,10 @@ mod tests {
         });
 
         assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
-        assert_eq!(*waits.borrow(), [("vendor", "firmware")]);
+        assert_eq!(
+            *waits.borrow(),
+            [("vendor", Some("firmware")), ("vendor", None)]
+        );
     }
 
     #[test]
@@ -429,7 +450,12 @@ mod tests {
         assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert_eq!(
             *waits.borrow(),
-            [("vendor", "firmware"), ("vendor", "firmware")]
+            [
+                ("vendor", Some("firmware")),
+                ("vendor", Some("firmware")),
+                ("vendor", None),
+                ("vendor", None)
+            ]
         );
     }
 }

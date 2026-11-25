@@ -55,6 +55,7 @@ test("a progress message is read when it has the fields of its stage", () => {
       step: { kind: BuildStepKind.Image, partition: "vendor" },
       awaited: { kind: BuildStepKind.StockFirmware },
     },
+    { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: undefined },
     { stage: Stage.Installing, index: 0, count: 1, step: PLAN.install[0] },
     { stage: Stage.ReleaseRead, ...PLAN },
     { stage: Stage.PackageSaved, filesKept: undefined },

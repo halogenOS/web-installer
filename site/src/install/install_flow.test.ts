@@ -422,12 +422,24 @@ test("a waiting step shows on its row the row of the step it waits for", async (
   });
   assert.deepEqual(flow.reports.images, {
     vendor: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.StockFirmware } },
+    system: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.ReleaseFiles } },
   });
   assert.deepEqual(flow.reports.shipped, {
     stage: Stage.Waiting,
     awaited: { kind: BuildStepKind.Image, partition: "super_empty" },
   });
   assert.equal(flow.step.value, InstallStep.Build);
+});
+
+test("a step whose wait ended shows on its row that no wait is left", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  const progress = (report: Progress): void => {
+    engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
+  };
+  const step = { kind: BuildStepKind.Image, partition: "vendor" } as const;
+  progress({ stage: Stage.Waiting, step, awaited: { kind: BuildStepKind.StockFirmware } });
+  progress({ stage: Stage.Waiting, step, awaited: undefined });
+  assert.deepEqual(flow.reports.images, { vendor: { stage: Stage.Waiting, awaited: undefined } });
 });
 
 test("picked files and a phone chosen again go to the running install", async (context) => {

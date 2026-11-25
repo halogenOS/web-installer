@@ -182,7 +182,7 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
     hasTexts(value, "partition") && hasNumbers(value, "done", "total"),
   [Stage.Building]: (value) => hasTexts(value, "partition") && hasNumbers(value, "done", "total"),
   [Stage.ImageChecked]: (value) => hasTexts(value, "partition"),
-  [Stage.Waiting]: (value) => isBuildStep(value.step) && isBuildStep(value.awaited),
+  [Stage.Waiting]: (value) => isBuildStep(value.step) && (value.awaited === undefined || isBuildStep(value.awaited)),
   [Stage.Installing]: (value) =>
     hasNumbers(value, "index", "count") && isRecord(value.step) && hasTexts(value.step, "step"),
   [Stage.Sending]: (value) => hasNumbers(value, "done", "total"),

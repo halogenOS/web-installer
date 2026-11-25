@@ -72,7 +72,7 @@ pub(crate) enum Progress<'a> {
     },
     Waiting {
         step: BuildStep<'a>,
-        awaited: BuildStep<'a>,
+        awaited: Option<BuildStep<'a>>,
     },
     Installing {
         index: usize,

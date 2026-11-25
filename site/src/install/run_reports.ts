@@ -21,7 +21,7 @@ export interface Amount {
 
 export interface RowWait {
   stage: typeof Stage.Waiting;
-  awaited: RowStep;
+  awaited: RowStep | undefined;
 }
 
 export type ImageReport =
@@ -110,10 +110,15 @@ export function phoneChecksOfStop(reports: RunReports): readonly PhoneCheck[] {
   return STEP_OF_STAGE[reports.stage] === InstallStep.Phone ? reports.phoneChecks : [];
 }
 
+function rowWaitOf({ awaited }: StepWait): RowWait | undefined {
+  if (awaited === undefined) return { stage: Stage.Waiting, awaited };
+  const row = rowOfStep(awaited);
+  return row && { stage: Stage.Waiting, awaited: row };
+}
+
 function recordWait(reports: RunReports, wait: StepWait): void {
-  const awaited = rowOfStep(wait.awaited);
-  if (awaited === undefined) return;
-  const shown: RowWait = { stage: Stage.Waiting, awaited };
+  const shown = rowWaitOf(wait);
+  if (shown === undefined) return;
   switch (wait.step.kind) {
     case BuildStepKind.Image:
       reports.images[wait.step.partition] = shown;

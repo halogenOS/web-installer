@@ -111,8 +111,11 @@ impl<'r> ImagePlan<'r> {
 
     pub(crate) fn step_graph<'g, E: 'g>(&'g self) -> StepGraph<'g, BuildStep<'g>, E> {
         let storage = self.storage;
-        StepGraph::new(move |&step, &awaited| {
-            storage.report(&Progress::Waiting { step, awaited });
+        StepGraph::new(move |&step, awaited| {
+            storage.report(&Progress::Waiting {
+                step,
+                awaited: awaited.copied(),
+            });
         })
     }
 
