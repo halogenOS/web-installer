@@ -81,6 +81,7 @@
         '';
         preBuild = ''
           cp -r ${mkSiteWasm pkgs}/. site/src/wasm/
+          patch -p1 -d site/node_modules/nitropack -i ${./site/patches/nitropack-reproducible-build.patch}
         '';
         buildPhase = ''
           runHook preBuild
@@ -113,7 +114,7 @@
             installPhase = ''
               runHook preInstall
               mkdir -p $out/share/web-installer
-              cp -r site/.output/. LICENSE $out/share/web-installer/
+              cp -r site/.output/public site/.output/server LICENSE $out/share/web-installer/
               makeWrapper ${pkgs.lib.getExe pkgs.nodejs} $out/bin/web-installer \
                 --add-flags $out/share/web-installer/server/index.mjs
               runHook postInstall

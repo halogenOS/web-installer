@@ -1,0 +1,52 @@
+SPDX-FileCopyrightText: Pooya Parsa <pooya@pi0.io> and Nitro contributors
+SPDX-FileCopyrightText: The halogenOS Project
+SPDX-License-Identifier: MIT
+
+Patch of nitropack 2.13.6: leave file times out of the asset tables of the server bundle, so caching rests on the
+content etag alone, and write the tables sorted by key, so two builds of one source give the same bytes.
+
+Upstream has no support for reproducible builds yet: https://github.com/nitrojs/nitro/issues/2645 is open, its
+pull request https://github.com/nitrojs/nitro/pull/2646 was closed unmerged, and nitropack 2.14.0 still writes the
+times. Remove this patch once the nitropack named in site/package.json writes neither times nor unsorted tables.
+
+--- a/dist/rollup/index.mjs
++++ b/dist/rollup/index.mjs
+@@ -1267,7 +1267,6 @@
+               type: nitro._prerenderMeta?.[assetId]?.contentType || mimeType,
+               encoding,
+               etag,
+-              mtime: stat.mtime.toJSON(),
+               size: stat.size,
+               path: relative(nitro.options.output.serverDir, fullPath),
+               data: nitro.options.serveStatic === "inline" ? assetData.toString("base64") : void 0
+@@ -1289,7 +1288,7 @@
+             }
+           }
+         }
+-        return `export default ${JSON.stringify(assets, null, 2)};`;
++        return `export default ${JSON.stringify(sortRecordByKey(assets), null, 2)};`;
+       },
+       // #nitro-internal-virtual/public-assets-node
+       "#nitro-internal-virtual/public-assets-node": () => {
+@@ -1509,16 +1508,18 @@
+               type += "; charset=utf-8";
+             }
+             const etag = createEtag(await promises.readFile(fsPath));
+-            const mtime = await promises.stat(fsPath).then((s) => s.mtime.toJSON());
+-            assets[id].meta = { type, etag, mtime };
++            assets[id].meta = { type, etag };
+           }
+         }
+-        return getAssetProd(assets);
++        return getAssetProd(sortRecordByKey(assets));
+       }
+     },
+     nitro.vfs
+   );
+ }
++function sortRecordByKey(record) {
++  return Object.fromEntries(Object.entries(record).sort(([a], [b]) => a < b ? -1 : 1));
++}
+ function getAssetsDev(nitro) {
+   return `
+ import { createStorage } from 'unstorage'
