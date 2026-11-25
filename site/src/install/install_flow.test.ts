@@ -371,15 +371,21 @@ test("a crash in the run stops the run as a stopped page with the crash message"
   assertStoppedBy(flow.failure.value, "The engine ran out of memory.");
 });
 
-test("files are still asked for while other steps of the run go on, until the engine has the picks", async (context) => {
+test("files are still asked for while other steps of the run go on, no more once sent, until the engine has the picks", async (context) => {
   const { flow, engineWorker } = await flashRun(context);
   const progress = (report: Progress): void => {
     engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
   };
   progress({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
   progress({ stage: Stage.FetchingFiles, partition: "system", done: 1, total: 4 });
+  assert.equal(flow.reports.fileWait?.filesSent, false);
   flow.pickFiles([new File([new Uint8Array([1])], "stock.zip")]);
-  assert.deepEqual(flow.reports.fileWait, { asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+  assert.deepEqual(flow.reports.fileWait, {
+    asked: AskedFiles.StockFirmware,
+    files: [],
+    wrongPicks: [],
+    filesSent: true,
+  });
   progress({ stage: Stage.FilesPicked, asked: AskedFiles.StockFirmware });
   assert.equal(flow.reports.fileWait, undefined);
 });

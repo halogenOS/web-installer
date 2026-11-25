@@ -164,6 +164,7 @@ onBeforeUnmount(flow.endSession);
           :asked="reports.fileWait.asked"
           :files="reports.fileWait.files"
           :wrong-picks="reports.fileWait.wrongPicks"
+          :files-sent="reports.fileWait.filesSent"
           @pick="flow.pickFiles"
           @cancel="flow.cancel"
         />

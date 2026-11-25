@@ -14,6 +14,7 @@ const props = defineProps<{
   asked: AskedFiles;
   files: AwaitedFile[];
   wrongPicks: InstallFailure[];
+  filesSent: boolean;
 }>();
 const emit = defineEmits<{ pick: [files: File[]]; cancel: [] }>();
 
@@ -91,6 +92,7 @@ function pick(event: Event): void {
             type="file"
             :accept="endings"
             :multiple="files.length > 1"
+            :disabled="filesSent"
             @change="pick"
           >
           {{ files.length === 1 ? "Choose a file" : "Choose files" }}

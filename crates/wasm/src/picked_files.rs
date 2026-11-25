@@ -12,6 +12,7 @@ use wasm_bindgen::JsValue;
 
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
+use crate::host::HostFailure;
 use crate::page::{PickedFile, Storage};
 use crate::page_failure::PageFailure;
 use crate::progress::{AwaitedFile, Progress, ShownPercent};
@@ -106,59 +107,63 @@ impl<'s> FilePicker<'s> {
         asked: AskedFiles,
         awaited: &[AskedFile<'_>],
         check: PickedFileCheck,
-        on_picked: impl FnMut(usize, Picked),
+        mut on_picked: impl FnMut(usize, Picked),
     ) -> Result<(), ReleaseFilesError> {
-        let _turn = self.turn.lock().await;
-        ask_for_files(self.storage, asked, awaited, check, on_picked).await
-    }
-}
-
-async fn ask_for_files(
-    storage: &Storage,
-    asked: AskedFiles,
-    awaited: &[AskedFile<'_>],
-    check: PickedFileCheck,
-    mut on_picked: impl FnMut(usize, Picked),
-) -> Result<(), ReleaseFilesError> {
-    let mut picked = vec![false; awaited.len()];
-    let mut wrong_picks = Vec::new();
-    while picked.contains(&false) {
-        storage.report(&Progress::ChoosingFiles {
-            asked,
-            files: awaited
+        let storage = self.storage;
+        let mut picked = vec![false; awaited.len()];
+        let mut wrong_picks = Vec::new();
+        while picked.contains(&false) {
+            let files = awaited
                 .iter()
                 .zip(&picked)
                 .map(|(file, &picked)| AwaitedFile { file, picked })
-                .collect(),
-            wrong_picks: std::mem::take(&mut wrong_picks),
-        });
-        let picks = storage.picked_files().await?;
-        storage.report(&Progress::FilesPicked { asked });
-        let picks = picks
-            .into_iter()
-            .map(|PickedFile { name, file }| match storage.read_file(&file) {
-                Ok(source) => Ok(Picked {
-                    name,
-                    file,
-                    bytes: Rc::new(source),
-                }),
-                Err(source) => Err(ReleaseFilesError::PickedRead { name, source }),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let digests = digests_to_check(storage, asked, awaited, &picks, check).await?;
-        for (pick, digest) in picks.into_iter().zip(digests) {
-            match recognize(awaited, &pick.name, pick.bytes.len(), digest) {
-                Ok(index) if !picked[index] => {
-                    picked[index] = true;
-                    on_picked(index, pick);
+                .collect();
+            let picks = self
+                .picks_on_screen(asked, files, std::mem::take(&mut wrong_picks))
+                .await?;
+            let picks = picks
+                .into_iter()
+                .map(|PickedFile { name, file }| match storage.read_file(&file) {
+                    Ok(source) => Ok(Picked {
+                        name,
+                        file,
+                        bytes: Rc::new(source),
+                    }),
+                    Err(source) => Err(ReleaseFilesError::PickedRead { name, source }),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let digests = digests_to_check(storage, asked, awaited, &picks, check).await?;
+            for (pick, digest) in picks.into_iter().zip(digests) {
+                match recognize(awaited, &pick.name, pick.bytes.len(), digest) {
+                    Ok(index) if !picked[index] => {
+                        picked[index] = true;
+                        on_picked(index, pick);
+                    }
+                    Ok(_picked_before) => {}
+                    Err(refusal) => wrong_picks.push(refusal),
                 }
-                Ok(_picked_before) => {}
-                Err(refusal) => wrong_picks.push(refusal),
             }
         }
+        storage.report(&Progress::PickedFilesAccepted { asked });
+        Ok(())
     }
-    storage.report(&Progress::PickedFilesAccepted { asked });
-    Ok(())
+
+    async fn picks_on_screen(
+        &self,
+        asked: AskedFiles,
+        files: Vec<AwaitedFile<'_>>,
+        wrong_picks: Vec<PageFailure>,
+    ) -> Result<Vec<PickedFile>, ReleaseFilesError> {
+        let _turn = self.turn.lock().await;
+        self.storage.report(&Progress::ChoosingFiles {
+            asked,
+            files,
+            wrong_picks,
+        });
+        let picks = self.storage.picked_files().await?;
+        self.storage.report(&Progress::FilesPicked { asked });
+        Ok(picks)
+    }
 }
 
 async fn digests_to_check(
@@ -174,12 +179,20 @@ async fn digests_to_check(
         .filter(|pick| read(pick))
         .map(Picked::job_file)
         .collect();
-    let mut found = if files.is_empty() {
+    let sent = files.len();
+    let found = if files.is_empty() {
         Vec::new()
     } else {
         run_on_cpu(storage, PickedFilesCheck { asked, files }).await?
+    };
+    if found.len() != sent {
+        return Err(HostFailure::contract_violation(format!(
+            "the digest check of {sent} picked files answered {} digests",
+            found.len()
+        ))
+        .into());
     }
-    .into_iter();
+    let mut found = found.into_iter();
     Ok(picks
         .iter()
         .map(|pick| if read(pick) { found.next() } else { None })

@@ -17,7 +17,7 @@ import { requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
 import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
-import { emptyReports, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
+import { emptyReports, recordFilesSent, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
   Choosing: "choosing",
@@ -217,7 +217,9 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   }
 
   function pickFiles(files: File[]): void {
-    session?.pickFiles(files);
+    if (session === undefined) return;
+    session.pickFiles(files);
+    recordFilesSent(reports);
   }
 
   const START_AGAIN: Record<InstallMethod, () => void> = {

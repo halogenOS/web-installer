@@ -46,6 +46,7 @@ export interface FileWait {
   asked: AskedFiles;
   files: AwaitedFile[];
   wrongPicks: InstallFailure[];
+  filesSent: boolean;
 }
 
 export type FetchedImagesReport =
@@ -115,6 +116,10 @@ export function stepOfReports(reports: RunReports): InstallStep {
   return step === InstallStep.Save && !buildRowsChecked(reports) ? InstallStep.Build : step;
 }
 
+export function recordFilesSent(reports: RunReports): void {
+  if (reports.fileWait !== undefined) reports.fileWait = { ...reports.fileWait, filesSent: true };
+}
+
 export function phoneChecksOfStop(reports: RunReports): readonly PhoneCheck[] {
   return STEP_OF_STAGE[reports.stage] === InstallStep.Phone ? reports.phoneChecks : [];
 }
@@ -166,6 +171,7 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
         asked: progress.asked,
         files: progress.files,
         wrongPicks: progress.wrongPicks,
+        filesSent: false,
       };
       reports.pickedFilesChecked = undefined;
       break;
