@@ -73,6 +73,7 @@ mod tests {
     use super::*;
     use crate::image_archive_files::{copy_partition_files, read_stock_files};
     use crate::stock_files::StockFile;
+    use crate::stored_files::StockFileStore;
 
     const SYSTEM_LEN: usize = 300_000;
     const VENDOR_LEN: usize = 200_000;
@@ -172,7 +173,7 @@ mod tests {
             path: FILE_NAME.parse().unwrap(),
             sha256: Sha256Digest::of(&content),
             size: to_len(content.len()),
-            to: "shared".to_owned(),
+            to: StockFileStore::Shared,
             offset: to_len(offset),
         }];
         let store = RefCell::new(vec![0; offset + content.len() + BLOCK]);
@@ -288,17 +289,22 @@ mod tests {
                 content: &second,
             },
         ]);
-        let stock_file = |path: &str, content: &[u8], offset: usize| StockFile {
+        let stock_file = |path: &str, content: &[u8], to, offset: usize| StockFile {
             partition: "vendor".parse().unwrap(),
             path: path.parse().unwrap(),
             sha256: Sha256Digest::of(content),
             size: to_len(content.len()),
-            to: path.to_owned(),
+            to,
             offset: to_len(offset),
         };
         let stock_files = [
-            stock_file("stored-first", &first, 0),
-            stock_file("stored-second", &second, first.len()),
+            stock_file("stored-first", &first, StockFileStore::Shared, 0),
+            stock_file(
+                "stored-second",
+                &second,
+                StockFileStore::Own("vendor".parse().unwrap()),
+                first.len(),
+            ),
         ];
         let store = RefCell::new(vec![0; first.len() + second.len()]);
         let copied_to = RefCell::new(Vec::new());
@@ -327,7 +333,7 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(*copied_to.borrow(), ["stored-second", "stored-first"]);
+        assert_eq!(*copied_to.borrow(), ["vendor.store", "shared-files.store"]);
         assert_eq!(store.into_inner(), [first, second].concat());
     }
 }

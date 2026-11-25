@@ -125,7 +125,7 @@ test("a job that the engine fails comes back with its failure", async (context) 
 test("each piece that a job writes is in the stored file once its write returns, and the progress comes before the reply", async (context) => {
   provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const store = new InstallStore();
-  await store.createShared("vendor.img", 8);
+  await store.create("vendor.img", 8);
   const stored = store.file("vendor.img");
   const progress = { stage: Stage.Building, partition: "vendor", done: 3, total: 8 } as const;
   const engine = new CpuEngineDouble();
@@ -147,25 +147,10 @@ test("each piece that a job writes is in the stored file once its write returns,
   await store.remove("vendor.img");
 });
 
-test("a job cannot write into a stored file while the engine worker alone has it open", async (context) => {
-  provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  const store = new InstallStore();
-  await store.create("vendor.img", 2);
-  const engine = new CpuEngineDouble();
-  engine.job = async (page) => {
-    await page.fileFrom("vendor.img", 0);
-    return { reply: null };
-  };
-  const [reply] = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.ok(reply?.kind === CpuReplyKind.Failed);
-  assert.equal(reply.name, "NoModificationAllowedError");
-  assert.deepEqual(store.file("vendor.img").read(0, 2), new Uint8Array([0, 0]));
-});
-
 test("a job reads the ranges of a shared stored file that the engine worker goes on filling, and closes it at its end", async (context) => {
   provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const store = new InstallStore();
-  await store.createShared("stock-0-part-0.7z", 4);
+  await store.create("stock-0-part-0.7z", 4);
   const stored = store.file("stock-0-part-0.7z");
   stored.writeAt(0, new Uint8Array([1, 2]));
   const engine = new CpuEngineDouble();

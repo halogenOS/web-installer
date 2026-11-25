@@ -7,6 +7,7 @@ use std::fmt::{self, Display, Formatter};
 use byte_io::SourceError;
 
 use release::{PartitionName, SourceIndex};
+use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 
 use crate::page::Storage;
@@ -39,6 +40,21 @@ impl Display for StoredName<'_> {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) enum StockFileStore {
+    Own(PartitionName),
+    Shared,
+}
+
+impl StockFileStore {
+    pub(crate) fn stored_name(&self) -> StoredName<'_> {
+        match self {
+            Self::Own(partition) => StoredName::OwnStore(partition),
+            Self::Shared => StoredName::SharedStore,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct StoredFileUnreadable {
     pub(crate) name: String,
@@ -65,17 +81,6 @@ pub(crate) async fn create_stored_file(
 ) -> Result<(), ReleaseFilesError> {
     storage
         .create_file(name, size)
-        .await
-        .map_err(|failure| ReleaseFilesError::store_write(name, failure))
-}
-
-pub(crate) async fn create_shared_stored_file(
-    storage: &Storage,
-    name: &str,
-    size: u64,
-) -> Result<(), ReleaseFilesError> {
-    storage
-        .create_shared_file(name, size)
         .await
         .map_err(|failure| ReleaseFilesError::store_write(name, failure))
 }

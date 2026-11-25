@@ -80,16 +80,16 @@ export class SyncFile implements PageFile {
   }
 }
 
-async function openSyncFile(entry: FileSystemFileHandle, mode: SyncAccessMode): Promise<SyncFile> {
+async function openSyncFile(entry: FileSystemFileHandle): Promise<SyncFile> {
   if (entry.createSyncAccessHandle === undefined) {
     throw new Error("This browser cannot write files of the page synchronously.");
   }
-  return new SyncFile(entry.name, await entry.createSyncAccessHandle({ mode }));
+  return new SyncFile(entry.name, await entry.createSyncAccessHandle({ mode: SyncAccessMode.ReadWriteUnsafe }));
 }
 
 export async function openSharedFile(name: string): Promise<SyncFile> {
   const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(INSTALL_DIRECTORY);
-  return openSyncFile(await directory.getFileHandle(name), SyncAccessMode.ReadWriteUnsafe);
+  return openSyncFile(await directory.getFileHandle(name));
 }
 
 async function removeDirectory(root: FileSystemDirectoryHandle, name: string): Promise<void> {
@@ -124,20 +124,9 @@ export async function requestPersistentStorage(): Promise<void> {
   }
 }
 
-interface OpenedFile {
-  file: SyncFile;
-  mode: SyncAccessMode;
-}
-
-interface OpeningFile {
-  file: Promise<SyncFile>;
-  mode: SyncAccessMode;
-}
-
 export class InstallStore {
   #directory: Promise<FileSystemDirectoryHandle> | undefined;
-  readonly #files = new Map<string, OpenedFile>();
-  readonly #opening = new Map<string, OpeningFile>();
+  readonly #files = new Map<string, SyncFile>();
 
   #installDirectory(): Promise<FileSystemDirectoryHandle> {
     this.#directory ??= navigator.storage
@@ -146,31 +135,11 @@ export class InstallStore {
     return this.#directory;
   }
 
-  #open(name: string, mode: SyncAccessMode): Promise<SyncFile> {
+  async #open(name: string): Promise<SyncFile> {
     const opened = this.#files.get(name);
-    if (opened?.mode === mode) return Promise.resolve(opened.file);
-    const earlier = this.#opening.get(name);
-    if (earlier?.mode === mode) return earlier.file;
-    const opening: OpeningFile = {
-      file: this.#openAfter(earlier, name, mode).finally(() => {
-        if (this.#opening.get(name) === opening) this.#opening.delete(name);
-      }),
-      mode,
-    };
-    this.#opening.set(name, opening);
-    return opening.file;
-  }
-
-  async #openAfter(earlier: OpeningFile | undefined, name: string, mode: SyncAccessMode): Promise<SyncFile> {
-    await Promise.allSettled([earlier?.file]);
-    return this.#createHandle(name, mode);
-  }
-
-  async #createHandle(name: string, mode: SyncAccessMode): Promise<SyncFile> {
-    this.#close(name);
-    const entry = await (await this.#installDirectory()).getFileHandle(name, { create: true });
-    const file = await openSyncFile(entry, mode);
-    this.#files.set(name, { file, mode });
+    if (opened !== undefined) return opened;
+    const file = await openSyncFile(await (await this.#installDirectory()).getFileHandle(name, { create: true }));
+    this.#files.set(name, file);
     return file;
   }
 
@@ -182,7 +151,7 @@ export class InstallStore {
     const kept: KeptFile[] = [];
     for (const entry of entries) {
       if (entry.kind === "file" && names.includes(entry.name)) {
-        kept.push({ name: entry.name, size: (await this.#open(entry.name, SyncAccessMode.ReadWrite)).size() });
+        kept.push({ name: entry.name, size: (await this.#open(entry.name)).size() });
       } else {
         await directory.removeEntry(entry.name, { recursive: true });
       }
@@ -191,17 +160,13 @@ export class InstallStore {
   }
 
   async create(name: string, size: number): Promise<void> {
-    (await this.#open(name, SyncAccessMode.ReadWrite)).resize(size);
-  }
-
-  async createShared(name: string, size: number): Promise<void> {
-    (await this.#open(name, SyncAccessMode.ReadWriteUnsafe)).resize(size);
+    (await this.#open(name)).resize(size);
   }
 
   file(name: string): SyncFile {
-    const opened = this.#files.get(name);
-    if (opened === undefined) throw new Error(`The install has no stored file ${name}.`);
-    return opened.file;
+    const file = this.#files.get(name);
+    if (file === undefined) throw new Error(`The install has no stored file ${name}.`);
+    return file;
   }
 
   async seal(name: string): Promise<File> {
@@ -215,12 +180,12 @@ export class InstallStore {
   }
 
   #close(name: string): void {
-    this.#files.get(name)?.file.close();
+    this.#files.get(name)?.close();
     this.#files.delete(name);
   }
 
   async removeAll(): Promise<void> {
-    for (const { file } of this.#files.values()) file.close();
+    for (const file of this.#files.values()) file.close();
     this.#files.clear();
     await removeDirectory(await navigator.storage.getDirectory(), INSTALL_DIRECTORY);
   }

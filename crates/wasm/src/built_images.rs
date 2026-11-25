@@ -26,7 +26,7 @@ use crate::releases::PublishedRelease;
 use crate::remote_file::RemoteFile;
 use crate::stock_files::StockFile;
 use crate::stored_files::{
-    Destination, StoredFileUnreadable, StoredName, create_shared_stored_file,
+    Destination, StockFileStore, StoredFileUnreadable, StoredName, create_stored_file,
 };
 
 type StockFilesBySource = BTreeMap<SourceIndex, Vec<StockFile>>;
@@ -38,18 +38,21 @@ pub(crate) struct ImageFetches<'a> {
 }
 
 impl ImageFetches<'_> {
-    pub(crate) fn fetch_shared_files(&self) -> bool {
+    pub(crate) fn shared_files_fetched(&self) -> Vec<Sha256Digest> {
         self.fetches
             .iter()
-            .any(|fetch| matches!(fetch.to.name, StoredName::SharedStore))
+            .filter(|fetch| matches!(fetch.to.name, StoredName::SharedStore))
+            .map(|fetch| fetch.to.sha256)
+            .collect()
     }
 
-    pub(crate) fn read_shared_stock_files(&self) -> bool {
-        let shared = StoredName::SharedStore.to_string();
+    pub(crate) fn shared_files_read(&self) -> Vec<Sha256Digest> {
         self.stock_files
             .values()
             .flatten()
-            .any(|file| file.to == shared)
+            .filter(|file| file.to == StockFileStore::Shared)
+            .map(|file| file.sha256)
+            .collect()
     }
 }
 
@@ -63,15 +66,19 @@ pub(crate) fn built_image_fetches<'a>(
         .images
         .iter()
         .map(|files| {
-            let own_name = StoredName::OwnStore(files.partition);
-            let unshared = files.unshared.files().map(|file| (file, own_name));
+            let own = StockFileStore::Own(files.partition.clone());
+            let unshared = files.unshared.files().map(|file| (file, own.clone()));
             let shared_first = files
                 .shared_used
                 .iter()
                 .filter(|file| fetched_shared.insert(file.sha256))
-                .map(|file| (file, StoredName::SharedStore));
-            let (stock_files, fetches) =
-                split_store_files(release, published, unshared.chain(shared_first))?;
+                .map(|file| (file, StockFileStore::Shared));
+            let (stock_files, fetches) = split_store_files(
+                release,
+                published,
+                files.partition,
+                unshared.chain(shared_first),
+            )?;
             Ok(ImageFetches {
                 partition: files.partition,
                 stock_files,
@@ -122,7 +129,7 @@ pub(crate) async fn build_checked_image(
         Vec::new()
     };
     let image_name = StoredName::Image(partition).to_string();
-    create_shared_stored_file(storage, &image_name, image.size).await?;
+    create_stored_file(storage, &image_name, image.size).await?;
     let build = ImageBuild {
         partition: partition.clone(),
         image: image.clone(),
@@ -170,13 +177,17 @@ fn placed<'f, 'a: 'f>(
 fn split_store_files<'s, 'a: 's>(
     release: &Release,
     published: &PublishedRelease,
-    files: impl IntoIterator<Item = (&'s StoredFile<'a>, StoredName<'a>)>,
+    built: &'a PartitionName,
+    files: impl IntoIterator<Item = (&'s StoredFile<'a>, StockFileStore)>,
 ) -> Result<(StockFilesBySource, Vec<Fetch<'a>>), ReleaseFilesError> {
     let mut stock_files = StockFilesBySource::new();
     let mut fetches = Vec::new();
-    for (stored, name) in files {
+    for (stored, store) in files {
         let to = Destination {
-            name,
+            name: match store {
+                StockFileStore::Own(_) => StoredName::OwnStore(built),
+                StockFileStore::Shared => StoredName::SharedStore,
+            },
             offset: stored.offset,
             size: stored.size,
             sha256: stored.sha256,
@@ -191,7 +202,7 @@ fn split_store_files<'s, 'a: 's>(
                 path: path.clone(),
                 sha256: stored.sha256,
                 size: stored.size,
-                to: name.to_string(),
+                to: store,
                 offset: stored.offset,
             }),
             Origin::Source { source, path } => fetches.push(Fetch::in_store(

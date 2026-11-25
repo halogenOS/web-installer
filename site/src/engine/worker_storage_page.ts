@@ -75,10 +75,6 @@ export class WorkerStoragePage implements StoragePage {
     return this.#store.create(name, size);
   }
 
-  createSharedFile(name: string, size: number): Promise<void> {
-    return this.#store.createShared(name, size);
-  }
-
   async download(
     address: string,
     { name, offset, size }: DownloadTarget,

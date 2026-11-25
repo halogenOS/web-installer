@@ -47,13 +47,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = createFile)]
     fn create_file(this: &StoragePage, name: &str, size: JsValue) -> Result<Promise, JsValue>;
 
-    #[wasm_bindgen(method, catch, js_name = createSharedFile)]
-    fn create_shared_file(
-        this: &StoragePage,
-        name: &str,
-        size: JsValue,
-    ) -> Result<Promise, JsValue>;
-
     #[wasm_bindgen(method, catch)]
     fn download(
         this: &StoragePage,
@@ -286,16 +279,6 @@ impl Storage {
 
     pub(crate) async fn create_file(&self, name: &str, size: u64) -> Result<(), HostFailure> {
         let _created: JsValue = settle_value(self.0.create_file(name, page_number(size)?)).await?;
-        Ok(())
-    }
-
-    pub(crate) async fn create_shared_file(
-        &self,
-        name: &str,
-        size: u64,
-    ) -> Result<(), HostFailure> {
-        let _created: JsValue =
-            settle_value(self.0.create_shared_file(name, page_number(size)?)).await?;
         Ok(())
     }
 

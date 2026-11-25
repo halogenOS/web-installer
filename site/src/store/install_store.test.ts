@@ -104,12 +104,6 @@ test("a sink writes each piece after the one before, starting at its offset", as
   assert.deepEqual(store.file("super.img").read(0, 6), new Uint8Array([0, 1, 2, 3, 0, 0]));
 });
 
-test("two creates of one file at the same time open one handle, and both see the size of the later one", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY_QUOTA);
-  await Promise.all([store.create("super.img", 2), store.create("super.img", 3)]);
-  assert.equal(store.file("super.img").size(), 3);
-});
-
 test("a file that was not created or kept is no file of the store", async (context) => {
   const { store } = storeWithFolder(context, ROOMY_QUOTA);
   assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
@@ -152,9 +146,9 @@ test("a sealed file reads as its stored bytes, leaves the store open for another
   assert.deepEqual(await entryNames(await folder()), []);
 });
 
-test("a shared file opened by name reads the bytes that the store writes into it while both stay open", async (context) => {
+test("a file opened by name reads the bytes that the store writes into it while both stay open", async (context) => {
   const { store } = storeWithFolder(context, ROOMY_QUOTA);
-  await store.createShared("stock-0-part-0.7z", 6);
+  await store.create("stock-0-part-0.7z", 6);
   const stored = store.file("stock-0-part-0.7z");
   stored.writeAt(0, new Uint8Array([1, 2]));
   const reader = await openSharedFile("stock-0-part-0.7z");
@@ -164,34 +158,6 @@ test("a shared file opened by name reads the bytes that the store writes into it
   reader.close();
   stored.writeAt(2, new Uint8Array([3, 4]));
   assert.deepEqual(stored.read(0, 6), new Uint8Array([1, 2, 3, 4, 5, 6]));
-});
-
-test("a file that the store has open alone cannot be opened by name", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY_QUOTA);
-  await store.create("vendor.img", 2);
-  await assert.rejects(
-    openSharedFile("vendor.img"),
-    (failure) => failure instanceof DOMException && failure.name === "NoModificationAllowedError",
-  );
-  store.file("vendor.img").writeAt(0, new Uint8Array([1, 2]));
-});
-
-test("a file that the store has open alone can be opened by name once the store creates it shared, with the bytes it had", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY_QUOTA);
-  await store.create("vendor.img", 2);
-  store.file("vendor.img").writeAt(0, new Uint8Array([1, 2]));
-  await store.createShared("vendor.img", 2);
-  const reader = await openSharedFile("vendor.img");
-  assert.deepEqual(reader.read(0, 2), new Uint8Array([1, 2]));
-  reader.close();
-});
-
-test("a shared create started while a create of the same file is still opening ends with the file shared", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY_QUOTA);
-  await Promise.all([store.create("vendor.img", 2), store.createShared("vendor.img", 2)]);
-  const reader = await openSharedFile("vendor.img");
-  assert.equal(reader.size(), 2);
-  reader.close();
 });
 
 test("removing all files closes them and removes the folder of the store, and leaves other entries in page storage", async (context) => {

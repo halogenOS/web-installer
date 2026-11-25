@@ -22,7 +22,7 @@ use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::stock_files::StockFile;
 use crate::stock_firmware_picks::PickedParts;
-use crate::stored_files::{StoredFileUnreadable, StoredName, create_shared_stored_file};
+use crate::stored_files::{StoredFileUnreadable, StoredName, create_stored_file};
 
 pub(crate) struct StockArchive {
     pub(crate) archive: ImageArchive,
@@ -210,7 +210,7 @@ async fn store_ranged_part(
         part: index,
     }
     .to_string();
-    create_shared_stored_file(storage, &stored, part.size).await?;
+    create_stored_file(storage, &stored, part.size).await?;
     let remote = HostSource::open(storage.remote_file(part.address.as_str(), part.size)?)
         .map_err(ReleaseFilesError::archive_unreadable)?;
     let header = MirroredPart::new(remote, storage.clone(), stored.clone());
@@ -263,11 +263,12 @@ pub(crate) async fn copy_partition_files<S: Write>(
         .map_err(|error| ReleaseFilesError::StockImageFile(Box::new(error)))?;
     let mut done = 0;
     for (found, file) in find_in_disk_order(&image_files, files)? {
-        let mut sink = sink_at(&file.to, file.offset).await?;
+        let to = file.to.stored_name().to_string();
+        let mut sink = sink_at(&to, file.offset).await?;
         done += image_files
             .copy_found_file(&found, file.sha256, &mut sink)
             .map_err(|error| match error {
-                CopyFileError::Sink(source) => ReleaseFilesError::store_write(&file.to, source),
+                CopyFileError::Sink(source) => ReleaseFilesError::store_write(&to, source),
                 CopyFileError::Package(error) => ReleaseFilesError::StockImageFile(error),
             })?;
         copied(done);

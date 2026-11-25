@@ -26,7 +26,7 @@ use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::retry::{TransferFailure, pause_before_retry_millis};
 use crate::stock_firmware_picks::PickedParts;
-use crate::stored_files::{StoredName, create_shared_stored_file};
+use crate::stored_files::{StockFileStore, StoredName, create_stored_file};
 
 pub(crate) enum OpenedFirmware {
     OtaPackage(Mutex<OpenedPackage>),
@@ -116,7 +116,7 @@ impl OpenedFirmware {
         };
         let name = StoredName::Image(partition).to_string();
         let len = archive.archive.image_len(stock_partition.as_str())?;
-        create_shared_stored_file(storage, &name, len).await?;
+        create_stored_file(storage, &name, len).await?;
         match archive.picked_files() {
             Some(parts) => {
                 let unpack = StockImageUnpack {
@@ -181,7 +181,7 @@ pub(crate) struct StockFile {
     pub(crate) path: ImagePath,
     pub(crate) sha256: Sha256Digest,
     pub(crate) size: u64,
-    pub(crate) to: String,
+    pub(crate) to: StockFileStore,
     pub(crate) offset: u64,
 }
 
@@ -247,7 +247,8 @@ async fn read_package_files<'a>(
     for file in stock_files {
         let mut failed_attempts = 0;
         done += loop {
-            let mut sink = HostSink::open(storage.file_from(&file.to, file.offset)?)?;
+            let to = file.to.stored_name().to_string();
+            let mut sink = HostSink::open(storage.file_from(&to, file.offset)?)?;
             let error = match package.files.copy_file(
                 file.partition.as_str(),
                 file.path.as_str(),
@@ -256,7 +257,7 @@ async fn read_package_files<'a>(
             ) {
                 Ok(len) => break len,
                 Err(CopyFileError::Sink(source)) => {
-                    return Err(ReleaseFilesError::store_write(&file.to, source));
+                    return Err(ReleaseFilesError::store_write(&to, source));
                 }
                 Err(CopyFileError::Package(error)) => error,
             };

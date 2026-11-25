@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use release::{
     BuiltImageFiles, BuiltImageStores, Image, PartitionName, Release, ReleaseFile, SourceIndex,
     SourceUse,
 };
+use sha256::Sha256Digest;
 
 use crate::arrived_bytes::ArrivedBytes;
 use crate::build_step::BuildStep;
@@ -16,7 +17,6 @@ use crate::built_images::{
 use crate::file_fetches::{Fetch, fetch_all};
 use crate::images_for::ImagesFor;
 use crate::kept_images::{KeptImages, keep_stored_images, prepare_stored_image};
-use crate::own_store::OwnStore;
 use crate::page::Storage;
 use crate::picked_files::FilePicker;
 use crate::picked_release_files::{
@@ -29,7 +29,7 @@ use crate::remote_file::RemoteFile;
 use crate::step_graph::{Needs, StepGraph, StepResult};
 use crate::stock_files::{FirmwareSource, OpenedFirmware, open_stock_firmware};
 use crate::stock_firmware_picks::pick_stock_firmware_parts;
-use crate::stored_files::{Destination, StoredName, create_shared_stored_file};
+use crate::stored_files::{Destination, StoredName, create_stored_file};
 
 pub(crate) struct ImagePlan<'r> {
     storage: &'r Storage,
@@ -37,7 +37,6 @@ pub(crate) struct ImagePlan<'r> {
     release: &'r Release,
     images: Vec<(&'r PartitionName, &'r Image)>,
     stores: BuiltImageStores<'r>,
-    own_stores: Vec<OwnStore<'r>>,
     built: Vec<ImageFetches<'r>>,
     whole: Vec<Fetch<'r>>,
     kept_whole_bytes: u64,
@@ -94,15 +93,13 @@ impl<'r> ImagePlan<'r> {
         );
         let built = built_image_fetches(release, published, &stores)?;
         let shared_name = StoredName::SharedStore.to_string();
-        create_shared_stored_file(storage, &shared_name, stores.shared.len()).await?;
-        let own_stores = stores.images.iter().map(OwnStore::of).collect();
+        create_stored_file(storage, &shared_name, stores.shared.len()).await?;
         Ok(Self {
             storage,
             file_picker: FilePicker::new(storage),
             release,
             images,
             stores,
-            own_stores,
             built,
             whole,
             kept_whole_bytes: kept_whole.iter().map(|fetch| fetch.to.size).sum(),
@@ -201,12 +198,18 @@ impl<'r> ImagePlan<'r> {
         picked: &StepResult<BuildStep<'g>, PickedReleaseFiles>,
         firmwares: &BTreeMap<SourceIndex, StepResult<BuildStep<'g>, OpenedFirmware>>,
     ) -> BTreeMap<&'g PartitionName, StepResult<BuildStep<'g>, ()>> {
+        let own_stores: Vec<_> = self
+            .stores
+            .images
+            .iter()
+            .map(|files| self.add_own_store_step(graph, files))
+            .collect();
         let inputs: Vec<InputSteps<_>> = self
             .stores
             .images
             .iter()
             .zip(&self.built)
-            .zip(&self.own_stores)
+            .zip(&own_stores)
             .map(|((files, fetches), own)| {
                 self.add_input_steps(graph, files, fetches, own, picked, firmwares)
             })
@@ -215,7 +218,7 @@ impl<'r> ImagePlan<'r> {
             .stores
             .images
             .iter()
-            .zip(&self.own_stores)
+            .zip(&own_stores)
             .zip(awaited_by_builds(&inputs))
             .map(|((files, own), awaited)| {
                 (
@@ -235,31 +238,43 @@ impl<'r> ImagePlan<'r> {
         built
     }
 
+    fn add_own_store_step<'g, E: From<ReleaseFilesError> + 'g>(
+        &'g self,
+        graph: &mut StepGraph<'g, BuildStep<'g>, E>,
+        files: &'g BuiltImageFiles<'g>,
+    ) -> StepResult<BuildStep<'g>, ()> {
+        let storage = self.storage;
+        graph.add(image_step(files.partition), |_| async move {
+            let name = StoredName::OwnStore(files.partition).to_string();
+            Ok(create_stored_file(storage, &name, files.unshared.len()).await?)
+        })
+    }
+
     fn add_input_steps<'g, E: From<ReleaseFilesError> + 'g>(
         &'g self,
         graph: &mut StepGraph<'g, BuildStep<'g>, E>,
         files: &'g BuiltImageFiles<'g>,
         image_fetches: &'g ImageFetches<'g>,
-        own: &'g OwnStore<'g>,
+        own_store: &StepResult<BuildStep<'g>, ()>,
         picked: &StepResult<BuildStep<'g>, PickedReleaseFiles>,
         firmwares: &BTreeMap<SourceIndex, StepResult<BuildStep<'g>, OpenedFirmware>>,
     ) -> InputSteps<StepResult<BuildStep<'g>, ()>> {
         let storage = self.storage;
         let partition = files.partition;
         let fetched = graph.add(image_step(partition), |needs| {
-            let picked = picked.clone();
+            let (picked, own_store) = (picked.clone(), own_store.clone());
             async move {
                 let picked = needs.of(&picked).await;
-                own.create_once(storage).await?;
+                needs.wait_for(&own_store).await;
                 Ok(fetch_image_files(storage, image_fetches, picked).await?)
             }
         });
         let read = graph.add(image_step(partition), |needs| {
-            let firmwares = firmwares.clone();
+            let (firmwares, own_store) = (firmwares.clone(), own_store.clone());
             async move {
                 for (source, stock_files) in &image_fetches.stock_files {
                     let firmware = needs.of(&firmwares[source]).await;
-                    own.create_once(storage).await?;
+                    needs.wait_for(&own_store).await;
                     firmware.read_files(storage, partition, stock_files).await?;
                 }
                 Ok(())
@@ -268,9 +283,9 @@ impl<'r> ImagePlan<'r> {
         InputSteps {
             fetched,
             read,
-            fetches_shared: image_fetches.fetch_shared_files(),
-            reads_shared: image_fetches.read_shared_stock_files(),
-            uses_shared: uses_shared_store(files),
+            shared_fetched: image_fetches.shared_files_fetched(),
+            shared_read: image_fetches.shared_files_read(),
+            shared_used: files.shared_used.iter().map(|file| file.sha256).collect(),
         }
     }
 
@@ -278,15 +293,16 @@ impl<'r> ImagePlan<'r> {
         &'g self,
         graph: &mut StepGraph<'g, BuildStep<'g>, E>,
         files: &'g BuiltImageFiles<'g>,
-        own: &'g OwnStore<'g>,
+        own_store: &StepResult<BuildStep<'g>, ()>,
         awaited: Vec<StepResult<BuildStep<'g>, ()>>,
     ) -> StepResult<BuildStep<'g>, ()> {
         let storage = self.storage;
+        let own_store = own_store.clone();
         graph.add(image_step(files.partition), |needs| async move {
+            needs.wait_for(&own_store).await;
             for input in &awaited {
                 needs.wait_for(input).await;
             }
-            own.create_once(storage).await?;
             Ok(build_checked_image(storage, files).await?)
         })
     }
@@ -359,30 +375,54 @@ impl<'a> StoredImages<'a> {
 struct InputSteps<S> {
     fetched: S,
     read: S,
-    fetches_shared: bool,
-    reads_shared: bool,
-    uses_shared: bool,
+    shared_fetched: Vec<Sha256Digest>,
+    shared_read: Vec<Sha256Digest>,
+    shared_used: Vec<Sha256Digest>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum InputStep {
+    Fetched,
+    Read,
+}
+
+impl<S> InputSteps<S> {
+    fn step(&self, input: InputStep) -> &S {
+        match input {
+            InputStep::Fetched => &self.fetched,
+            InputStep::Read => &self.read,
+        }
+    }
 }
 
 fn awaited_by_builds<S: Clone>(inputs: &[InputSteps<S>]) -> Vec<Vec<S>> {
-    let shared_writers: Vec<&S> = inputs
+    let writers: BTreeMap<Sha256Digest, (usize, InputStep)> = inputs
         .iter()
-        .flat_map(|input| {
-            [
-                input.fetches_shared.then_some(&input.fetched),
-                input.reads_shared.then_some(&input.read),
-            ]
+        .enumerate()
+        .flat_map(|(image, input)| {
+            let fetched = input
+                .shared_fetched
+                .iter()
+                .map(move |&file| (file, (image, InputStep::Fetched)));
+            let read = input
+                .shared_read
+                .iter()
+                .map(move |&file| (file, (image, InputStep::Read)));
+            fetched.chain(read)
         })
-        .flatten()
         .collect();
     inputs
         .iter()
-        .map(|input| {
-            let shared = shared_writers.iter().filter(|_| input.uses_shared);
-            [&input.fetched, &input.read]
+        .enumerate()
+        .map(|(image, input)| {
+            let awaited: BTreeSet<(usize, InputStep)> =
+                [(image, InputStep::Fetched), (image, InputStep::Read)]
+                    .into_iter()
+                    .chain(input.shared_used.iter().map(|file| writers[file]))
+                    .collect();
+            awaited
                 .into_iter()
-                .chain(shared.copied())
-                .cloned()
+                .map(|(writer, step)| inputs[writer].step(step).clone())
                 .collect()
         })
         .collect()
@@ -452,28 +492,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_build_that_uses_the_shared_store_waits_for_every_step_that_writes_into_it() {
+    fn a_build_waits_for_its_own_inputs_and_for_the_steps_that_write_the_shared_files_it_uses() {
+        let [firmware_blob, overlay, font] =
+            [&b"firmware blob"[..], b"overlay", b"font"].map(Sha256Digest::of);
         let inputs = [
             InputSteps {
                 fetched: "odm fetched",
                 read: "odm read",
-                fetches_shared: true,
-                reads_shared: false,
-                uses_shared: true,
+                shared_fetched: vec![overlay],
+                shared_read: Vec::new(),
+                shared_used: vec![overlay],
             },
             InputSteps {
                 fetched: "vendor fetched",
                 read: "vendor read",
-                fetches_shared: false,
-                reads_shared: true,
-                uses_shared: true,
+                shared_fetched: Vec::new(),
+                shared_read: vec![firmware_blob, font],
+                shared_used: vec![firmware_blob, overlay, font],
             },
             InputSteps {
                 fetched: "system fetched",
                 read: "system read",
-                fetches_shared: false,
-                reads_shared: false,
-                uses_shared: false,
+                shared_fetched: Vec::new(),
+                shared_read: Vec::new(),
+                shared_used: vec![overlay],
+            },
+            InputSteps {
+                fetched: "product fetched",
+                read: "product read",
+                shared_fetched: Vec::new(),
+                shared_read: Vec::new(),
+                shared_used: Vec::new(),
             },
         ];
 
@@ -482,14 +531,10 @@ mod tests {
         assert_eq!(
             awaited,
             [
-                vec!["odm fetched", "odm read", "odm fetched", "vendor read"],
-                vec![
-                    "vendor fetched",
-                    "vendor read",
-                    "odm fetched",
-                    "vendor read"
-                ],
-                vec!["system fetched", "system read"],
+                vec!["odm fetched", "odm read"],
+                vec!["odm fetched", "vendor fetched", "vendor read"],
+                vec!["odm fetched", "system fetched", "system read"],
+                vec!["product fetched", "product read"],
             ]
         );
     }

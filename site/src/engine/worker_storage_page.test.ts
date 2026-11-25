@@ -261,9 +261,9 @@ test("a range download broken in the middle starts the range and the arrival aga
   assert.deepEqual(page.file("stock.7z").read(0, 4), IMAGE.slice(0, 4));
 });
 
-test("range downloads into a shared file go on while a handle opened by name reads the ranges stored before", async (context) => {
+test("range downloads into a stored file go on while a handle opened by name reads the ranges stored before", async (context) => {
   const { page } = pageOnHost(context, servedFile(IMAGE));
-  await page.createSharedFile("stock-0-part-0.7z", IMAGE.length);
+  await page.createFile("stock-0-part-0.7z", IMAGE.length);
   await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 0, length: 3 }, new ArrivalDouble(3));
   const reader = await openSharedFile("stock-0-part-0.7z");
   assert.deepEqual(reader.read(0, 3), IMAGE.slice(0, 3));

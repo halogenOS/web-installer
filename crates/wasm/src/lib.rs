@@ -38,7 +38,6 @@ mod install_failure;
 mod kept_images;
 mod mirrored_part;
 mod number;
-mod own_store;
 mod package;
 mod package_failure;
 mod packed_image;

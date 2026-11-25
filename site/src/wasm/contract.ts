@@ -131,7 +131,6 @@ export type ReleaseFetch =
 export interface StoragePage extends ReleaseSite {
   keepFiles(names: string[]): Promise<KeptFile[]>;
   createFile(name: string, size: number): Promise<void>;
-  createSharedFile(name: string, size: number): Promise<void>;
   // Writes each byte that the host sends at the place of the target that the digest has received up to, hands it to
   // the digest, and asks the host only for the bytes past that place. A digest that already covers the first bytes of
   // the target makes the download continue them.
