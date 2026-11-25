@@ -9,7 +9,7 @@ export class CpuEngineDouble implements CpuEngineExports {
   loads = 0;
   readonly compressedKinds: ChunkOperationKind[] = [];
   failure: Error | string | undefined;
-  job: (page: CpuPage, job: object) => Promise<object> = () => Promise.reject(new Error("The test runs no job."));
+  job: (page: CpuPage, job: object) => Promise<object> = () => Promise.reject(new Error("The test does not run a job."));
 
   init = (): Promise<WebAssembly.Exports> => {
     this.loads += 1;

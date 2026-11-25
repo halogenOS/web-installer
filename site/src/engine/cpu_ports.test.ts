@@ -129,7 +129,7 @@ test("a job settles with the reply of its worker, and the progress it sent befor
   assert.deepEqual(reports, [progress]);
 });
 
-test("a job that its worker refuses rejects with the failure of the job, and the next task goes on", async (context) => {
+test("when the worker fails a job, the job rejects with its failure and the next task goes on", async (context) => {
   const { ports, workers } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);

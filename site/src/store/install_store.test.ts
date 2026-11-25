@@ -72,7 +72,7 @@ test("a created file has the asked size, and its bytes read back as written", as
   assert.deepEqual(await readStoredFile(await folder(), "boot.img"), new Uint8Array([0, 0, 1, 2, 0, 0]));
 });
 
-test("a file fails to be created as full storage when the storage has no room for its size", async (context) => {
+test("a file fails to be created as full storage when the storage does not have room for its size", async (context) => {
   const { store } = storeWithFolder(context, 4);
   await assert.rejects(store.create("boot.img", 8), isQuotaExceeded);
 });
@@ -166,7 +166,7 @@ test("a shared file opened by name reads the bytes that the store writes into it
   assert.deepEqual(stored.read(0, 6), new Uint8Array([1, 2, 3, 4, 5, 6]));
 });
 
-test("a file that the store holds alone refuses to be opened by name", async (context) => {
+test("a file that the store has open alone cannot be opened by name", async (context) => {
   const { store } = storeWithFolder(context, ROOMY_QUOTA);
   await store.create("vendor.img", 2);
   await assert.rejects(
@@ -176,7 +176,7 @@ test("a file that the store holds alone refuses to be opened by name", async (co
   store.file("vendor.img").writeAt(0, new Uint8Array([1, 2]));
 });
 
-test("a file that the store holds alone opens by name once the store creates it shared, with the bytes it had", async (context) => {
+test("a file that the store has open alone can be opened by name once the store creates it shared, with the bytes it had", async (context) => {
   const { store } = storeWithFolder(context, ROOMY_QUOTA);
   await store.create("vendor.img", 2);
   store.file("vendor.img").writeAt(0, new Uint8Array([1, 2]));

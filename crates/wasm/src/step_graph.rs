@@ -207,10 +207,10 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Default)]
-    struct Gate(Rc<Cell<bool>>);
+    struct Condition(Rc<Cell<bool>>);
 
-    impl Gate {
-        async fn passed(&self) {
+    impl Condition {
+        async fn met(&self) {
             poll_fn(|_| {
                 if self.0.get() {
                     Poll::Ready(())
@@ -222,15 +222,18 @@ mod tests {
         }
     }
 
-    fn run_to_end<E>(run: impl Future<Output = Result<(), E>>, gate: &Gate) -> Result<(), E> {
+    fn run_to_end<E>(
+        run: impl Future<Output = Result<(), E>>,
+        condition: &Condition,
+    ) -> Result<(), E> {
         let mut run = pin!(run);
         let mut context = Context::from_waker(Waker::noop());
         if let Poll::Ready(ended) = run.as_mut().poll(&mut context) {
             return ended;
         }
-        gate.0.set(true);
+        condition.0.set(true);
         let Poll::Ready(ended) = run.as_mut().poll(&mut context) else {
-            panic!("the steps still wait after the gate opened");
+            panic!("the steps still wait after their condition was met");
         };
         ended
     }
@@ -248,12 +251,12 @@ mod tests {
     #[test]
     fn a_step_that_needs_nothing_runs_while_another_step_waits() {
         let log = Log::default();
-        let gate = Gate::default();
+        let condition = Condition::default();
         let mut graph = graph_ignoring_waits::<()>();
         let downloaded = graph.add("download", |_| {
-            let (log, gate) = (Rc::clone(&log), gate.clone());
+            let (log, condition) = (Rc::clone(&log), condition.clone());
             async move {
-                gate.passed().await;
+                condition.met().await;
                 note(&log, "downloaded");
                 Ok(4)
             }
@@ -274,7 +277,7 @@ mod tests {
             }
         });
 
-        assert_eq!(run_to_end(graph.run(), &gate), Ok(()));
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert_eq!(*log.borrow(), ["unpacked", "downloaded", "built"]);
     }
 
@@ -291,20 +294,20 @@ mod tests {
             }
         });
 
-        assert_eq!(run_to_end(graph.run(), &Gate::default()), Ok(()));
+        assert_eq!(run_to_end(graph.run(), &Condition::default()), Ok(()));
         assert_eq!(built.get(), 5);
     }
 
     #[test]
     fn a_step_goes_on_with_one_result_of_a_step_that_fills_several() {
         let log = Log::default();
-        let gate = Gate::default();
+        let condition = Condition::default();
         let mut graph = graph_ignoring_waits::<()>();
         let picked = graph.add_each("pick", ["logical", "firmware"], |_, results| {
-            let (log, gate) = (Rc::clone(&log), gate.clone());
+            let (log, condition) = (Rc::clone(&log), condition.clone());
             async move {
                 results.fill(&"logical", ());
-                gate.passed().await;
+                condition.met().await;
                 note(&log, "firmware picked");
                 results.fill(&"firmware", ());
                 Ok(())
@@ -325,7 +328,7 @@ mod tests {
             });
         }
 
-        assert_eq!(run_to_end(graph.run(), &gate), Ok(()));
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert_eq!(
             *log.borrow(),
             ["logical opened", "firmware picked", "firmware opened"]
@@ -347,7 +350,7 @@ mod tests {
         });
 
         assert_eq!(
-            run_to_end(graph.run(), &Gate::default()),
+            run_to_end(graph.run(), &Condition::default()),
             Err("not the firmware")
         );
         assert!(log.borrow().is_empty());
@@ -363,12 +366,12 @@ mod tests {
     #[test]
     fn a_step_that_waits_for_a_step_of_another_name_is_watched() {
         let waits = Waits::default();
-        let gate = Gate::default();
+        let condition = Condition::default();
         let mut graph = graph_noting_waits(&waits);
         let opened = graph.add("firmware", |_| {
-            let gate = gate.clone();
+            let condition = condition.clone();
             async move {
-                gate.passed().await;
+                condition.met().await;
                 Ok(())
             }
         });
@@ -377,19 +380,19 @@ mod tests {
             Ok(())
         });
 
-        assert_eq!(run_to_end(graph.run(), &gate), Ok(()));
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert_eq!(*waits.borrow(), [("vendor", "firmware")]);
     }
 
     #[test]
     fn a_step_that_waits_for_a_running_step_of_its_own_name_is_not_watched() {
         let waits = Waits::default();
-        let gate = Gate::default();
+        let condition = Condition::default();
         let mut graph = graph_noting_waits(&waits);
         let fetched = graph.add("vendor", |_| {
-            let gate = gate.clone();
+            let condition = condition.clone();
             async move {
-                gate.passed().await;
+                condition.met().await;
                 Ok(())
             }
         });
@@ -398,19 +401,19 @@ mod tests {
             Ok(())
         });
 
-        assert_eq!(run_to_end(graph.run(), &gate), Ok(()));
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert!(waits.borrow().is_empty());
     }
 
     #[test]
     fn a_step_that_waits_for_a_waiting_step_of_its_own_name_waits_for_what_that_step_waits_for() {
         let waits = Waits::default();
-        let gate = Gate::default();
+        let condition = Condition::default();
         let mut graph = graph_noting_waits(&waits);
         let opened = graph.add("firmware", |_| {
-            let gate = gate.clone();
+            let condition = condition.clone();
             async move {
-                gate.passed().await;
+                condition.met().await;
                 Ok(())
             }
         });
@@ -423,7 +426,7 @@ mod tests {
             Ok(())
         });
 
-        assert_eq!(run_to_end(graph.run(), &gate), Ok(()));
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert_eq!(
             *waits.borrow(),
             [("vendor", "firmware"), ("vendor", "firmware")]

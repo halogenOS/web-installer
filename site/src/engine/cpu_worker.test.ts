@@ -114,7 +114,7 @@ test("a job runs on the engine and comes back with its reply", async (context) =
   assert.deepEqual(jobs, [JOB]);
 });
 
-test("a job that the engine refuses comes back with its failure", async (context) => {
+test("a job that the engine fails comes back with its failure", async (context) => {
   const engine = new CpuEngineDouble();
   const failure = { cause: "The stock image is not in the archive.", next_step: "ReportText" };
   engine.job = () => Promise.reject(failure);
@@ -147,7 +147,7 @@ test("each piece that a job writes is in the stored file once its write returns,
   await store.remove("vendor.img");
 });
 
-test("a job cannot write into a stored file that the engine worker holds alone", async (context) => {
+test("a job cannot write into a stored file while the engine worker alone has it open", async (context) => {
   provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const store = new InstallStore();
   await store.create("vendor.img", 2);
@@ -180,7 +180,7 @@ test("a job reads the ranges of a shared stored file that the engine worker goes
   await store.remove("stock-0-part-0.7z");
 });
 
-test("anything but a port sent to the worker makes the worker throw, and the engine stays unloaded", () => {
+test("anything but a port sent to the worker makes the worker throw, and the engine is still unloaded", () => {
   const scope = new WorkerScopeDouble<never>();
   const engine = new CpuEngineDouble();
   runCpuWorker(scope, engine);

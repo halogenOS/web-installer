@@ -371,7 +371,7 @@ test("a crash in the run stops the run as a stopped page with the crash message"
   assertStoppedBy(flow.failure.value, "The engine ran out of memory.");
 });
 
-test("files stay asked for while other steps of the run go on, until the engine has the picks", async (context) => {
+test("files are still asked for while other steps of the run go on, until the engine has the picks", async (context) => {
   const { flow, engineWorker } = await flashRun(context);
   const progress = (report: Progress): void => {
     engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });

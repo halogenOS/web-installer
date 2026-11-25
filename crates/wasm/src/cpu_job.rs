@@ -100,7 +100,7 @@ pub(crate) async fn run_on_cpu<W: CpuWork>(
 /// # Errors
 ///
 /// Fails with the failure of the job, which the engine worker reads, and with a
-/// [host contract violation](crate#failures) when `job` is no job.
+/// [host contract violation](crate#failures) when `job` is not a job.
 #[wasm_bindgen(js_name = runCpuJob)]
 pub async fn run_cpu_job(page: CpuPage, job: JsValue) -> Result<JsValue, JsValue> {
     let job: CpuJob = serde_wasm_bindgen::from_value(job)
