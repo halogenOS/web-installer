@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use futures_util::future::try_join_all;
 use release::{SourceIndex, StockPackage};
@@ -70,16 +70,18 @@ async fn parts_to_pick(
     parts: &[StockPackage],
     can_read_by_range: impl AsyncFn(&str) -> Result<bool, HostFailure>,
 ) -> Result<Vec<usize>, HostFailure> {
-    let mut refusing_hosts = BTreeSet::new();
-    let mut to_pick = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        let host = part.address.host();
-        if refusing_hosts.contains(host) || !can_read_by_range(part.address.as_str()).await? {
-            let _refused_before = refusing_hosts.insert(host);
-            to_pick.push(index);
-        }
-    }
-    Ok(to_pick)
+    let readable = try_join_all(
+        parts
+            .iter()
+            .map(|part| can_read_by_range(part.address.as_str())),
+    )
+    .await?;
+    Ok(readable
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, readable)| !readable)
+        .map(|(index, _)| index)
+        .collect())
 }
 
 struct FirmwarePicks<P> {
@@ -138,28 +140,29 @@ mod tests {
     }
 
     #[test]
-    fn the_later_parts_on_a_host_that_refused_a_range_are_picked_without_asking_it_again() {
+    fn each_part_is_asked_for_a_range_and_only_the_parts_whose_address_refused_are_picked() {
         let parts = [
-            part("https://refusing.example/a.7z"),
+            part("https://mixed.example/refusing.7z"),
             part("https://serving.example/b.7z"),
-            part("https://refusing.example/c.7z"),
+            part("https://mixed.example/c.7z"),
         ];
         let asked = RefCell::new(Vec::new());
 
         let to_pick = parts_to_pick(&parts, async |address| {
             asked.borrow_mut().push(address.to_owned());
-            Ok(!address.starts_with("https://refusing.example/"))
+            Ok(!address.ends_with("/refusing.7z"))
         })
         .now_or_never()
         .unwrap()
         .unwrap();
 
-        assert_eq!(to_pick, [0, 2]);
+        assert_eq!(to_pick, [0]);
         assert_eq!(
             *asked.borrow(),
             [
-                "https://refusing.example/a.7z",
-                "https://serving.example/b.7z"
+                "https://mixed.example/refusing.7z",
+                "https://serving.example/b.7z",
+                "https://mixed.example/c.7z"
             ]
         );
     }
