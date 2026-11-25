@@ -88,9 +88,7 @@ pub(crate) enum Progress<'a> {
         done: u64,
         total: u64,
     },
-    PackageSaved {
-        files_kept: Option<PageFailure>,
-    },
+    PackageSaved,
 }
 
 impl Progress<'_> {

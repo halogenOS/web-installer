@@ -16,8 +16,8 @@ import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine
 import { requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
 import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
-import { InstallMethod, InstallStep, METHODS, STEP_OF_STAGE } from "./install_steps.ts";
-import { emptyReports, recordProgress, type RunReports } from "./run_reports.ts";
+import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
+import { emptyReports, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
   Choosing: "choosing",
@@ -69,7 +69,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
         return InstallStep.Phone;
       case Phase.Running:
       case Phase.Stopped:
-        return STEP_OF_STAGE[reports.stage];
+        return stepOfReports(reports);
       case Phase.Installed:
       case Phase.Saved:
         return InstallStep.Done;

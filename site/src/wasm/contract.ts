@@ -338,7 +338,7 @@ export type Progress =
   | { stage: typeof Stage.ReadingRelease }
   | ({ stage: typeof Stage.ReleaseRead } & InstallPlan)
   | { stage: typeof Stage.WritingPackage; done: number; total: number }
-  | { stage: typeof Stage.PackageSaved; filesKept: InstallFailure | undefined };
+  | { stage: typeof Stage.PackageSaved };
 
 export interface InstallFailure {
   cause: string;

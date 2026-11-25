@@ -82,7 +82,6 @@ export interface RunReports {
   step: StepReport | undefined;
   sent: Amount | undefined;
   packageWritten: Amount | undefined;
-  filesKept: InstallFailure | undefined;
   failedAttempts: number | undefined;
   phoneMessages: string[];
 }
@@ -100,10 +99,20 @@ export function emptyReports(stage: Stage): RunReports {
     step: undefined,
     sent: undefined,
     packageWritten: undefined,
-    filesKept: undefined,
     failedAttempts: undefined,
     phoneMessages: [],
   };
+}
+
+function buildRowsChecked({ plan, images, shipped }: RunReports): boolean {
+  if (plan === undefined) return false;
+  const builtChecked = plan.built.every((partition) => images[partition]?.stage === Stage.ImageChecked);
+  return builtChecked && (plan.shipped.length === 0 || shipped?.stage === Stage.FetchedImagesChecked);
+}
+
+export function stepOfReports(reports: RunReports): InstallStep {
+  const step = STEP_OF_STAGE[reports.stage];
+  return step === InstallStep.Save && !buildRowsChecked(reports) ? InstallStep.Build : step;
 }
 
 export function phoneChecksOfStop(reports: RunReports): readonly PhoneCheck[] {
@@ -141,9 +150,7 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
     case Stage.Connecting:
     case Stage.Done:
     case Stage.ReadingRelease:
-      break;
     case Stage.PackageSaved:
-      reports.filesKept = progress.filesKept;
       break;
     case Stage.Checking:
     case Stage.ReleaseRead: {

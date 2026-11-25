@@ -190,7 +190,7 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.ReadingRelease]: () => true,
   [Stage.ReleaseRead]: hasPlan,
   [Stage.WritingPackage]: (value) => hasNumbers(value, "done", "total"),
-  [Stage.PackageSaved]: (value) => value.filesKept === undefined || isInstallFailure(value.filesKept),
+  [Stage.PackageSaved]: () => true,
 };
 
 const STAGES: readonly unknown[] = Object.values(Stage);

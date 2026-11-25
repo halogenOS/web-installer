@@ -3,18 +3,16 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
-import FailureNotice from "../ui/FailureNotice.vue";
 import FileDownloadLink from "../ui/FileDownloadLink.vue";
 import { Outcome } from "../ui/outcome.ts";
 import OutcomeMark from "../ui/OutcomeMark.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
-import { StepKind, type InstallFailure, type InstallPlan } from "../wasm/contract.ts";
+import { StepKind, type InstallPlan } from "../wasm/contract.ts";
 
 const props = defineProps<{
   plan: InstallPlan;
   fileName: string | undefined;
   storedZip: File | undefined;
-  filesKept: InstallFailure | undefined;
 }>();
 const emit = defineEmits<{ again: [] }>();
 
@@ -37,7 +35,6 @@ const erasesForOtherSystems = computed(() =>
     <p v-if="erasesForOtherSystems" class="text-[1.0625rem]">
       If your phone runs another system, format the data in the recovery before you send the zip.
     </p>
-    <FailureNotice v-if="filesKept !== undefined" :failure="filesKept" />
 
     <template #actions>
       <button type="button" :class="BUTTON_CLASS[ButtonLook.Plain]" @click="emit('again')">Back to the releases</button>

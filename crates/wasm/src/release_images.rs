@@ -36,6 +36,7 @@ pub(crate) struct ImagePlan<'r> {
     file_picker: FilePicker<'r>,
     release: &'r Release,
     images: Vec<(&'r PartitionName, &'r Image)>,
+    kept: Vec<&'r PartitionName>,
     stores: BuiltImageStores<'r>,
     built: Vec<ImageFetches<'r>>,
     whole: Vec<Fetch<'r>>,
@@ -99,6 +100,10 @@ impl<'r> ImagePlan<'r> {
             file_picker: FilePicker::new(storage),
             release,
             images,
+            kept: kept_images
+                .into_iter()
+                .map(|(partition, _)| partition)
+                .collect(),
             stores,
             built,
             whole,
@@ -188,6 +193,10 @@ impl<'r> ImagePlan<'r> {
                     Image::Built(_) => continue,
                 };
             let _first_step_of_partition = stored.insert(partition, step);
+        }
+        for &partition in &self.kept {
+            let kept = graph.add(image_step(partition), |_| async { Ok(()) });
+            let _first_step_of_partition = stored.insert(partition, kept);
         }
         StoredImages(stored)
     }
@@ -357,18 +366,12 @@ impl<'r> ImagePlan<'r> {
 }
 
 impl<'a> StoredImages<'a> {
-    pub(crate) fn all_exist(&self) -> bool {
-        self.0.values().all(StepResult::exists)
-    }
-
     pub(crate) async fn wait_for(
         &self,
         needs: &Needs<'_, BuildStep<'a>>,
         partition: &PartitionName,
     ) {
-        if let Some(stored) = self.0.get(partition) {
-            needs.wait_for(stored).await;
-        }
+        needs.wait_for(&self.0[partition]).await;
     }
 }
 

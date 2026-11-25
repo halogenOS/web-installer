@@ -11,6 +11,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
+use crate::host::HostFailure;
 use crate::host_source::HostSource;
 use crate::images_for::ImagesFor;
 use crate::package_failure::PackageFailure;
@@ -54,10 +55,8 @@ async fn run(
         write_package(storage, release, page, &stored, &needs).await
     });
     graph.run().await?;
-    let files_kept = storage.remove_all_files().await.err();
-    storage.report(&Progress::PackageSaved {
-        files_kept: files_kept.map(|failure| PackageFailure::FilesKept(failure).to_note()),
-    });
+    let _removed_or_left_for_next_run: Result<(), HostFailure> = storage.remove_all_files().await;
+    storage.report(&Progress::PackageSaved);
     Ok(())
 }
 
@@ -84,7 +83,6 @@ async fn write_package<'s>(
     let mut out = PackageOutput {
         file: PackageFile::new(page).map_err(PackageFailure::Page)?,
         storage,
-        stored,
         package,
         digest: RunningDigest::default(),
         written: 0,
@@ -110,7 +108,7 @@ async fn write_operation_data<'a>(
     mut chunks: impl Iterator<Item = Result<PayloadChunk<'a>, PackageError>>,
     compressors: &ChunkCompressors,
     ota_package: &mut OtaPackage<'_>,
-    out: &mut PackageOutput<'_, '_>,
+    out: &mut PackageOutput<'_>,
 ) -> Result<(), PackageFailure> {
     let window = 2 * compressors.count().map_err(PackageFailure::Page)?.get();
     let mut compressions = VecDeque::with_capacity(window);
@@ -164,17 +162,16 @@ fn open_stored_image(
         .map_err(ReleaseFilesError::from)?)
 }
 
-struct PackageOutput<'a, 's> {
+struct PackageOutput<'a> {
     file: PackageFile,
     storage: &'a Storage,
-    stored: &'a StoredImages<'s>,
     package: &'a Package,
     digest: RunningDigest,
     written: u64,
     shown: ShownPercent,
 }
 
-impl PackageOutput<'_, '_> {
+impl PackageOutput<'_> {
     async fn write(&mut self, bytes: &[u8]) -> Result<(), PackageFailure> {
         self.file
             .write(bytes)
@@ -183,7 +180,7 @@ impl PackageOutput<'_, '_> {
         self.digest.update(bytes);
         self.written += to_len(bytes.len());
         let total = self.package.size;
-        if self.stored.all_exist() && self.shown.advances_to(self.written, total) {
+        if self.shown.advances_to(self.written, total) {
             self.storage.report(&Progress::WritingPackage {
                 done: self.written,
                 total,

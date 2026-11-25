@@ -58,8 +58,6 @@ test("a progress message is read when it has the fields of its stage", () => {
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: undefined },
     { stage: Stage.Installing, index: 0, count: 1, step: PLAN.install[0] },
     { stage: Stage.ReleaseRead, ...PLAN },
-    { stage: Stage.PackageSaved, filesKept: undefined },
-    { stage: Stage.PackageSaved, filesKept: FAILURE },
   ];
   for (const progress of progresses) {
     assert.deepEqual(readWorkerMessage({ kind: WorkerMessageKind.Progress, progress }), {
@@ -81,7 +79,6 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
     { stage: Stage.CheckingPickedFiles, done: 1, total: 4 },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Image }, awaited: { kind: BuildStepKind.StockFirmware } },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: { kind: "nap" } },
-    { stage: Stage.PackageSaved, filesKept: "kept" },
     { stage: "flying" },
   ];
   for (const progress of progresses) {

@@ -205,7 +205,6 @@ onBeforeUnmount(flow.endSession);
           :plan="reports.plan"
           :file-name="flow.packageFileName.value"
           :stored-zip="flow.storedPackage.value"
-          :files-kept="reports.filesKept"
           @again="flow.goToRelease"
         />
       </div>
