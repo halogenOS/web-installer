@@ -16,7 +16,6 @@ const JOB = { build_image: { partition: "vendor" } };
 const ENDS: readonly CpuReply["kind"][] = [
   CpuReplyKind.Compressed,
   CpuReplyKind.JobDone,
-  CpuReplyKind.JobRefused,
   CpuReplyKind.Failed,
 ];
 
@@ -112,14 +111,6 @@ test("a job runs on the engine and comes back with its reply", async (context) =
   const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
   assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { reply: "built" } }]);
   assert.deepEqual(jobs, [JOB]);
-});
-
-test("a job that the engine fails comes back with its failure", async (context) => {
-  const engine = new CpuEngineDouble();
-  const failure = { cause: "The stock image is not in the archive.", next_step: "ReportText" };
-  engine.job = () => Promise.reject(failure);
-  const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobRefused, failure }]);
 });
 
 test("each piece that a job writes is in the stored file once its write returns, and the progress comes before the reply", async (context) => {

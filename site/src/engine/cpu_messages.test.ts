@@ -34,7 +34,6 @@ test("a reply of a processor worker is read with the fields of its kind", () => 
   const replies = [
     { kind: CpuReplyKind.Compressed, bytes: new Uint8Array([9]) },
     { kind: CpuReplyKind.JobDone, reply: { reply: null } },
-    { kind: CpuReplyKind.JobRefused, failure: { cause: "The image differs.", next_step: "ReportText" } },
     { kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is too large." },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, partition: "vendor", done: 1, total: 4 } },
   ];
@@ -45,7 +44,6 @@ test("a reply without the fields of its kind is not read", () => {
   const replies = [
     { kind: CpuReplyKind.Compressed },
     { kind: CpuReplyKind.JobDone, reply: "null" },
-    { kind: CpuReplyKind.JobRefused, failure: "The image differs." },
     { kind: CpuReplyKind.Failed, name: "RangeError" },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, done: 1, total: 4 } },
     { kind: "half_done", bytes: new Uint8Array([9]) },

@@ -38,6 +38,10 @@ class CpuWorkerEnd {
   reply(reply: CpuReply): void {
     this.#port.postMessage(reply);
   }
+
+  replyUnreadable(): void {
+    this.#port.postMessage({ kind: "riddle" });
+  }
 }
 
 interface CpuChannels {
@@ -129,19 +133,15 @@ test("a job settles with the reply of its worker, and the progress it sent befor
   assert.deepEqual(reports, [progress]);
 });
 
-test("when the worker fails a job, the job rejects with its failure and the next task goes on", async (context) => {
+test("a reply that cannot be read rejects the task of its worker, and the next task goes on", async (context) => {
   const { ports, workers } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
-  const failure = { cause: "The stock image is not in the archive.", next_step: "ReportText" };
-  const refused = ports.run(JOB);
+  const unanswered = ports.run(JOB);
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([1]));
   await worker.next();
-  worker.reply({ kind: CpuReplyKind.JobRefused, failure });
-  await assert.rejects(refused, (thrown) => {
-    assert.deepEqual(thrown, failure);
-    return true;
-  });
+  worker.replyUnreadable();
+  await assert.rejects(unanswered, (failure) => failure instanceof Error && failure.name === "UnreadableMessageError");
   await worker.next();
   worker.reply(compressed([1]));
   await next;

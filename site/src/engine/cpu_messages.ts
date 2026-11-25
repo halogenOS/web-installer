@@ -31,7 +31,6 @@ export function readCpuTask(data: unknown): CpuTask | undefined {
 export const CpuReplyKind = {
   Compressed: "compressed",
   JobDone: "job_done",
-  JobRefused: "job_refused",
   Failed: "failed",
   Report: "report",
 } as const;
@@ -39,20 +38,17 @@ export const CpuReplyKind = {
 export type CpuReply =
   | { kind: typeof CpuReplyKind.Compressed; bytes: Uint8Array }
   | { kind: typeof CpuReplyKind.JobDone; reply: object }
-  | { kind: typeof CpuReplyKind.JobRefused; failure: object }
   | { kind: typeof CpuReplyKind.Failed; name: string; message: string }
   | { kind: typeof CpuReplyKind.Report; progress: Progress };
 
 export function readCpuReply(data: unknown): CpuReply | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, bytes, reply, failure, name, message, progress } = data;
+  const { kind, bytes, reply, name, message, progress } = data;
   switch (kind) {
     case CpuReplyKind.Compressed:
       return bytes instanceof Uint8Array ? { kind, bytes } : undefined;
     case CpuReplyKind.JobDone:
       return isRecord(reply) ? { kind, reply } : undefined;
-    case CpuReplyKind.JobRefused:
-      return isRecord(failure) ? { kind, failure } : undefined;
     case CpuReplyKind.Failed:
       return typeof name === "string" && typeof message === "string" ? { kind, name, message } : undefined;
     case CpuReplyKind.Report:

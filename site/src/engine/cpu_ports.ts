@@ -9,15 +9,19 @@ interface WaitingTask {
   end: (end: TaskEnd) => void;
 }
 
-function failureOf(end: TaskEnd): Error | object {
+const UNREADABLE_REPLY: TaskEnd = {
+  kind: CpuReplyKind.Failed,
+  name: "UnreadableMessageError",
+  message: "A processor worker sent a message that the engine worker cannot read.",
+};
+
+function failureOf(end: TaskEnd): Error {
   switch (end.kind) {
     case CpuReplyKind.Failed: {
       const failure = new Error(end.message);
       failure.name = end.name;
       return failure;
     }
-    case CpuReplyKind.JobRefused:
-      return end.failure;
     case CpuReplyKind.Compressed:
     case CpuReplyKind.JobDone:
       return new Error(`A processor worker ended a task with the reply ${end.kind} of another kind of task.`);
@@ -35,7 +39,8 @@ export class CpuPorts {
       port.onmessage = (event: MessageEvent<unknown>) => {
         const reply = readCpuReply(event.data);
         if (reply === undefined) {
-          throw new Error("A processor worker sent a message that the engine worker cannot read.");
+          this.#finish(port, UNREADABLE_REPLY);
+          return;
         }
         switch (reply.kind) {
           case CpuReplyKind.Report:
@@ -43,7 +48,6 @@ export class CpuPorts {
             break;
           case CpuReplyKind.Compressed:
           case CpuReplyKind.JobDone:
-          case CpuReplyKind.JobRefused:
           case CpuReplyKind.Failed:
             this.#finish(port, reply);
         }

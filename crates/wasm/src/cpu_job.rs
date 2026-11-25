@@ -76,8 +76,10 @@ impl JobFile {
 }
 
 #[derive(Deserialize, Serialize)]
-struct JobReply<R> {
-    reply: R,
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum JobOutcome<R> {
+    Done { reply: R },
+    Refused { failure: CpuFailure },
 }
 
 pub(crate) async fn run_on_cpu<W: CpuWork>(
@@ -86,21 +88,23 @@ pub(crate) async fn run_on_cpu<W: CpuWork>(
 ) -> Result<W::Reply, ReleaseFilesError> {
     let job = serde_wasm_bindgen::to_value(&work.into())
         .map_err(|error| HostFailure::contract_violation(error.to_string()))?;
-    let ended = storage.start_cpu_job(job)?.await.map_err(|thrown| {
-        serde_wasm_bindgen::from_value(thrown.clone()).map_or_else(
-            |_| ReleaseFilesError::Page(HostFailure::of_exception(&thrown)),
-            ReleaseFilesError::OnCpu,
-        )
-    })?;
-    let JobReply { reply } = serde_wasm_bindgen::from_value(ended)
-        .map_err(|error| HostFailure::contract_violation(error.to_string()))?;
-    Ok(reply)
+    let ended = storage
+        .start_cpu_job(job)?
+        .await
+        .map_err(|thrown| ReleaseFilesError::Page(HostFailure::of_exception(&thrown)))?;
+    match serde_wasm_bindgen::from_value(ended)
+        .map_err(|error| HostFailure::contract_violation(error.to_string()))?
+    {
+        JobOutcome::Done { reply } => Ok(reply),
+        JobOutcome::Refused { failure } => Err(ReleaseFilesError::OnCpu(failure)),
+    }
 }
 
+/// Resolves to the outcome of the job: done with its reply, or refused with its failure.
+///
 /// # Errors
 ///
-/// Fails with the failure of the job, which the engine worker reads, and with a
-/// [host contract violation](crate#failures) when `job` is not a job.
+/// Fails with a [host contract violation](crate#failures) when `job` is not a job.
 #[wasm_bindgen(js_name = runCpuJob)]
 pub async fn run_cpu_job(page: CpuPage, job: JsValue) -> Result<JsValue, JsValue> {
     let job: CpuJob = serde_wasm_bindgen::from_value(job)
@@ -109,15 +113,13 @@ pub async fn run_cpu_job(page: CpuPage, job: JsValue) -> Result<JsValue, JsValue
 }
 
 fn reply_of<R: Serialize>(ended: Result<R, ReleaseFilesError>) -> Result<JsValue, JsValue> {
-    let page_value = |value: Result<JsValue, serde_wasm_bindgen::Error>| {
-        value.map_err(|error| {
-            JsValue::from(HostFailure::contract_violation(error.to_string()).to_error())
-        })
+    let outcome = match ended {
+        Ok(reply) => JobOutcome::Done { reply },
+        Err(failure) => JobOutcome::Refused {
+            failure: CpuFailure::of(&failure),
+        },
     };
-    match ended {
-        Ok(reply) => page_value(serde_wasm_bindgen::to_value(&JobReply { reply })),
-        Err(failure) => Err(page_value(serde_wasm_bindgen::to_value(&CpuFailure::of(
-            &failure,
-        )))?),
-    }
+    serde_wasm_bindgen::to_value(&outcome).map_err(|error| {
+        JsValue::from(HostFailure::contract_violation(error.to_string()).to_error())
+    })
 }

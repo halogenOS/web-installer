@@ -5,7 +5,7 @@ import type init from "../wasm/web_installer_wasm.js";
 import type { compressChunk, runCpuJob } from "../wasm/web_installer_wasm.js";
 import type { CpuPage, PageFile, PageSink, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
-import { isRecord, UnreadableMessageError } from "./messages.ts";
+import { UnreadableMessageError } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
 
 export interface CpuEngineExports {
@@ -71,14 +71,9 @@ interface Answer {
 }
 
 async function endOfJob(page: WorkerCpuPage, run: Promise<object>): Promise<Answer> {
-  try {
-    const reply = await run;
-    await page.flushSharedFiles();
-    return { reply: { kind: CpuReplyKind.JobDone, reply }, transfer: [] };
-  } catch (cause) {
-    if (cause instanceof Error || !isRecord(cause)) throw cause;
-    return { reply: { kind: CpuReplyKind.JobRefused, failure: cause }, transfer: [] };
-  }
+  const reply = await run;
+  await page.flushSharedFiles();
+  return { reply: { kind: CpuReplyKind.JobDone, reply }, transfer: [] };
 }
 
 export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): void {
