@@ -95,14 +95,17 @@ interface FlowOnPage {
 }
 
 function flowOnPage(context: TestContext, navigator?: object): FlowOnPage {
+  const engine = new FlowEngineDouble();
+  const flow = useInstallFlow(engine);
+  // A session shares its locks with every later test of the file, so it ends with its test, while the page is there.
+  context.after(flow.endSession);
   const usbSystem = new UsbSystemDouble([]);
   const page = new PageWindowDouble(navigator ?? { usb: usbSystem });
   provideGlobal(context, globalThis, "window", page);
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   provideGlobal(context, globalThis.navigator, "hardwareConcurrency", 1);
   const workers = provideWorkers(context);
-  const engine = new FlowEngineDouble();
-  return { flow: useInstallFlow(engine), engine, usbSystem, page, workers, files };
+  return { flow, engine, usbSystem, page, workers, files };
 }
 
 async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWorker: WorkerDouble }> {
@@ -111,6 +114,7 @@ async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWork
   await onPage.flow.start();
   onPage.flow.riskAccepted.value = true;
   await onPage.flow.connect();
+  await onPage.workers.engine().firstReceived();
   return { ...onPage, engineWorker: onPage.workers.engine() };
 }
 
@@ -232,7 +236,7 @@ test("saving the zip requests persistent storage and runs the release into the c
   assert.equal(files.persistRequests, 1);
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.method.value, InstallMethod.Zip);
-  const [start] = workers.engine().received;
+  const start = await workers.engine().firstReceived();
   assert.ok(start !== undefined && !(start instanceof MessagePort) && start.kind === PageMessageKind.SavePackage);
   assert.equal(start.file, chosen);
   assert.equal(start.releaseTag, RELEASE.tag);
@@ -258,7 +262,7 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.storedPackage.value, undefined);
-  assert.ok(workers.all.every((worker) => worker.terminated));
+  assert.ok(workers.all.every((worker) => worker.stopped));
 });
 
 test("a closed save dialog starts nothing, and a failed one shows the failure the engine returns", async (context) => {
@@ -281,7 +285,7 @@ test("a zip kept in page storage is handed over once the run saved it, and the r
   workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.storedPackage.value?.name, `${RELEASE.build}.zip`);
-  assert.ok(workers.all.every((worker) => worker.terminated));
+  assert.ok(workers.all.every((worker) => worker.stopped));
   assert.equal(page.asksBeforeLeaving(), false);
 });
 
@@ -306,6 +310,7 @@ test("connecting needs the accepted risk, then installs the release on the phone
   await flow.connect();
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.method.value, InstallMethod.Flash);
+  await workers.engine().firstReceived();
   const [start, ...later] = workers.engine().received;
   assert.ok(start !== undefined && !(start instanceof MessagePort) && start.kind === PageMessageKind.Install);
   assert.deepEqual([start.phone, start.releaseTag, later], [PHONE_ID, RELEASE.tag, []]);
@@ -352,7 +357,7 @@ test("messages from the run fill the reports, and the installed phone ends the r
   assert.equal(flow.phase.value, Phase.Installed);
   assert.equal(flow.step.value, InstallStep.Done);
   assert.equal(flow.writesToPhone.value, false);
-  assert.equal(engineWorker.terminated, true);
+  assert.equal(engineWorker.stopped, true);
   assert.equal(page.asksBeforeLeaving(), false);
 });
 
@@ -361,7 +366,7 @@ test("a failure in the run stops the run with that failure", async (context) => 
   engineWorker.sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
   assert.equal(flow.phase.value, Phase.Stopped);
   assert.deepEqual(flow.failure.value, NAMED_FAILURE);
-  assert.equal(engineWorker.terminated, true);
+  assert.equal(engineWorker.stopped, true);
 });
 
 test("a crash in the run stops the run as a stopped page with the crash message", async (context) => {
@@ -479,7 +484,7 @@ test("choosing the phone again with the chooser closed sends no phone", async (c
 test("cancelling an install ends it and goes back to the phone step, marked as cancelled", async (context) => {
   const { flow, engineWorker, page } = await flashRun(context);
   flow.cancel();
-  assert.equal(engineWorker.terminated, true);
+  assert.equal(engineWorker.stopped, true);
   assert.equal(flow.phase.value, Phase.Connecting);
   assert.equal(flow.cancelled.value, true);
   assert.equal(page.asksBeforeLeaving(), false);
@@ -491,7 +496,7 @@ test("cancelling a zip ends it and goes back to the releases with the risk no lo
   flow.riskAccepted.value = true;
   await flow.saveZip();
   flow.cancel();
-  assert.ok(workers.all.every((worker) => worker.terminated));
+  assert.ok(workers.all.every((worker) => worker.stopped));
   assert.equal(flow.phase.value, Phase.Choosing);
   assert.equal(flow.cancelled.value, false);
   assert.equal(flow.riskAccepted.value, false);
@@ -540,7 +545,7 @@ test("going back to the releases from the phone step picks the zip again with th
 test("ending the session ends the run and removes the leave prompt, and the phase stays", async (context) => {
   const { flow, engineWorker, page } = await flashRun(context);
   flow.endSession();
-  assert.equal(engineWorker.terminated, true);
+  assert.equal(engineWorker.stopped, true);
   assert.equal(page.asksBeforeLeaving(), false);
   assert.equal(flow.phase.value, Phase.Running);
 });

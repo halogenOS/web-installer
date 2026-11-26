@@ -3,6 +3,7 @@
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
 import { SyncAccessMode } from "./sync_access_mode.ts";
 import { QUOTA_EXCEEDED, readExactly, writeUntilRefused } from "./sync_transfer.ts";
+import { fileHandlesOfThisWorker } from "./worker_file_handles.ts";
 
 const INSTALL_DIRECTORY = "install";
 
@@ -76,7 +77,7 @@ export class SyncFile implements PageFile {
   }
 
   close(): void {
-    this.#handle.close();
+    fileHandlesOfThisWorker.close(this.#handle);
   }
 }
 
@@ -84,7 +85,11 @@ async function openSyncFile(entry: FileSystemFileHandle): Promise<SyncFile> {
   if (entry.createSyncAccessHandle === undefined) {
     throw new Error("This browser cannot write files of the page synchronously.");
   }
-  return new SyncFile(entry.name, await entry.createSyncAccessHandle({ mode: SyncAccessMode.ReadWriteUnsafe }));
+  const createSyncAccessHandle = entry.createSyncAccessHandle.bind(entry);
+  const handle = await fileHandlesOfThisWorker.open(() =>
+    createSyncAccessHandle({ mode: SyncAccessMode.ReadWriteUnsafe }),
+  );
+  return new SyncFile(entry.name, handle);
 }
 
 export async function openSharedFile(name: string): Promise<SyncFile> {

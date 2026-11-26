@@ -18,6 +18,7 @@ function deliverMessage<T>(target: MessageTarget<T>, data: T): void {
 // the test in order.
 export class WorkerScopeDouble<Posted> implements MessageTarget<unknown> {
   onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
+  closed = false;
   readonly #posted: Posted[] = [];
   readonly #waiting: ((message: Posted) => void)[] = [];
 
@@ -40,6 +41,10 @@ export class WorkerScopeDouble<Posted> implements MessageTarget<unknown> {
   receive(data: object): void {
     deliverMessage(this, data);
   }
+
+  close(): void {
+    this.closed = true;
+  }
 }
 
 export type WorkerInput = PageMessage | MessagePort;
@@ -48,16 +53,27 @@ export class WorkerDouble implements MessageTarget<object> {
   readonly received: WorkerInput[] = [];
   onmessage: ((event: MessageEvent<object>) => void) | null = null;
   onerror: ((event: { message: string }) => void) | null = null;
-  terminated = false;
+  readonly #waitingForFirst: ((input: WorkerInput) => void)[] = [];
 
   postMessage(message: unknown): void {
     const input = message instanceof MessagePort ? message : readPageMessage(message);
     assert.ok(input !== undefined, "The page sent a message that neither worker can read.");
     this.received.push(input);
+    for (const resolve of this.#waitingForFirst.splice(0)) resolve(input);
   }
 
-  terminate(): void {
-    this.terminated = true;
+  firstReceived(): Promise<WorkerInput> {
+    const [first] = this.received;
+    if (first !== undefined) return Promise.resolve(first);
+    return failWhenIdle(
+      new Promise((resolve) => {
+        this.#waitingForFirst.push(resolve);
+      }),
+    );
+  }
+
+  get stopped(): boolean {
+    return this.received.some((input) => !(input instanceof MessagePort) && input.kind === PageMessageKind.Stop);
   }
 
   sendToPage(message: WorkerMessage): void {
@@ -80,6 +96,7 @@ function runPorts(message: PageMessage): MessagePort[] {
       return message.cpuPorts;
     case PageMessageKind.PhoneChosen:
     case PageMessageKind.FilesPicked:
+    case PageMessageKind.Stop:
       return [];
   }
 }
@@ -87,6 +104,7 @@ function runPorts(message: PageMessage): MessagePort[] {
 export interface StartedWorkers {
   all: WorkerDouble[];
   engine: () => WorkerDouble;
+  engines: () => WorkerDouble[];
   cpu: () => WorkerDouble[];
 }
 
@@ -114,6 +132,7 @@ export function provideWorkers(context: TestContext): StartedWorkers {
   });
   return {
     all,
+    engines: () => all.filter(isEngine),
     engine: () => {
       const engines = all.filter(isEngine);
       assert.equal(engines.length, 1);

@@ -19,6 +19,7 @@ export const PageMessageKind = {
   PhoneChosen: "phone_chosen",
   FilesPicked: "files_picked",
   SavePackage: "save_package",
+  Stop: "stop",
 } as const;
 
 export type PageMessage =
@@ -35,7 +36,8 @@ export type PageMessage =
       file: FileSystemFileHandle;
       releaseTag: string;
       cpuPorts: MessagePort[];
-    };
+    }
+  | { kind: typeof PageMessageKind.Stop };
 
 export const WorkerMessageKind = {
   Progress: "progress",
@@ -218,6 +220,7 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
   const { kind, phone, releaseTag, file, files, cpuPorts } = data;
+  if (kind === PageMessageKind.Stop) return { kind };
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
   if (
     kind === PageMessageKind.SavePackage &&

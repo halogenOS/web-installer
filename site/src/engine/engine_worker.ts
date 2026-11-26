@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { browserUsb, type PhoneId, type UsbScope } from "../device/usb.ts";
 import { storedPackageName } from "../store/install_store.ts";
+import { endWorkerOnceItsFilesAreClosed } from "../store/worker_file_handles.ts";
 import type init from "../wasm/web_installer_wasm.js";
 import type { install, pauseBeforeRetry, savePackage } from "../wasm/web_installer_wasm.js";
 import type { InstallFailure } from "../wasm/contract.ts";
@@ -27,6 +28,7 @@ export interface EngineWorkerExports {
 export interface EngineWorkerScope extends UsbScope {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
   postMessage(message: WorkerMessage): void;
+  close(): void;
 }
 
 function failureOf(cause: unknown): InstallFailure {
@@ -102,6 +104,9 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
         break;
       case PageMessageKind.FilesPicked:
         filesPicked.deliver(message.files);
+        break;
+      case PageMessageKind.Stop:
+        endWorkerOnceItsFilesAreClosed(scope);
         break;
     }
   };

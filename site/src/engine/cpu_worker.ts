@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { openSharedFile, type SyncFile } from "../store/install_store.ts";
+import { endWorkerOnceItsFilesAreClosed } from "../store/worker_file_handles.ts";
 import type init from "../wasm/web_installer_wasm.js";
 import type { compressChunk, runCpuJob } from "../wasm/web_installer_wasm.js";
 import type { CpuPage, PageFile, PageSink, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
-import { UnreadableMessageError } from "./messages.ts";
+import { PageMessageKind, readPageMessage, UnreadableMessageError } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
 
 export interface CpuEngineExports {
@@ -16,6 +17,7 @@ export interface CpuEngineExports {
 
 export interface CpuWorkerScope {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
+  close(): void;
 }
 
 class WorkerCpuPage implements CpuPage {
@@ -115,10 +117,13 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
   }
 
   scope.onmessage = (event: MessageEvent<unknown>) => {
-    const port = event.data;
-    if (!(port instanceof MessagePort)) {
+    const message = event.data;
+    if (message instanceof MessagePort) {
+      workOnTasksFrom(message);
+    } else if (readPageMessage(message)?.kind === PageMessageKind.Stop) {
+      endWorkerOnceItsFilesAreClosed(scope);
+    } else {
       throw new UnreadableMessageError("The page sent a message that the processor worker cannot read.");
     }
-    workOnTasksFrom(port);
   };
 }

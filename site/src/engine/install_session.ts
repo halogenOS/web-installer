@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import type { PhoneId } from "../device/usb.ts";
+import { runSessionAlone } from "../store/stored_file_locks.ts";
 import {
   PageMessageKind,
   readWorkerMessage,
@@ -34,6 +35,7 @@ function startCpuWorkers(events: InstallEvents): CpuWorkers {
 export class InstallSession {
   readonly #worker: Worker;
   readonly #cpuWorkers: Worker[];
+  readonly #ended = new AbortController();
 
   static install(phone: PhoneId, releaseTag: string, events: InstallEvents): InstallSession {
     const cpu = startCpuWorkers(events);
@@ -60,7 +62,11 @@ export class InstallSession {
     this.#worker.onerror = (event) => {
       events.onCrash(event.message);
     };
-    this.#worker.postMessage(start, cpu.ports);
+    runSessionAlone(this.#ended.signal, () => {
+      this.#worker.postMessage(start, cpu.ports);
+    }).catch((cause: unknown) => {
+      events.onCrash(String(cause));
+    });
   }
 
   choosePhoneAgain(phone: PhoneId): void {
@@ -71,8 +77,15 @@ export class InstallSession {
     this.#post({ kind: PageMessageKind.FilesPicked, files });
   }
 
+  // Each worker closes its stored files and ends by itself, see worker_file_handles.ts.
   end(): void {
-    for (const worker of [this.#worker, ...this.#cpuWorkers]) worker.terminate();
+    const stop: PageMessage = { kind: PageMessageKind.Stop };
+    for (const worker of [this.#worker, ...this.#cpuWorkers]) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.postMessage(stop);
+    }
+    this.#ended.abort();
   }
 
   #post(message: PageMessage): void {
