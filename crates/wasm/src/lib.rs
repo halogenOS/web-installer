@@ -27,6 +27,7 @@ mod cpu_page;
 mod file_digest;
 mod file_fetches;
 mod filled_ranges;
+mod firmware_source;
 mod github_releases;
 mod host;
 mod host_link;
@@ -37,7 +38,6 @@ mod images_for;
 mod install;
 mod install_failure;
 mod kept_images;
-mod mirrored_part;
 mod number;
 mod package;
 mod package_failure;
@@ -60,7 +60,12 @@ mod retry;
 mod step_graph;
 mod stock_files;
 mod stock_firmware_picks;
+#[cfg(test)]
+mod stock_part_doubles;
 mod stored_files;
+mod stored_parts;
+mod stored_pieces;
+mod stored_reads;
 
 pub use chunk_compression::compress_chunk;
 pub use cpu_job::run_cpu_job;

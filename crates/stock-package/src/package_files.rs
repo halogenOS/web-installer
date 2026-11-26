@@ -87,10 +87,6 @@ impl PackageFiles {
             .copy_found_file(&file.file, sha256, sink)
     }
 
-    pub fn close_partitions(&mut self) {
-        self.partitions.clear();
-    }
-
     fn partition(&mut self, partition: &str) -> Result<&mut OpenedPartition, PackageError> {
         Ok(match self.partitions.entry(partition.to_owned()) {
             Entry::Occupied(opened) => opened.into_mut(),

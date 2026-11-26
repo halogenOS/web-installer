@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { RangeReadFailure, type PauseBeforeRetry, type TransferResult } from "../wasm/contract.ts";
-import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
+import type { PauseBeforeRetry, TransferResult } from "../wasm/contract.ts";
+import { TransferEnd } from "../wasm/contract_constants.ts";
 import { PARTIAL_CONTENT, rangeHeader, type ByteRange } from "./byte_range.ts";
 import {
   fetchRangeWithRetries,
@@ -13,9 +13,7 @@ import {
 } from "./transfer.ts";
 import type { AttemptScheduler } from "./request_scheduler.ts";
 
-const NETWORK_ERROR = "NetworkError";
-
-export function waitFor(milliseconds: number): Promise<void> {
+function waitFor(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, milliseconds);
   });
@@ -76,36 +74,4 @@ export async function canDownload(
     networkPorts(pauseBeforeRetry, scheduler),
   );
   return result.kind === TransferEnd.Received;
-}
-
-export function readRangeBlocking(href: string, offset: number, length: number): Uint8Array {
-  if (length === 0) return new Uint8Array(0);
-  const request = new XMLHttpRequest();
-  request.open("GET", href, false);
-  request.setRequestHeader("Range", rangeHeader({ offset, length }));
-  request.responseType = "arraybuffer";
-  try {
-    request.send();
-  } catch (cause) {
-    if (cause instanceof DOMException && cause.name === NETWORK_ERROR) {
-      throw new RangeReadFailure({ kind: TransferFailureKind.Connection });
-    }
-    throw cause;
-  }
-  if (request.status !== PARTIAL_CONTENT) {
-    throw new RangeReadFailure({
-      kind: TransferFailureKind.Status,
-      status: request.status,
-      retryAfter: request.getResponseHeader("retry-after") ?? undefined,
-    });
-  }
-  const body: unknown = request.response;
-  if (!(body instanceof ArrayBuffer && body.byteLength === length)) {
-    throw new DOMException(
-      `The response to the range of ${String(length)} bytes from ${String(offset)} has ` +
-        `status ${String(request.status)} and does not contain those bytes.`,
-      "NotReadableError",
-    );
-  }
-  return new Uint8Array(body);
 }

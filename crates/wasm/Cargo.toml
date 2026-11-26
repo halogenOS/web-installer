@@ -31,6 +31,7 @@ wasm-bindgen-futures.workspace = true
 
 [dev-dependencies]
 fs-read = { workspace = true, features = ["testing"] }
+stock-package = { workspace = true, features = ["testing"] }
 sevenz-rust2 = { workspace = true, features = ["compress"] }
 
 [lints]

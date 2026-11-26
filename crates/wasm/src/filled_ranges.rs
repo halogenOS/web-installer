@@ -3,23 +3,49 @@
 
 use std::cell::RefCell;
 use std::future::poll_fn;
-use std::iter;
 use std::ops::Range;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
+use crate::stored_pieces::{StoredPiece, StoredPieces};
+
 /// The bytes of a stock part that its stored file holds, and the bytes that downloads in flight
 /// fill, shared by every read of the part, so that each byte is downloaded once.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct FilledRanges(Rc<RefCell<PartFill>>);
 
-#[derive(Default)]
 struct PartFill {
-    /// In ascending order, none touching another.
-    filled: Vec<Range<u64>>,
+    held: StoredPieces,
     /// The bytes of each download in flight, from its first byte on.
     claimed: Vec<Range<u64>>,
+    layout: StoredLayout,
     waiting: Vec<Waker>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum StoredLayout {
+    AtPartOffsets,
+    InArrivalOrder { end: u64 },
+}
+
+impl StoredLayout {
+    pub(crate) fn created_len(self, part_len: u64) -> u64 {
+        match self {
+            Self::AtPartOffsets => part_len,
+            Self::InArrivalOrder { end } => end,
+        }
+    }
+
+    fn place(&mut self, claim: &Range<u64>) -> u64 {
+        match self {
+            Self::AtPartOffsets => claim.start,
+            Self::InArrivalOrder { end } => {
+                let stored_at = *end;
+                *end += claim.end - claim.start;
+                stored_at
+            }
+        }
+    }
 }
 
 /// What the bytes of a part from an offset are.
@@ -34,17 +60,27 @@ pub(crate) enum FillAt {
 pub(crate) struct FillClaim {
     ranges: FilledRanges,
     range: Range<u64>,
+    stored_at: u64,
 }
 
 impl FilledRanges {
+    pub(crate) fn new(layout: StoredLayout) -> Self {
+        Self(Rc::new(RefCell::new(PartFill {
+            held: StoredPieces::default(),
+            claimed: Vec::new(),
+            layout,
+            waiting: Vec::new(),
+        })))
+    }
+
     /// What the bytes from `at` up to `end` are, once no download in flight fills the byte at
     /// `at`. Bytes that no download fills are claimed for the caller.
     pub(crate) async fn at(&self, at: u64, end: u64) -> FillAt {
         poll_fn(|context| {
             let mut fill = self.0.borrow_mut();
-            if let Some(filled) = fill.filled.iter().find(|filled| filled.contains(&at)) {
+            if let Some(filled) = fill.held.piece_at(at) {
                 return Poll::Ready(FillAt::Filled {
-                    end: filled.end.min(end),
+                    end: filled.part.end.min(end),
                 });
             }
             if fill.claimed.iter().any(|claimed| claimed.contains(&at)) {
@@ -52,43 +88,35 @@ impl FilledRanges {
                 return Poll::Pending;
             }
             let unclaimed_end = fill
-                .filled
+                .held
+                .missing_from(at..end)
+                .first()
+                .map_or(end, |missing| missing.end);
+            let unclaimed_end = fill
+                .claimed
                 .iter()
-                .chain(&fill.claimed)
                 .map(|range| range.start)
                 .filter(|&start| start > at)
-                .fold(end, u64::min);
-            fill.claimed.push(at..unclaimed_end);
+                .fold(unclaimed_end, u64::min);
+            let range = at..unclaimed_end;
+            fill.claimed.push(range.clone());
+            let stored_at = fill.layout.place(&range);
             Poll::Ready(FillAt::Unclaimed(FillClaim {
                 ranges: self.clone(),
-                range: at..unclaimed_end,
+                range,
+                stored_at,
             }))
         })
         .await
     }
 
-    fn fill(&self, range: Range<u64>) {
+    pub(crate) fn held(&self) -> StoredPieces {
+        self.0.borrow().held.clone()
+    }
+
+    fn fill(&self, piece: StoredPiece) {
         let mut fill = self.0.borrow_mut();
-        let (before, rest): (Vec<_>, Vec<_>) = fill
-            .filled
-            .drain(..)
-            .partition(|filled| filled.end < range.start);
-        let (joined, after): (Vec<_>, Vec<_>) = rest
-            .into_iter()
-            .partition(|filled| filled.start <= range.end);
-        let start = joined
-            .iter()
-            .map(|filled| filled.start)
-            .fold(range.start, u64::min);
-        let end = joined
-            .iter()
-            .map(|filled| filled.end)
-            .fold(range.end, u64::max);
-        fill.filled = before
-            .into_iter()
-            .chain(iter::once(start..end))
-            .chain(after)
-            .collect();
+        fill.held.insert(piece);
         fill.wake_waiting();
     }
 }
@@ -104,6 +132,10 @@ impl FillClaim {
         self.range.clone()
     }
 
+    pub(crate) fn stored_at(&self) -> u64 {
+        self.stored_at
+    }
+
     pub(crate) fn len(&self) -> u64 {
         self.range.end - self.range.start
     }
@@ -112,7 +144,10 @@ impl FillClaim {
     /// offsets from the first byte of the claim.
     pub(crate) fn fill(&self, start: u64, len: u64) {
         let from = self.range.start + start;
-        self.ranges.fill(from..from + len);
+        self.ranges.fill(StoredPiece {
+            part: from..from + len,
+            stored_at: self.stored_at + start,
+        });
     }
 }
 
@@ -139,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_read_takes_filled_bytes_waits_for_claimed_ones_and_claims_the_rest() {
-        let ranges = FilledRanges::default();
+        let ranges = FilledRanges::new(StoredLayout::AtPartOffsets);
         let first = claim(&ranges, 0, 100);
         first.fill(0, 40);
 
@@ -156,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_claim_ends_where_bytes_that_others_fill_or_filled_start() {
-        let ranges = FilledRanges::default();
+        let ranges = FilledRanges::new(StoredLayout::AtPartOffsets);
         let later = claim(&ranges, 60, 100);
         later.fill(0, 10);
         assert_eq!(claim(&ranges, 0, 100).range(), 0..60);
@@ -166,7 +201,7 @@ mod tests {
 
     #[test]
     fn filled_bytes_that_meet_join_into_one_range() {
-        let ranges = FilledRanges::default();
+        let ranges = FilledRanges::new(StoredLayout::AtPartOffsets);
         let whole = claim(&ranges, 0, 30);
         whole.fill(20, 10);
         whole.fill(0, 10);
@@ -175,5 +210,25 @@ mod tests {
             ranges.at(0, 100).now_or_never(),
             Some(FillAt::Filled { end: 30 })
         ));
+    }
+
+    #[test]
+    fn claims_in_arrival_order_are_stored_one_after_another() {
+        let ranges = FilledRanges::new(StoredLayout::InArrivalOrder { end: 0 });
+        let late = claim(&ranges, 900, 1000);
+        let early = claim(&ranges, 100, 150);
+        early.fill(0, 50);
+        late.fill(0, 100);
+
+        assert_eq!((late.stored_at(), early.stored_at()), (0, 100));
+        let (early_place, late_place) = (120..130, 50..60);
+        assert_eq!(
+            ranges.held().stored_places(120..130),
+            Some(vec![early_place])
+        );
+        assert_eq!(
+            ranges.held().stored_places(950..960),
+            Some(vec![late_place])
+        );
     }
 }

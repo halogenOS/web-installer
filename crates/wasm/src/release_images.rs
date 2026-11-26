@@ -15,6 +15,7 @@ use crate::built_images::{
     ImageFetches, build_checked_image, built_image_fetches, fetch_image_files, uses_shared_store,
 };
 use crate::file_fetches::{Fetch, fetch_all};
+use crate::firmware_source::FirmwareSource;
 use crate::images_for::ImagesFor;
 use crate::kept_images::{KeptImages, keep_stored_images, prepare_stored_image};
 use crate::page::Storage;
@@ -27,7 +28,7 @@ use crate::release_files_failure::ReleaseFilesError;
 use crate::releases::PublishedRelease;
 use crate::remote_file::RemoteFile;
 use crate::step_graph::{Needs, StepGraph, StepResult};
-use crate::stock_files::{FirmwareSource, OpenedFirmware, open_stock_firmware};
+use crate::stock_files::{OpenedFirmware, open_stock_firmware};
 use crate::stock_firmware_picks::pick_stock_firmware_parts;
 use crate::stored_files::{Destination, StoredName, create_stored_file};
 

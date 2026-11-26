@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, SourceCursor, to_len};
 use image_archive::{ArchiveError, Decoded, ImageArchive};
-use release::{PartitionName, SourceIndex, StockPackage, StockPackageAddress};
+use release::PartitionName;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
 use stock_package::{CopyFileError, PartitionFile, PartitionFiles};
@@ -15,38 +15,17 @@ use tsify::Tsify;
 
 use crate::cpu_job::JobFile;
 use crate::cpu_page::CpuStorage;
-use crate::filled_ranges::FilledRanges;
-use crate::host_source::HostSource;
-use crate::mirrored_part::MirroredPart;
 use crate::packed_image::PackedImage;
-use crate::page::Storage;
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::reset_decode::DecodeStart;
 use crate::stock_files::StockFile;
-use crate::stock_firmware_picks::PickedParts;
-use crate::stored_files::{StoredFileUnreadable, StoredName, create_stored_file};
+use crate::stored_files::StoredName;
+use crate::stored_parts::StockPart;
 
 pub(crate) struct StockArchive {
     pub(crate) archive: ImageArchive,
     pub(crate) parts: Vec<StockPart>,
-}
-
-pub(crate) enum StockPart {
-    Picked {
-        bytes: Rc<dyn ByteSource>,
-        file: JobFile,
-    },
-    Ranged {
-        bytes: Rc<dyn ByteSource>,
-        download: PartDownload,
-    },
-}
-
-pub(crate) struct PartDownload {
-    pub(crate) address: StockPackageAddress,
-    pub(crate) stored: String,
-    pub(crate) filled: FilledRanges,
 }
 
 #[derive(Deserialize, Serialize, Tsify)]
@@ -55,25 +34,9 @@ pub(crate) struct WrittenBytes {
     pub(crate) sha256: Sha256Digest,
 }
 
-impl StockPart {
-    pub(crate) fn bytes(&self) -> &Rc<dyn ByteSource> {
-        match self {
-            Self::Picked { bytes, .. } | Self::Ranged { bytes, .. } => bytes,
-        }
-    }
-}
-
 impl StockArchive {
     pub(crate) fn job_parts(&self) -> Vec<JobFile> {
-        self.parts
-            .iter()
-            .map(|part| match part {
-                StockPart::Picked { file, .. } => file.clone(),
-                StockPart::Ranged { download, .. } => JobFile::Filling {
-                    name: download.stored.clone(),
-                },
-            })
-            .collect()
+        self.parts.iter().map(StockPart::job_file).collect()
     }
 
     pub(crate) fn picked_files(&self) -> Option<Vec<JobFile>> {
@@ -81,7 +44,7 @@ impl StockArchive {
             .iter()
             .map(|part| match part {
                 StockPart::Picked { file, .. } => Some(file.clone()),
-                StockPart::Ranged { .. } => None,
+                StockPart::Ranged(_) => None,
             })
             .collect()
     }
@@ -97,19 +60,7 @@ impl JobArchive {
         page: &CpuStorage,
         parts: &[JobFile],
     ) -> Result<Self, ReleaseFilesError> {
-        let parts = page
-            .read_job_files(parts, |part, source| match part {
-                JobFile::File { name, .. } => ReleaseFilesError::PickedRead {
-                    name: name.clone(),
-                    source,
-                },
-                JobFile::Filling { name } => StoredFileUnreadable {
-                    name: name.clone(),
-                    source,
-                }
-                .into(),
-            })
-            .await?;
+        let parts = page.read_job_files(parts, JobFile::wrap_read_error).await?;
         let archive = ImageArchive::open(readers(&parts))?;
         Ok(Self { archive, parts })
     }
@@ -168,64 +119,6 @@ fn readers<'p>(parts: impl IntoIterator<Item = &'p Rc<dyn ByteSource>>) -> Vec<S
         .into_iter()
         .map(|part| SourceCursor::new(Rc::clone(part)))
         .collect()
-}
-
-pub(crate) async fn open_image_archive(
-    storage: &Storage,
-    source: SourceIndex,
-    parts: &[StockPackage],
-    picked: &PickedParts,
-) -> Result<StockArchive, ReleaseFilesError> {
-    let mut stock_parts = Vec::with_capacity(parts.len());
-    let mut header_sources = Vec::with_capacity(parts.len());
-    for (index, part) in parts.iter().enumerate() {
-        let (header_source, stock_part) = match picked.part(index) {
-            Some(picked) => (
-                Rc::clone(&picked.bytes),
-                StockPart::Picked {
-                    bytes: Rc::clone(&picked.bytes),
-                    file: picked.job_file(),
-                },
-            ),
-            None => store_ranged_part(storage, source, index, part.clone()).await?,
-        };
-        header_sources.push(SourceCursor::new(header_source));
-        stock_parts.push(stock_part);
-    }
-    let archive = StockArchive {
-        archive: ImageArchive::open(header_sources)?,
-        parts: stock_parts,
-    };
-    if archive.picked_files().is_some() {
-        storage.report(&Progress::StockFirmwareChecked);
-    }
-    Ok(archive)
-}
-
-async fn store_ranged_part(
-    storage: &Storage,
-    source: SourceIndex,
-    index: usize,
-    part: StockPackage,
-) -> Result<(Rc<dyn ByteSource>, StockPart), ReleaseFilesError> {
-    let stored = StoredName::StockPart {
-        source,
-        part: index,
-    }
-    .to_string();
-    create_stored_file(storage, &stored, part.size).await?;
-    let remote = HostSource::open(storage.remote_file(part.address.as_str(), part.size)?)
-        .map_err(ReleaseFilesError::archive_unreadable)?;
-    let header = MirroredPart::new(remote, storage.clone(), stored.clone());
-    let part = StockPart::Ranged {
-        bytes: Rc::new(storage.open_stored(&stored)?),
-        download: PartDownload {
-            address: part.address,
-            stored,
-            filled: FilledRanges::default(),
-        },
-    };
-    Ok((Rc::new(header), part))
 }
 
 pub(crate) fn files_by_partition(
@@ -340,41 +233,19 @@ impl<W: Write> Write for WrittenDigest<W> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
-
-    use byte_io::MemorySource;
-    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
-
     use super::*;
-
-    const STORED: &str = "stock-0-part-0.7z";
-
-    fn ranged_archive() -> StockArchive {
-        let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
-        let _entries = writer
-            .push_archive_entries(
-                vec![ArchiveEntry::new_file("vendor.img")],
-                vec![SourceReader::new(&[7; 4096][..])],
-            )
-            .unwrap();
-        let bytes: Rc<dyn ByteSource> =
-            Rc::new(MemorySource::new(writer.finish().unwrap().into_inner()));
-        StockArchive {
-            archive: ImageArchive::open(readers([&bytes])).unwrap(),
-            parts: vec![StockPart::Ranged {
-                bytes,
-                download: PartDownload {
-                    address: "https://stock.example/firmware.7z".parse().unwrap(),
-                    stored: STORED.to_owned(),
-                    filled: FilledRanges::default(),
-                },
-            }],
-        }
-    }
+    use crate::filled_ranges::StoredLayout;
+    use crate::stock_part_doubles::{STORED, archive_bytes, ranged_part};
 
     #[test]
     fn a_job_reads_a_ranged_part_by_its_stored_name_while_the_engine_worker_still_fills_it() {
-        let parts = ranged_archive().job_parts();
+        let bytes = archive_bytes();
+        let archive = StockArchive {
+            archive: ImageArchive::open(readers([&bytes])).unwrap(),
+            parts: vec![ranged_part(bytes, StoredLayout::AtPartOffsets)],
+        };
+
+        let parts = archive.job_parts();
 
         assert!(
             matches!(&parts[..], [JobFile::Filling { name }] if name == STORED),

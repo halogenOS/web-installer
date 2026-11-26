@@ -14,12 +14,12 @@ use sha256::Sha256Digest;
 use stock_package::PackageError;
 use tsify::Tsify;
 
-use crate::archive_ranges::RangeEndedEarly;
 use crate::host::HostFailure;
 use crate::page_failure::{InstallFailure, REPORT_DEFECT};
 use crate::remote_file::RemoteFile;
 use crate::retry::TransferFailure;
 use crate::stored_files::StoredFileUnreadable;
+use crate::stored_parts::RangeEndedEarly;
 
 pub(crate) const FREE_STORAGE: &str =
     "Free space on this computer, or leave private browsing if you are using it, then try again.";
@@ -138,7 +138,7 @@ pub(crate) struct FileDifference {
     pub(crate) found_size: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Tsify)]
 pub(crate) enum PackageReading {
     Address,
     PickedFile,

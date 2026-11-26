@@ -4,12 +4,11 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::io;
 
-use byte_io::{SourceError, TransferFault};
+use byte_io::SourceError;
 use js_sys::{Function, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::number::{NumberError, number_of};
-use crate::retry::TransferFailure;
 
 const CONTRACT_VIOLATION: &str = "HostContractViolation";
 
@@ -129,25 +128,12 @@ pub(crate) fn read_from_page(
         number_of(offset).map_err(HostFailure::from)?,
         number_of(len).map_err(HostFailure::from)?,
     )
-    .map_err(|thrown| read_failure(&thrown))?;
+    .map_err(HostFailure::from)?;
     let bytes = returned
         .dyn_into::<Uint8Array>()
         .map_err(|_| HostFailure::contract_violation("read must return a Uint8Array"))?;
     ensure_delivered(len, bytes.length())?;
     Ok(bytes)
-}
-
-fn read_failure(thrown: &JsValue) -> SourceError {
-    Reflect::get(thrown, &JsValue::from_str("failure"))
-        .ok()
-        .and_then(|failure| serde_wasm_bindgen::from_value::<TransferFailure>(failure).ok())
-        .map_or_else(
-            || HostFailure::of_exception(thrown).into(),
-            |failure| SourceError::Transfer {
-                fault: TransferFault::Unavailable,
-                source: io::Error::other(failure),
-            },
-        )
 }
 
 fn ensure_delivered(requested: u64, delivered: u32) -> Result<(), HostFailure> {

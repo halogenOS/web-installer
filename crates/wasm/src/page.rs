@@ -86,16 +86,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = canDownload)]
     fn can_download(this: &StoragePage, address: &str) -> Result<Promise, JsValue>;
 
-    #[wasm_bindgen(method, catch, js_name = remoteFile)]
-    fn remote_file(this: &StoragePage, address: &str, size: JsValue) -> Result<JsValue, JsValue>;
-
-    #[wasm_bindgen(method, catch, js_name = waitBeforeRetry)]
-    fn wait_before_retry(
-        this: &StoragePage,
-        failed_attempts: u32,
-        milliseconds: f64,
-    ) -> Result<Promise, JsValue>;
-
     #[wasm_bindgen(method, catch, js_name = pickedFiles)]
     fn picked_files(this: &StoragePage) -> Result<Promise, JsValue>;
 
@@ -210,12 +200,15 @@ pub(crate) struct DownloadTarget<'a> {
     pub(crate) size: u64,
 }
 
-/// Bytes at the same offsets in the remote file and in the stored file `name`.
+/// The `length` bytes from `offset` of the remote file, stored from `stored_at` in the stored file
+/// `name`.
 #[derive(Serialize, Tsify)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct RangeDownloadTarget<'a> {
     pub(crate) name: &'a str,
     pub(crate) offset: u64,
     pub(crate) length: u64,
+    pub(crate) stored_at: u64,
 }
 
 #[derive(Deserialize, Tsify)]
@@ -361,20 +354,6 @@ impl Storage {
 
     pub(crate) async fn can_download(&self, address: &str) -> Result<bool, HostFailure> {
         settle(self.0.can_download(address)).await
-    }
-
-    pub(crate) fn remote_file(&self, address: &str, size: u64) -> Result<JsValue, HostFailure> {
-        Ok(self.0.remote_file(address, page_number(size)?)?)
-    }
-
-    pub(crate) async fn wait_before_retry(
-        &self,
-        failed_attempts: u32,
-        milliseconds: f64,
-    ) -> Result<(), HostFailure> {
-        let _waited: JsValue =
-            settle_value(self.0.wait_before_retry(failed_attempts, milliseconds)).await?;
-        Ok(())
     }
 
     pub(crate) async fn picked_files(&self) -> Result<Vec<PickedPageFile>, HostFailure> {

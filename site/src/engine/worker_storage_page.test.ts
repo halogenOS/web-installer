@@ -226,11 +226,12 @@ test("a failed download frees the digest and returns the failure", async (contex
   assert.equal(digest.frees, 1);
 });
 
-test("a range download asks for its range and stores the bytes the engine takes at its offset", async (context) => {
+test("a range download asks for its range and stores the bytes the engine takes from their place", async (context) => {
   const { page, sent } = pageOnHost(context, servedFile(IMAGE));
   const arrival = new ArrivalDouble(3);
   await page.createFile("stock.7z", 6);
-  assert.deepEqual(await page.downloadRange(IMAGE_HREF, { name: "stock.7z", offset: 2, length: 4 }, arrival), {
+  const target = { name: "stock.7z", offset: 2, length: 4, storedAt: 1 };
+  assert.deepEqual(await page.downloadRange(IMAGE_HREF, target, arrival), {
     kind: TransferEnd.Received,
     value: 3,
   });
@@ -238,7 +239,7 @@ test("a range download asks for its range and stores the bytes the engine takes 
     sent.map(({ headers }) => headers.get("range")),
     ["bytes=2-5"],
   );
-  assert.deepEqual(page.file("stock.7z").read(0, 6), new Uint8Array([0, 0, 3, 4, 5, 0]));
+  assert.deepEqual(page.file("stock.7z").read(0, 6), new Uint8Array([0, 3, 4, 5, 0, 0]));
   assert.equal(arrival.frees, 1);
 });
 
@@ -249,7 +250,7 @@ test("a range download broken in the middle starts the range and the arrival aga
   );
   const arrival = new ArrivalDouble(4);
   await page.createFile("stock.7z", 4);
-  assert.deepEqual(await page.downloadRange(IMAGE_HREF, { name: "stock.7z", offset: 0, length: 4 }, arrival), {
+  assert.deepEqual(await page.downloadRange(IMAGE_HREF, { name: "stock.7z", offset: 0, length: 4, storedAt: 0 }, arrival), {
     kind: TransferEnd.Received,
     value: 4,
   });
@@ -259,11 +260,11 @@ test("a range download broken in the middle starts the range and the arrival aga
 test("range downloads into a stored file go on while a handle opened by name reads the ranges stored before", async (context) => {
   const { page } = pageOnHost(context, servedFile(IMAGE));
   await page.createFile("stock-0-part-0.7z", IMAGE.length);
-  await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 0, length: 3 }, new ArrivalDouble(3));
+  await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 0, length: 3, storedAt: 0 }, new ArrivalDouble(3));
   const reader = await openSharedFile("stock-0-part-0.7z");
   assert.deepEqual(reader.read(0, 3), IMAGE.slice(0, 3));
   assert.deepEqual(
-    await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 3, length: 5 }, new ArrivalDouble(5)),
+    await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 3, length: 5, storedAt: 3 }, new ArrivalDouble(5)),
     { kind: TransferEnd.Received, value: 5 },
   );
   assert.deepEqual(reader.read(0, IMAGE.length), IMAGE);

@@ -57,7 +57,7 @@ impl CpuStorage {
         Ok(sources)
     }
 
-    async fn read_job_file(&self, file: &JobFile) -> Result<HostSource, SourceError> {
+    pub(crate) async fn read_job_file(&self, file: &JobFile) -> Result<HostSource, SourceError> {
         match file {
             JobFile::File { file, .. } => HostSource::opened(self.0.read_file(file)),
             JobFile::Filling { name } => {

@@ -1,64 +1,38 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::error::Error;
+use std::io::Write;
+use std::mem;
+use std::ops::Range;
 use std::rc::Rc;
-use std::{iter, slice};
+use std::slice;
 
-use byte_io::{ByteSource, SourceError};
-use futures_util::lock::Mutex;
-use release::{ImagePath, PartitionName, Source, SourceIndex, StockPackage};
+use byte_io::ByteSource;
+use release::{ImagePath, PartitionName, SourceIndex};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
-use stock_package::{CopyFileError, PackageError, PackageFiles};
+use stock_package::{CopyFileError, PackageFiles};
 use tsify::Tsify;
-use wasm_bindgen::JsValue;
 
-use crate::archive_ranges::{read_archive_files, unpack_from_ranges};
+use crate::archive_ranges::{open_image_archive, read_archive_files, unpack_from_ranges};
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
-use crate::host_sink::HostSink;
-use crate::host_source::HostSource;
-use crate::image_archive_files::{JobArchive, StockArchive, WrittenBytes, open_image_archive};
+use crate::firmware_source::FirmwareSource;
+use crate::image_archive_files::{JobArchive, StockArchive, WrittenBytes};
 use crate::page::Storage;
 use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::reset_decode::{ArchiveDecode, DecodeStart};
-use crate::retry::{TransferFailure, pause_before_retry_millis};
 use crate::stock_firmware_picks::PickedParts;
 use crate::stored_files::{StockFileStore, StoredName, create_stored_file};
+use crate::stored_parts::{JobPart, StockPart, fill_parts};
+use crate::stored_reads::{
+    MissedBytes, PartiallyStoredPart, StoredRead, merge_ranges, read_in_rounds,
+};
 
 pub(crate) enum OpenedFirmware {
-    OtaPackage(Mutex<OpenedPackage>),
-    PickedOtaPackage(JobFile),
-    ImageArchive(StockArchive),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum FirmwareSource<'r> {
-    OtaPackage(&'r StockPackage),
-    ImageArchive(&'r [StockPackage]),
-}
-
-impl<'r> FirmwareSource<'r> {
-    pub(crate) fn of(source: &'r Source) -> Self {
-        match source {
-            Source::OtaPackage(package) => Self::OtaPackage(package),
-            Source::ImageArchive { parts } => Self::ImageArchive(parts),
-            Source::Git(_) => {
-                unreachable!(
-                    "Release::new accepts stock files and images only from firmware sources"
-                )
-            }
-        }
-    }
-
-    pub(crate) fn parts(self) -> &'r [StockPackage] {
-        match self {
-            Self::OtaPackage(package) => slice::from_ref(package),
-            Self::ImageArchive(parts) => parts,
-        }
-    }
+    OtaPackage(StockPart),
+    ImageArchive(Box<StockArchive>),
 }
 
 pub(crate) async fn open_stock_firmware(
@@ -68,13 +42,12 @@ pub(crate) async fn open_stock_firmware(
     picked: &PickedParts,
 ) -> Result<OpenedFirmware, ReleaseFilesError> {
     Ok(match source {
-        FirmwareSource::OtaPackage(package) => match picked.part(0) {
-            Some(picked) => OpenedFirmware::PickedOtaPackage(picked.job_file()),
-            None => OpenedFirmware::OtaPackage(Mutex::new(open_stock_package(storage, package)?)),
-        },
-        FirmwareSource::ImageArchive(parts) => {
-            OpenedFirmware::ImageArchive(open_image_archive(storage, index, parts, picked).await?)
-        }
+        FirmwareSource::OtaPackage(_) => OpenedFirmware::OtaPackage(
+            StockPart::open(storage, picked.part(0), source, index, 0).await?,
+        ),
+        FirmwareSource::ImageArchive(_) => OpenedFirmware::ImageArchive(Box::new(
+            open_image_archive(storage, index, source, picked).await?,
+        )),
     })
 }
 
@@ -87,16 +60,7 @@ impl OpenedFirmware {
     ) -> Result<(), ReleaseFilesError> {
         match self {
             Self::OtaPackage(package) => {
-                let progress = reading_stock_files(built, total_size(stock_files));
-                read_package_files(storage, &mut *package.lock().await, stock_files, progress).await
-            }
-            Self::PickedOtaPackage(package) => {
-                let read = PackageFilesRead {
-                    built: built.clone(),
-                    package: package.clone(),
-                    files: stock_files.to_vec(),
-                };
-                run_on_cpu(storage, read).await
+                read_package_files(storage, package, built, stock_files).await
             }
             Self::ImageArchive(archive) => {
                 read_archive_files(storage, archive, built, stock_files).await
@@ -135,78 +99,175 @@ fn reading_stock_files<'a>(
     }
 }
 
-pub(crate) struct OpenedPackage {
-    files: PackageFiles,
-    reading: PackageReading,
+async fn read_package_files(
+    storage: &Storage,
+    package: &StockPart,
+    built: &PartitionName,
+    stock_files: &[StockFile],
+) -> Result<(), ReleaseFilesError> {
+    let total = total_size(stock_files);
+    copy_package_files_in_rounds(
+        stock_files.to_vec(),
+        async |files| {
+            let read = PackageFilesRead {
+                built: built.clone(),
+                package: package.job_part(),
+                reading: package.package_reading(),
+                copied_before: total - total_size(&files),
+                total,
+                files,
+            };
+            run_on_cpu(storage, read).await
+        },
+        async |ranges| fill_parts(storage, slice::from_ref(package), ranges).await,
+    )
+    .await
 }
 
-fn open_stock_package(
-    storage: &Storage,
-    package: &StockPackage,
-) -> Result<OpenedPackage, ReleaseFilesError> {
-    let reading = PackageReading::Address;
-    let file = storage.remote_file(package.address.as_str(), package.size)?;
-    let file: Rc<dyn ByteSource> = Rc::new(open_package_file(file, reading)?);
-    let files = PackageFiles::open(file).map_err(|source| reading.failure(source))?;
-    Ok(OpenedPackage { files, reading })
+async fn copy_package_files_in_rounds(
+    files: Vec<StockFile>,
+    mut copy_round: impl AsyncFnMut(Vec<StockFile>) -> Result<PackageFilesCopy, ReleaseFilesError>,
+    fill: impl AsyncFnMut(Vec<Range<u64>>) -> Result<(), ReleaseFilesError>,
+) -> Result<(), ReleaseFilesError> {
+    let mut left = files;
+    read_in_rounds(
+        async || {
+            Ok(match copy_round(mem::take(&mut left)).await? {
+                PackageFilesCopy::Copied => StoredRead::Done(()),
+                PackageFilesCopy::Needs {
+                    ranges,
+                    left: not_copied,
+                } => {
+                    left = not_copied;
+                    StoredRead::Missing(ranges)
+                }
+            })
+        },
+        fill,
+    )
+    .await
 }
 
 #[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct PackageFilesRead {
     built: PartitionName,
-    package: JobFile,
+    package: JobPart,
+    reading: PackageReading,
     files: Vec<StockFile>,
+    copied_before: u64,
+    total: u64,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Serialize, Tsify)]
+pub(crate) enum PackageFilesCopy {
+    Copied,
+    Needs {
+        ranges: Vec<Range<u64>>,
+        left: Vec<StockFile>,
+    },
 }
 
 impl CpuWork for PackageFilesRead {
-    type Reply = ();
+    type Reply = PackageFilesCopy;
 
-    async fn run(self, page: &CpuStorage) -> Result<(), ReleaseFilesError> {
-        let reading = PackageReading::PickedFile;
-        let sources = page
-            .read_job_files(slice::from_ref(&self.package), |file, source| {
-                ReleaseFilesError::PickedRead {
-                    name: file.name().to_owned(),
-                    source,
-                }
-            })
-            .await?;
-        let mut package =
-            PackageFiles::open(Rc::clone(&sources[0])).map_err(|source| reading.failure(source))?;
-        let progress = reading_stock_files(&self.built, total_size(&self.files));
-        let mut done = 0;
-        page.report(&progress(done));
-        for file in &self.files {
-            let to = file.to.stored_name().to_string();
-            let mut sink = page
-                .file_from(&to, file.offset)
-                .await
-                .map_err(|failure| ReleaseFilesError::store_write(&to, failure))?;
-            done += package
-                .copy_file(
-                    file.partition.as_str(),
-                    file.path.as_str(),
-                    file.sha256,
-                    &mut sink,
-                )
-                .map_err(|error| match error {
-                    CopyFileError::Sink(source) => ReleaseFilesError::store_write(&to, source),
-                    CopyFileError::Package(error) => reading.failure(*error),
-                })?;
-            page.report(&progress(done));
-        }
-        Ok(())
+    async fn run(self, page: &CpuStorage) -> Result<PackageFilesCopy, ReleaseFilesError> {
+        let Self {
+            built,
+            package,
+            reading,
+            files,
+            copied_before,
+            total,
+        } = self;
+        let missed = MissedBytes::default();
+        let part = Rc::new(package.open(page, missed.clone()).await?);
+        let progress = reading_stock_files(&built, total);
+        copy_package_files(
+            part,
+            &missed,
+            reading,
+            files,
+            async |name, offset| Ok(page.file_from(name, offset).await?),
+            &|done| page.report(&progress(copied_before + done)),
+        )
+        .await
     }
 }
 
-fn open_package_file(
-    file: JsValue,
+async fn copy_package_files<S: Write>(
+    part: Rc<PartiallyStoredPart>,
+    missed: &MissedBytes,
     reading: PackageReading,
-) -> Result<HostSource, ReleaseFilesError> {
-    HostSource::open(file).map_err(|source| reading.failure(PackageError::Read(source)))
+    files: Vec<StockFile>,
+    sink_at: impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
+    copied: &dyn Fn(u64),
+) -> Result<PackageFilesCopy, ReleaseFilesError> {
+    let source: Rc<dyn ByteSource> = part.clone();
+    let mut package = match missed
+        .resolve_read(PackageFiles::open(source))
+        .map_err(|error| reading.failure(error))?
+    {
+        StoredRead::Done(package) => package,
+        StoredRead::Missing(ranges) => {
+            return Ok(PackageFilesCopy::Needs {
+                ranges,
+                left: files,
+            });
+        }
+    };
+    let (mut done, mut needed, mut left) = (0, Vec::new(), Vec::new());
+    copied(done);
+    for file in files {
+        match copy_package_file(&mut package, &part, missed, &file, reading, &sink_at).await? {
+            StoredRead::Done(len) => {
+                done += len;
+                copied(done);
+            }
+            StoredRead::Missing(ranges) => {
+                needed.extend(ranges);
+                left.push(file);
+            }
+        }
+    }
+    Ok(if left.is_empty() {
+        PackageFilesCopy::Copied
+    } else {
+        PackageFilesCopy::Needs {
+            ranges: merge_ranges(needed),
+            left,
+        }
+    })
 }
 
-#[derive(Clone, Deserialize, Serialize, Tsify)]
+async fn copy_package_file<S: Write>(
+    package: &mut PackageFiles,
+    part: &PartiallyStoredPart,
+    missed: &MissedBytes,
+    file: &StockFile,
+    reading: PackageReading,
+    sink_at: &impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
+) -> Result<StoredRead<u64>, ReleaseFilesError> {
+    let found = missed
+        .resolve_read(package.find_file(file.partition.as_str(), file.path.as_str()))
+        .map_err(|error| reading.failure(error))?;
+    let found = match found {
+        StoredRead::Done(found) => found,
+        StoredRead::Missing(ranges) => return Ok(StoredRead::Missing(ranges)),
+    };
+    let missing = part.missing_from(found.package_ranges());
+    if !missing.is_empty() {
+        return Ok(StoredRead::Missing(missing));
+    }
+    let to = file.to.stored_name().to_string();
+    let mut sink = sink_at(&to, file.offset).await?;
+    match missed.resolve_read(package.copy_found_file(&found, file.sha256, &mut sink)) {
+        Ok(copied) => Ok(copied),
+        Err(CopyFileError::Sink(source)) => Err(ReleaseFilesError::store_write(&to, source)),
+        Err(CopyFileError::Package(error)) => Err(reading.failure(*error)),
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Tsify)]
 pub(crate) struct StockFile {
     pub(crate) partition: PartitionName,
     pub(crate) path: ImagePath,
@@ -270,53 +331,150 @@ impl ArchiveDecode for StockImageUnpack {
     }
 }
 
-async fn read_package_files<'a>(
-    storage: &Storage,
-    package: &mut OpenedPackage,
-    stock_files: &[StockFile],
-    progress: impl Fn(u64) -> Progress<'a>,
-) -> Result<(), ReleaseFilesError> {
-    let reading = package.reading;
-    let mut done = 0;
-    storage.report(&progress(done));
-    for file in stock_files {
-        let mut failed_attempts = 0;
-        done += loop {
-            let to = file.to.stored_name().to_string();
-            let mut sink = HostSink::open(storage.file_from(&to, file.offset)?)?;
-            let error = match package.files.copy_file(
-                file.partition.as_str(),
-                file.path.as_str(),
-                file.sha256,
-                &mut sink,
-            ) {
-                Ok(len) => break len,
-                Err(CopyFileError::Sink(source)) => {
-                    return Err(ReleaseFilesError::store_write(&to, source));
-                }
-                Err(CopyFileError::Package(error)) => error,
-            };
-            failed_attempts += 1;
-            let pause = failed_request(&error)
-                .and_then(|failure| pause_before_retry_millis(failure, failed_attempts));
-            let Some(milliseconds) = pause else {
-                return Err(reading.failure(*error));
-            };
-            storage
-                .wait_before_retry(failed_attempts, milliseconds)
-                .await?;
-        };
-        storage.report(&progress(done));
-    }
-    package.files.close_partitions();
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io;
 
-fn failed_request(error: &PackageError) -> Option<&TransferFailure> {
-    let outermost: &(dyn Error + 'static) = error;
-    let mut error_chain = iter::successors(Some(outermost), |&error| error.source());
-    error_chain.find_map(|error| match error.downcast_ref::<SourceError>()? {
-        SourceError::Transfer { source, .. } => source.get_ref()?.downcast_ref(),
-        _ => None,
-    })
+    use byte_io::{MemorySource, to_len};
+    use futures_util::FutureExt;
+    use stock_package::testing::{FILE_NAME, PARTITION, file_content, package};
+
+    use super::*;
+    use crate::filled_ranges::StoredLayout;
+    use crate::stock_part_doubles::{fill_as_downloaded, filled_ranges, ranged_part};
+
+    #[derive(Clone, Default)]
+    struct CopiedBytes(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for CopiedBytes {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn stock_file(path: &str) -> StockFile {
+        let content = file_content();
+        StockFile {
+            partition: PARTITION.parse().unwrap(),
+            path: path.parse().unwrap(),
+            sha256: Sha256Digest::of(&content),
+            size: to_len(content.len()),
+            to: StockFileStore::Shared,
+            offset: 0,
+        }
+    }
+
+    fn copy_round(
+        package: &StockPart,
+        files: Vec<StockFile>,
+        copied: &CopiedBytes,
+    ) -> Result<PackageFilesCopy, ReleaseFilesError> {
+        let missed = MissedBytes::default();
+        copy_package_files(
+            Rc::new(package.view(missed.clone())),
+            &missed,
+            package.package_reading(),
+            files,
+            async |_name, _offset| Ok(copied.clone()),
+            &|_done| (),
+        )
+        .now_or_never()
+        .expect("a copy from memory never waits")
+    }
+
+    fn package_ranges_of(path: &str) -> Vec<Range<u64>> {
+        let mut files = PackageFiles::open(Rc::new(MemorySource::new(package()))).unwrap();
+        files
+            .find_file(PARTITION, path)
+            .unwrap()
+            .package_ranges()
+            .to_vec()
+    }
+
+    #[test]
+    fn the_files_of_a_package_read_by_address_are_copied_once_the_rounds_filled_what_each_missed() {
+        let package = ranged_part(
+            Rc::new(MemorySource::new(package())),
+            StoredLayout::AtPartOffsets,
+        );
+        let copied = CopiedBytes::default();
+        let mut fills = 0;
+
+        copy_package_files_in_rounds(
+            vec![stock_file(FILE_NAME)],
+            async |files| copy_round(&package, files, &copied),
+            async |ranges| {
+                fills += 1;
+                for range in &ranges {
+                    fill_as_downloaded(filled_ranges(&package), range);
+                }
+                Ok(())
+            },
+        )
+        .now_or_never()
+        .expect("a round in memory never waits")
+        .unwrap();
+
+        assert_eq!(*copied.0.borrow(), file_content());
+        assert_ne!(fills, 0);
+    }
+
+    #[test]
+    fn a_file_whose_listed_ranges_the_part_lacks_is_left_for_the_next_round_without_a_copy() {
+        let bytes = package();
+        let len = to_len(bytes.len());
+        let package = ranged_part(
+            Rc::new(MemorySource::new(bytes)),
+            StoredLayout::AtPartOffsets,
+        );
+        let lacked = package_ranges_of(FILE_NAME)[1].clone();
+        fill_as_downloaded(filled_ranges(&package), &(0..lacked.start));
+        fill_as_downloaded(filled_ranges(&package), &(lacked.end..len));
+        let copied = CopiedBytes::default();
+
+        let round = copy_round(&package, vec![stock_file(FILE_NAME)], &copied).unwrap();
+
+        assert_eq!(
+            round,
+            PackageFilesCopy::Needs {
+                ranges: vec![lacked],
+                left: vec![stock_file(FILE_NAME)],
+            }
+        );
+        assert!(copied.0.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_file_that_a_held_package_lacks_fails_with_the_way_the_package_is_read() {
+        let bytes = package();
+        let len = to_len(bytes.len());
+        let package = ranged_part(
+            Rc::new(MemorySource::new(bytes)),
+            StoredLayout::AtPartOffsets,
+        );
+        fill_as_downloaded(filled_ranges(&package), &(0..len));
+
+        let round = copy_round(
+            &package,
+            vec![stock_file("missing")],
+            &CopiedBytes::default(),
+        );
+
+        assert!(
+            matches!(
+                &round,
+                Err(ReleaseFilesError::StockPackage {
+                    reading: PackageReading::Address,
+                    source,
+                }) if matches!(**source, stock_package::PackageError::FileMissing { .. })
+            ),
+            "{round:?}"
+        );
+    }
 }

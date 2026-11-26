@@ -62,16 +62,6 @@ export interface PageLink {
   receive(limit: number): Promise<Uint8Array>;
 }
 
-export class RangeReadFailure extends Error {
-  override readonly name = "RangeReadFailure";
-  readonly failure: TransferFailure;
-
-  constructor(failure: TransferFailure) {
-    super(`The range request failed: ${failure.kind}.`);
-    this.failure = failure;
-  }
-}
-
 export type PauseBeforeRetry = (failure: TransferFailure, attempt: number) => number | undefined;
 
 export type FinalFailure = Exclude<TransferFailure, { kind: typeof TransferFailureKind.Connection }>;
@@ -114,8 +104,6 @@ export interface StoragePage extends ReleaseSite {
   runOnCpu(job: CpuJob): Promise<CpuJobOutcome>;
   canReadByRange(address: string): Promise<boolean>;
   canDownload(address: string): Promise<boolean>;
-  remoteFile(address: string, size: number): PageFile;
-  waitBeforeRetry(failedAttempts: number, milliseconds: number): Promise<void>;
   pickedFiles(): Promise<PickedPageFile[]>;
   removeFile(name: string): Promise<void>;
   removeAllFiles(): Promise<void>;

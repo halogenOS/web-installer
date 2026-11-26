@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use byte_io::SourceError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
@@ -16,7 +17,8 @@ use crate::page::Storage;
 use crate::picked_files::PickedFilesRead;
 use crate::release_files_failure::{CpuFailure, ReleaseFilesError};
 use crate::reset_decode::{FromBlockStart, FromReset, ResetDecode};
-use crate::stock_files::{PackageFilesRead, StockFilesRead, StockImageUnpack};
+use crate::stock_files::{PackageFilesCopy, PackageFilesRead, StockFilesRead, StockImageUnpack};
+use crate::stored_files::StoredFileUnreadable;
 
 macro_rules! cpu_jobs {
     ($($kind:ident($work:ty) -> $reply:ty),* $(,)?) => {
@@ -54,7 +56,7 @@ cpu_jobs!(
     ReadStockFilesFromReset(FromReset<StockFilesRead>) -> ResetDecode<()>,
     UnpackStockImage(FromBlockStart<StockImageUnpack>) -> WrittenBytes,
     UnpackStockImageFromReset(FromReset<StockImageUnpack>) -> ResetDecode<WrittenBytes>,
-    ReadPackageFiles(PackageFilesRead) -> (),
+    ReadPackageFiles(PackageFilesRead) -> PackageFilesCopy,
     BuildImage(ImageBuild) -> Sha256Digest,
 );
 
@@ -85,6 +87,20 @@ impl JobFile {
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::File { name, .. } | Self::Filling { name } => name,
+        }
+    }
+
+    pub(crate) fn wrap_read_error(&self, source: SourceError) -> ReleaseFilesError {
+        match self {
+            Self::File { name, .. } => ReleaseFilesError::PickedRead {
+                name: name.clone(),
+                source,
+            },
+            Self::Filling { name } => StoredFileUnreadable {
+                name: name.clone(),
+                source,
+            }
+            .into(),
         }
     }
 }

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use tsify::Tsify;
 
+use crate::firmware_source::FirmwareSource;
 use crate::page::Storage;
 use crate::release_files_failure::ReleaseFilesError;
 
@@ -23,6 +24,7 @@ pub(crate) enum StoredName<'a> {
     StockPart {
         source: SourceIndex,
         part: usize,
+        firmware: FirmwareSource<'a>,
     },
     /// The start record of a whole stored image: the listed image, with the address fetched for it.
     StartRecord(&'a StoredName<'a>),
@@ -35,7 +37,16 @@ impl Display for StoredName<'_> {
             Self::OwnStore(partition) => write!(f, "{partition}.store"),
             Self::SharedStore => f.write_str("shared-files.store"),
             Self::SuperEmpty => f.write_str("super_empty.img"),
-            Self::StockPart { source, part } => write!(f, "stock-{}-part-{part}.7z", source.0),
+            Self::StockPart {
+                source,
+                part,
+                firmware,
+            } => write!(
+                f,
+                "stock-{}-part-{part}.{}",
+                source.0,
+                firmware.stored_extension()
+            ),
             Self::StartRecord(image) => write!(f, "{image}.start"),
         }
     }

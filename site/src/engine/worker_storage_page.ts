@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { PARTIAL_CONTENT, rangeHeader } from "../remote/byte_range.ts";
-import { canDownload, canReadByRange, fetchRemoteRange, waitFor } from "../remote/fetch.ts";
-import { RangedFile } from "../remote/ranged_file.ts";
+import { canDownload, canReadByRange, fetchRemoteRange } from "../remote/fetch.ts";
 import { RequestScheduler, monotonicMilliseconds } from "../remote/request_scheduler.ts";
 import { FetchedReleaseSite } from "../remote/release_site.ts";
 import type { BodySink, ReportRetry } from "../remote/transfer.ts";
@@ -104,7 +103,7 @@ export class WorkerStoragePage implements StoragePage {
 
   async downloadRange(
     address: string,
-    { name, offset, length }: RangeDownloadTarget,
+    { name, offset, length, storedAt }: RangeDownloadTarget,
     arrival: RangeArrival,
   ): Promise<TransferResult<number>> {
     const file = this.#store.file(name);
@@ -116,7 +115,7 @@ export class WorkerStoragePage implements StoragePage {
       },
       chunk: (bytes) => {
         const taken = arrival.take(bytes);
-        file.writeAt(offset + stored, bytes.subarray(0, taken));
+        file.writeAt(storedAt + stored, bytes.subarray(0, taken));
         stored += taken;
         return taken === bytes.length;
       },
@@ -165,15 +164,6 @@ export class WorkerStoragePage implements StoragePage {
 
   canDownload(address: string): Promise<boolean> {
     return canDownload(address, this.#ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
-  }
-
-  remoteFile(address: string, size: number): PageFile {
-    return new RangedFile(address, size);
-  }
-
-  waitBeforeRetry(failedAttempts: number, milliseconds: number): Promise<void> {
-    this.#reportRetry(failedAttempts);
-    return waitFor(milliseconds);
   }
 
   async pickedFiles(): Promise<PickedPageFile[]> {

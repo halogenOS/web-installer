@@ -51,14 +51,14 @@ export const lostConnection: Reply = () => {
   throw new TypeError("The connection to the host failed.");
 };
 
-export interface RangeAnswer {
+interface RangeAnswer {
   status: number;
   body: Uint8Array<ArrayBuffer>;
   headers: Headers;
 }
 
 // The host sends the asked range of bytes as 206, and the whole file as 200 without a range it can send.
-export function answerRange(file: Uint8Array<ArrayBuffer>, range: string | null): RangeAnswer {
+function answerRange(file: Uint8Array<ArrayBuffer>, range: string | null): RangeAnswer {
   const asked = readRequestedRange(range ?? undefined, file.length);
   if (asked === undefined) return { status: HttpStatus.Ok, body: file, headers: new Headers() };
   return {
@@ -91,49 +91,4 @@ export function bodyBrokenAfter(sentBytes: Uint8Array<ArrayBuffer>, status: numb
 
 export function statusReply(status: number, headers: Record<string, string> = {}): Reply {
   return () => new Response(null, { status, headers });
-}
-
-export interface SentSyncRequest {
-  method: string;
-  href: string;
-  headers: Headers;
-}
-
-// A sync reply throws a DOMException named NetworkError where the request fails, as XMLHttpRequest does.
-export type SyncReply = (request: SentSyncRequest) => RangeAnswer;
-
-export function provideXmlHttpRequest(context: TestContext, reply: SyncReply): SentSyncRequest[] {
-  const sent: SentSyncRequest[] = [];
-  class SyncRequestDouble {
-    responseType: XMLHttpRequestResponseType = "";
-    status = 0;
-    response: ArrayBuffer | null = null;
-    #request: SentSyncRequest | undefined;
-    #headers = new Headers();
-
-    open(method: string, href: string, async: boolean): void {
-      if (async) throw new Error("The page sends only synchronous requests through XMLHttpRequest.");
-      this.#request = { method, href, headers: new Headers() };
-    }
-
-    setRequestHeader(name: string, value: string): void {
-      this.#request?.headers.set(name, value);
-    }
-
-    send(): void {
-      const request = this.#request;
-      if (request === undefined) throw new DOMException("The request was not opened.", "InvalidStateError");
-      sent.push(request);
-      const answer = reply(request);
-      this.status = answer.status;
-      this.#headers = answer.headers;
-      this.response = this.responseType === "arraybuffer" ? answer.body.slice().buffer : null;
-    }
-
-    getResponseHeader(name: string): string | null {
-      return this.#headers.get(name);
-    }
-  }
-  provideGlobal(context, globalThis, "XMLHttpRequest", SyncRequestDouble);
-  return sent;
 }

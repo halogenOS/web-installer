@@ -25,7 +25,7 @@ pub fn pause_before_retry_ms(
     Ok(pause_before_retry_millis(&failure, attempt))
 }
 
-pub(crate) fn pause_before_retry_millis(failure: &TransferFailure, attempt: u32) -> Option<f64> {
+fn pause_before_retry_millis(failure: &TransferFailure, attempt: u32) -> Option<f64> {
     pause_before_retry(failure, attempt).map(|pause| {
         let millis = pause.pick(js_sys::Math::random()).as_millis();
         // setTimeout reads its delay as a WebIDL long.
