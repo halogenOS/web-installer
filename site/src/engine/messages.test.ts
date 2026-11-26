@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { PHONE_ID } from "../browser_doubles/web_usb.ts";
+import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { RELEASE_BUILD, RELEASE_TAG } from "../engine_doubles/contract_fixtures.ts";
 import { FileChoice } from "../store/package_file.ts";
 import {
@@ -118,11 +119,12 @@ function storedFilesPort(context: TestContext): MessagePort {
 test("an install or a new choice of phone is read with the id of the phone", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [], storedFiles },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
     {
       kind: PageMessageKind.Install,
       phone: { ...PHONE_ID, serialNumber: undefined },
       releaseTag: RELEASE_TAG,
+      engine: COMPILED_ENGINE,
       cpuPorts: [],
       storedFiles,
     },
@@ -131,13 +133,21 @@ test("an install or a new choice of phone is read with the id of the phone", (co
   for (const message of messages) assert.deepEqual(readPageMessage(message), message);
 });
 
-test("an install without a phone id, a release tag, the ports of the processor workers or the port for stored files is not read", (context) => {
+test("an install without a phone id, a release tag, the compiled engine, the ports of the processor workers or the port for stored files is not read", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
-    { kind: PageMessageKind.Install, phone: { vendorId: PHONE_ID.vendorId }, releaseTag: RELEASE_TAG, cpuPorts: [], storedFiles },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, cpuPorts: [], storedFiles },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, storedFiles },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [] },
+    {
+      kind: PageMessageKind.Install,
+      phone: { vendorId: PHONE_ID.vendorId },
+      releaseTag: RELEASE_TAG,
+      engine: COMPILED_ENGINE,
+      cpuPorts: [],
+      storedFiles,
+    },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [], storedFiles },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, storedFiles },
+    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [] },
     { kind: PageMessageKind.PhoneChosen },
     { kind: "uninstall", phone: PHONE_ID },
   ];
@@ -153,7 +163,7 @@ test("picked files are read only as a list of files", () => {
   assert.equal(readPageMessage({ kind: PageMessageKind.FilesPicked, files: ["stock.zip"] }), undefined);
 });
 
-test("a package to save is read with a chosen file or a name in page storage, a release tag and its ports", async (context) => {
+test("a package to save is read with a chosen file or a name in page storage, a release tag, the compiled engine and its ports", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const file = await files.root.getFileHandle("package.zip", { create: true });
   const storedFiles = storedFilesPort(context);
@@ -161,11 +171,13 @@ test("a package to save is read with a chosen file or a name in page storage, a 
     kind: PageMessageKind.SavePackage,
     target: { kind: FileChoice.Chosen, file },
     releaseTag: RELEASE_TAG,
+    engine: COMPILED_ENGINE,
     cpuPorts: [storedFilesPort(context)],
     storedFiles,
   };
   const stored = { ...message, target: { kind: FileChoice.Stored, name: "package.zip" } };
   assert.deepEqual([readPageMessage(message), readPageMessage(stored)], [message, stored]);
+  assert.equal(readPageMessage({ ...message, engine: new Uint8Array([0]) }), undefined);
   assert.equal(readPageMessage({ ...message, cpuPorts: [file] }), undefined);
   assert.equal(readPageMessage({ ...message, storedFiles: file }), undefined);
   assert.equal(readPageMessage({ ...message, target: { kind: FileChoice.Chosen, file: new OriginPrivateFiles(0).root } }), undefined);

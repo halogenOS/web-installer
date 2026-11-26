@@ -3,11 +3,14 @@
 import type { InstallFailure, PauseBeforeRetry } from "../wasm/contract.ts";
 import { TransferFailureKind, type PhoneProblem } from "../wasm/contract_constants.ts";
 import type { PageEngineExports } from "../engine/page_engine.ts";
+import { COMPILED_ENGINE } from "./compiled_engine.ts";
 
 export class PageEngineDouble implements PageEngineExports {
   #loaded = false;
 
   listReleases: PageEngineExports["listReleases"] = () => Promise.resolve({ releases: [], unlistedTag: undefined });
+
+  compileEngine = (): Promise<WebAssembly.Module> => Promise.resolve(COMPILED_ENGINE);
 
   init = (): Promise<void> => {
     this.#loaded = true;

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { failWhenIdle } from "../browser_doubles/event_loop.ts";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
+import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { ChunkOperationKind, JobOutcomeKind } from "../wasm/contract_constants.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuReply } from "./cpu_messages.ts";
@@ -70,6 +71,15 @@ test("each chunk sent on a port comes back compressed by the engine", async (con
   assert.deepEqual(engine.compressedKinds, [ChunkOperationKind.ReplaceXz, ChunkOperationKind.ReplaceBz]);
 });
 
+test("a processor worker loads the engine compiled on the page once, at its first task", async (context) => {
+  const engine = new CpuEngineDouble();
+  const engineWorker = workerOnChannel(context, engine);
+  assert.deepEqual(engine.loadedEngines, []);
+  await engineWorker.send(compress(ChunkOperationKind.ReplaceXz, [1]));
+  await engineWorker.send(compress(ChunkOperationKind.ReplaceXz, [2]));
+  assert.deepEqual(engine.loadedEngines, [COMPILED_ENGINE]);
+});
+
 test("an engine failure comes back with its name and message", async (context) => {
   const engine = new CpuEngineDouble();
   const engineWorker = workerOnChannel(context, engine);
@@ -111,12 +121,12 @@ test("a job runs on the engine and comes back with its reply", async (context) =
   assert.deepEqual(jobs, [JOB]);
 });
 
-test("anything but a port sent to the worker makes the worker throw, and the engine is still unloaded", () => {
+test("anything but the ports with the compiled engine sent to the worker makes the worker throw, and the engine is still unloaded", () => {
   const scope = new WorkerScopeDouble<never>();
   const engine = new CpuEngineDouble();
   runCpuWorker(scope, engine);
   assert.throws(() => {
     scope.receive({ kind: CpuTaskKind.Compress });
   }, UnreadableMessageError);
-  assert.equal(engine.loads, 0);
+  assert.deepEqual(engine.loadedEngines, []);
 });

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadOnce } from "./load_once.ts";
+import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
+import { loadEngineOnce, loadOnce } from "./load_once.ts";
 
 test("every call gets the first load", async () => {
   let loads = 0;
@@ -19,4 +20,20 @@ test("a call after a failed load loads again", async () => {
   await assert.rejects(load(), thrown);
   assert.equal(await load(), "loaded");
   assert.equal(await load(), "loaded");
+});
+
+test("the engine is compiled once and loaded from the compiled module", async () => {
+  let compiles = 0;
+  const loadedFrom: WebAssembly.Module[] = [];
+  const compileEngine = loadOnce(() => {
+    compiles += 1;
+    return Promise.resolve(COMPILED_ENGINE);
+  });
+  const load = loadEngineOnce(compileEngine, (engine) => {
+    loadedFrom.push(engine);
+    return Promise.resolve();
+  });
+  await Promise.all([load(), load(), compileEngine()]);
+  assert.equal(compiles, 1);
+  assert.deepEqual(loadedFrom, [COMPILED_ENGINE]);
 });

@@ -36,7 +36,10 @@ function linkedReleaseTag(): string | undefined {
   return tag === null || tag === "" ? undefined : tag;
 }
 
-export type InstallFlowEngine = Pick<PageEngine, "listPublishedReleases" | "failureOfPhoneProblem" | "failureOfSaveDialog">;
+export type InstallFlowEngine = Pick<
+  PageEngine,
+  "listPublishedReleases" | "failureOfPhoneProblem" | "failureOfSaveDialog" | "compiledEngine"
+>;
 
 function preventUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
@@ -185,12 +188,12 @@ export function useInstallFlow(engine: InstallFlowEngine) {
         zipProblem.value = await engine.failureOfSaveDialog();
         return;
       case FileChoice.Chosen:
-      case FileChoice.Stored:
+      case FileChoice.Stored: {
         zipProblem.value = undefined;
         packageFile.value = choice;
-        begin(InstallMethod.Zip, () =>
-          InstallSession.savePackage(choice, release.tag, events),
-        );
+        const compiled = await engine.compiledEngine();
+        begin(InstallMethod.Zip, () => InstallSession.savePackage(choice, release.tag, compiled, events));
+      }
     }
   }
 
@@ -199,9 +202,8 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     if (release === undefined || !riskAccepted.value) return;
     const phone = await choosePhone();
     if (phone === undefined) return;
-    begin(InstallMethod.Flash, () =>
-      InstallSession.install(phone.id, release.tag, events),
-    );
+    const compiled = await engine.compiledEngine();
+    begin(InstallMethod.Flash, () => InstallSession.install(phone.id, release.tag, compiled, events));
   }
 
   function goToPhone(): void {

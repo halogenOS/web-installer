@@ -16,6 +16,7 @@ import { isInstallFailure } from "./install_failure.ts";
 import type { LoadEngine } from "./load_once.ts";
 
 export interface PageEngineExports {
+  compileEngine: () => Promise<WebAssembly.Module>;
   init: LoadEngine;
   listReleases: typeof listReleases;
   pauseBeforeRetry: typeof pauseBeforeRetry;
@@ -49,6 +50,10 @@ export class PageEngine {
       if (isInstallFailure(cause)) return { kind: ListingEnd.Failed, failure: cause };
       throw cause;
     }
+  }
+
+  compiledEngine(): Promise<WebAssembly.Module> {
+    return this.#engine.compileEngine();
   }
 
   async failureOfPhoneProblem(problem: PhoneProblem): Promise<InstallFailure> {

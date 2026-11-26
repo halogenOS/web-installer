@@ -3,13 +3,13 @@
 import { StoredFileClient } from "../store/stored_file_client.ts";
 import type { compressChunk, CpuPage, PageFile, PageSink, Progress, runCpuJob } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
-import type { LoadEngine } from "./load_once.ts";
+import { loadOnce, type InitEngine, type LoadEngine } from "./load_once.ts";
 import { UnreadableMessageError, isRecord } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
 import { reportOf } from "./reported_error.ts";
 
 export interface CpuEngineExports {
-  init: LoadEngine;
+  init: InitEngine;
   compressChunk: typeof compressChunk;
   runCpuJob: typeof runCpuJob;
 }
@@ -21,12 +21,15 @@ export interface CpuWorkerScope {
 export interface CpuWorkerStart {
   tasks: MessagePort;
   storedFiles: MessagePort;
+  engine: WebAssembly.Module;
 }
 
 export function readCpuWorkerStart(data: unknown): CpuWorkerStart | undefined {
   if (!isRecord(data)) return undefined;
-  const { tasks, storedFiles } = data;
-  return tasks instanceof MessagePort && storedFiles instanceof MessagePort ? { tasks, storedFiles } : undefined;
+  const { tasks, storedFiles, engine } = data;
+  return tasks instanceof MessagePort && storedFiles instanceof MessagePort && engine instanceof WebAssembly.Module
+    ? { tasks, storedFiles, engine }
+    : undefined;
 }
 
 class WorkerCpuPage implements CpuPage {
@@ -62,12 +65,17 @@ interface Answer {
 }
 
 export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): void {
-  async function perform(message: unknown, port: MessagePort, storedFiles: StoredFileClient): Promise<Answer> {
+  async function perform(
+    message: unknown,
+    port: MessagePort,
+    storedFiles: StoredFileClient,
+    loadEngine: LoadEngine,
+  ): Promise<Answer> {
     const task = readCpuTask(message);
     if (task === undefined) {
       throw new UnreadableMessageError("The engine worker sent a message that the processor worker cannot read.");
     }
-    await engine.init();
+    await loadEngine();
     switch (task.kind) {
       case CpuTaskKind.Compress: {
         const bytes = engine.compressChunk(task.operation, task.bytes);
@@ -80,9 +88,9 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
     }
   }
 
-  function workOnTasksFrom(port: MessagePort, storedFiles: StoredFileClient): void {
+  function workOnTasksFrom(port: MessagePort, storedFiles: StoredFileClient, loadEngine: LoadEngine): void {
     port.onmessage = (event: MessageEvent<unknown>) => {
-      perform(event.data, port, storedFiles).then(
+      perform(event.data, port, storedFiles, loadEngine).then(
         ({ reply, transfer }) => {
           port.postMessage(reply, transfer);
         },
@@ -99,6 +107,10 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
     if (start === undefined) {
       throw new UnreadableMessageError("The page sent a message that the processor worker cannot read.");
     }
-    workOnTasksFrom(start.tasks, new StoredFileClient(start.storedFiles));
+    workOnTasksFrom(
+      start.tasks,
+      new StoredFileClient(start.storedFiles),
+      loadOnce(() => engine.init(start.engine)),
+    );
   };
 }

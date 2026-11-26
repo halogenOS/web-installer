@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { MessagePort as ThreadPort, Worker } from "node:worker_threads";
 import { failWhenIdle } from "../browser_doubles/event_loop.ts";
 import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import type { StoredFileCopy } from "../engine_doubles/cpu_worker_thread.ts";
 import { InstallStore } from "../store/install_store.ts";
 import type { StoredFilePort } from "../store/stored_file_exchange.ts";
@@ -42,7 +43,7 @@ function processorOnThread(context: TestContext, store: InstallStore): MessagePo
     await thread.terminate();
   });
   answerOneTurnLate(storedFiles.port2, store);
-  const start: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1 };
+  const start: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1, engine: COMPILED_ENGINE };
   thread.postMessage(start, [threadPort(tasks.port1), threadPort(storedFiles.port1)]);
   return tasks.port2;
 }

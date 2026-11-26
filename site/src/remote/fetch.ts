@@ -28,6 +28,10 @@ function networkPorts(pauseBeforeRetry: PauseBeforeRetry, scheduler: AttemptSche
   };
 }
 
+export function compileRemoteModule(href: string): Promise<WebAssembly.Module> {
+  return WebAssembly.compileStreaming(fetch(href));
+}
+
 export function fetchRemote<T>(
   transfer: RemoteTransfer<T>,
   pauseBeforeRetry: PauseBeforeRetry,

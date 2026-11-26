@@ -12,6 +12,7 @@ import { UsbErrorName } from "../device/usb.ts";
 import { sharedMemoryUnavailable } from "../engine/install_failure.ts";
 import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
 import { ListingEnd, type Listing } from "../engine/page_engine.ts";
+import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
 import { createPackageFile } from "../store/install_store.ts";
@@ -62,6 +63,10 @@ class FlowEngineDouble implements InstallFlowEngine {
 
   failureOfSaveDialog(): Promise<InstallFailure> {
     return Promise.resolve(SAVE_DIALOG_FAILURE);
+  }
+
+  compiledEngine(): Promise<WebAssembly.Module> {
+    return Promise.resolve(COMPILED_ENGINE);
   }
 }
 

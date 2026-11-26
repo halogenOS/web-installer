@@ -7,7 +7,7 @@ import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
 import { StoredFileClient } from "../store/stored_file_client.ts";
 import type { install, InstallFailure, pauseBeforeRetry, savePackage } from "../wasm/contract.ts";
 import { isInstallFailure, pageStopped } from "./install_failure.ts";
-import type { LoadEngine } from "./load_once.ts";
+import type { InitEngine } from "./load_once.ts";
 import {
   PageMessageKind,
   UnreadableMessageError,
@@ -20,7 +20,7 @@ import { WorkerInstallPage } from "./worker_install_page.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
 
 export interface EngineWorkerExports {
-  init: LoadEngine;
+  init: InitEngine;
   install: typeof install;
   savePackage: typeof savePackage;
   pauseBeforeRetry: typeof pauseBeforeRetry;
@@ -49,12 +49,13 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   async function runInstall(
     phone: PhoneId,
     releaseTag: string,
+    compiled: WebAssembly.Module,
     cpuPorts: MessagePort[],
     storedFiles: MessagePort,
   ): Promise<void> {
     const run = new AbortController();
     try {
-      await engine.init();
+      await engine.init(compiled);
       const page = new WorkerInstallPage({
         findUsb: () => browserUsb(scope),
         phone,
@@ -76,13 +77,14 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   async function runSavePackage(
     target: PackageFile,
     releaseTag: string,
+    compiled: WebAssembly.Module,
     cpuPorts: MessagePort[],
     storedFiles: MessagePort,
   ): Promise<void> {
     const run = new AbortController();
     const release = await holdStoredFileHandles();
     try {
-      await engine.init();
+      await engine.init(compiled);
       const file = target.kind === FileChoice.Stored ? await createPackageFile(target.name) : target.file;
       openPackage = await file.createWritable();
       const page = new WorkerPackagePage(
@@ -119,10 +121,10 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     }
     switch (message.kind) {
       case PageMessageKind.Install:
-        void runInstall(message.phone, message.releaseTag, message.cpuPorts, message.storedFiles);
+        void runInstall(message.phone, message.releaseTag, message.engine, message.cpuPorts, message.storedFiles);
         break;
       case PageMessageKind.SavePackage:
-        void runSavePackage(message.target, message.releaseTag, message.cpuPorts, message.storedFiles);
+        void runSavePackage(message.target, message.releaseTag, message.engine, message.cpuPorts, message.storedFiles);
         break;
       case PageMessageKind.PhoneChosen:
         phonesChosenAgain.deliver(message.phone);

@@ -19,12 +19,13 @@ export interface InstallEvents {
   onCrash: (report: string) => void;
 }
 
-interface RunPorts {
+interface RunInputs {
+  engine: WebAssembly.Module;
   cpuPorts: MessagePort[];
   storedFiles: MessagePort;
 }
 
-type RunStart = (ports: RunPorts) => PageMessage;
+type RunStart = (inputs: RunInputs) => PageMessage;
 
 interface CpuChannels {
   tasks: MessageChannel;
@@ -44,25 +45,40 @@ export class InstallSession {
   readonly #cpuWorkers: Worker[];
   readonly #ended = new AbortController();
 
-  static install(phone: PhoneId, releaseTag: string, events: InstallEvents): InstallSession | InstallFailure {
-    return InstallSession.#start(events, (ports) => ({ kind: PageMessageKind.Install, phone, releaseTag, ...ports }));
-  }
-
-  static savePackage(target: PackageFile, releaseTag: string, events: InstallEvents): InstallSession | InstallFailure {
-    return InstallSession.#start(events, (ports) => ({
-      kind: PageMessageKind.SavePackage,
-      target,
+  static install(
+    phone: PhoneId,
+    releaseTag: string,
+    engine: WebAssembly.Module,
+    events: InstallEvents,
+  ): InstallSession | InstallFailure {
+    return InstallSession.#start(events, engine, (inputs) => ({
+      kind: PageMessageKind.Install,
+      phone,
       releaseTag,
-      ...ports,
+      ...inputs,
     }));
   }
 
-  static #start(events: InstallEvents, start: RunStart): InstallSession | InstallFailure {
-    if (globalThis.crossOriginIsolated !== true) return sharedMemoryUnavailable();
-    return new InstallSession(events, start);
+  static savePackage(
+    target: PackageFile,
+    releaseTag: string,
+    engine: WebAssembly.Module,
+    events: InstallEvents,
+  ): InstallSession | InstallFailure {
+    return InstallSession.#start(events, engine, (inputs) => ({
+      kind: PageMessageKind.SavePackage,
+      target,
+      releaseTag,
+      ...inputs,
+    }));
   }
 
-  private constructor(events: InstallEvents, start: RunStart) {
+  static #start(events: InstallEvents, engine: WebAssembly.Module, start: RunStart): InstallSession | InstallFailure {
+    if (globalThis.crossOriginIsolated !== true) return sharedMemoryUnavailable();
+    return new InstallSession(events, engine, start);
+  }
+
+  private constructor(events: InstallEvents, engine: WebAssembly.Module, start: RunStart) {
     this.#storedFileWorker = reportCrashesOf(
       new Worker(new URL("../store/stored_file_worker_main.ts", import.meta.url), { type: "module" }),
       events,
@@ -85,13 +101,17 @@ export class InstallSession {
         new Worker(new URL("./cpu_worker_main.ts", import.meta.url), { type: "module" }),
         events,
       );
-      const cpuStart: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1 };
+      const cpuStart: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1, engine };
       worker.postMessage(cpuStart, [tasks.port1, storedFiles.port1]);
       return worker;
     });
     const engineFiles = new MessageChannel();
     const served = [engineFiles.port1, ...cpuChannels.map(({ storedFiles }) => storedFiles.port2)];
-    const run: RunPorts = { cpuPorts: cpuChannels.map(({ tasks }) => tasks.port2), storedFiles: engineFiles.port2 };
+    const run: RunInputs = {
+      engine,
+      cpuPorts: cpuChannels.map(({ tasks }) => tasks.port2),
+      storedFiles: engineFiles.port2,
+    };
     runSessionAlone(this.#ended.signal, () => {
       const serve: StoredFileWorkerMessage = { kind: StoredFileWorkerMessageKind.Serve, ports: served };
       this.#storedFileWorker.postMessage(serve, served);

@@ -27,6 +27,7 @@ export type PageMessage =
       kind: typeof PageMessageKind.Install;
       phone: PhoneId;
       releaseTag: string;
+      engine: WebAssembly.Module;
       cpuPorts: MessagePort[];
       storedFiles: MessagePort;
     }
@@ -36,6 +37,7 @@ export type PageMessage =
       kind: typeof PageMessageKind.SavePackage;
       target: PackageFile;
       releaseTag: string;
+      engine: WebAssembly.Module;
       cpuPorts: MessagePort[];
       storedFiles: MessagePort;
     }
@@ -229,19 +231,22 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
 
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, phone, releaseTag, target, files, cpuPorts, storedFiles } = data;
+  const { kind, phone, releaseTag, target, files, engine, cpuPorts, storedFiles } = data;
   if (kind === PageMessageKind.Stop) return { kind };
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
-  const runPorts = isPortList(cpuPorts) && storedFiles instanceof MessagePort ? { cpuPorts, storedFiles } : undefined;
+  const runInputs =
+    engine instanceof WebAssembly.Module && isPortList(cpuPorts) && storedFiles instanceof MessagePort
+      ? { engine, cpuPorts, storedFiles }
+      : undefined;
   if (kind === PageMessageKind.SavePackage) {
     const packageFile = readPackageFile(target);
-    if (packageFile === undefined || typeof releaseTag !== "string" || runPorts === undefined) return undefined;
-    return { kind, target: packageFile, releaseTag, ...runPorts };
+    if (packageFile === undefined || typeof releaseTag !== "string" || runInputs === undefined) return undefined;
+    return { kind, target: packageFile, releaseTag, ...runInputs };
   }
   if (!isPhoneId(phone)) return undefined;
   if (kind === PageMessageKind.PhoneChosen) return { kind, phone };
-  if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runPorts !== undefined) {
-    return { kind, phone, releaseTag, ...runPorts };
+  if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runInputs !== undefined) {
+    return { kind, phone, releaseTag, ...runInputs };
   }
   return undefined;
 }

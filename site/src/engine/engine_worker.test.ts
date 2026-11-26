@@ -13,6 +13,7 @@ import {
 } from "../browser_doubles/origin_private_files.ts";
 import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
+import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf } from "../engine_doubles/contract_fixtures.ts";
 import { createPackageFile, readStoredPackage } from "../store/install_store.ts";
@@ -20,7 +21,7 @@ import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import type { InstallFailure, InstallPage, PackagePage, Progress } from "../wasm/contract.ts";
 import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
 import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
-import type { LoadEngine } from "./load_once.ts";
+import type { InitEngine } from "./load_once.ts";
 import {
   PageMessageKind,
   UnreadableMessageError,
@@ -56,7 +57,7 @@ class EngineWorkerScopeDouble extends WorkerScopeDouble<WorkerMessage> implement
 }
 
 interface EngineStandIns {
-  init?: LoadEngine;
+  init?: InitEngine;
   install?: (page: InstallPage, releaseTag: string) => Promise<void>;
   savePackage?: (page: PackagePage, releaseTag: string) => Promise<void>;
 }
@@ -87,18 +88,19 @@ function install(context: TestContext): PageMessage {
     kind: PageMessageKind.Install,
     phone: PHONE_ID,
     releaseTag: RELEASE_TAG,
+    engine: COMPILED_ENGINE,
     cpuPorts: [],
     storedFiles: storedFilesPort(context),
   };
 }
 
-test("an install loads the engine, then runs it on the release and on the phone chosen on the page", async (context) => {
+test("an install loads the engine compiled on the page, then runs it on the release and on the phone chosen on the page", async (context) => {
   const phone = fastbootPhone();
-  let loaded = false;
-  const ran: { loaded: boolean; releaseTag: string }[] = [];
+  let loaded: WebAssembly.Module | undefined;
+  const ran: { loaded: WebAssembly.Module | undefined; releaseTag: string }[] = [];
   const scope = workerOnUsb(new UsbSystemDouble([phone]), {
-    init: () => {
-      loaded = true;
+    init: (engine) => {
+      loaded = engine;
       return Promise.resolve();
     },
     install: async (page, releaseTag) => {
@@ -109,7 +111,7 @@ test("an install loads the engine, then runs it on the release and on the phone 
   });
   scope.receive(install(context));
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
-  assert.deepEqual(ran, [{ loaded: true, releaseTag: RELEASE_TAG }]);
+  assert.deepEqual(ran, [{ loaded: COMPILED_ENGINE, releaseTag: RELEASE_TAG }]);
   assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[1]]);
 });
 
@@ -253,6 +255,7 @@ function saveOnFile(
     kind: PageMessageKind.SavePackage,
     target,
     releaseTag: RELEASE_TAG,
+    engine: COMPILED_ENGINE,
     cpuPorts,
     storedFiles: storedFilesPort(context),
   });
@@ -303,6 +306,7 @@ test("a save whose file cannot be written goes to the page as a stopped page, an
     kind: PageMessageKind.SavePackage,
     target: { kind: FileChoice.Chosen, file },
     releaseTag: RELEASE_TAG,
+    engine: COMPILED_ENGINE,
     cpuPorts: [],
     storedFiles: storedFilesPort(context),
   });
