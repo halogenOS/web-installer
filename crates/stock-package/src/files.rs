@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, CopyError, Scratch, SourceError, visit_pieces};
@@ -75,10 +76,7 @@ impl PartitionFiles {
                 partition: self.partition.clone(),
                 source,
             })?
-            .ok_or_else(|| PackageError::FileMissing {
-                partition: self.partition.clone(),
-                path: path.to_owned(),
-            })?;
+            .ok_or_else(|| self.file_missing(path))?;
         Ok(PartitionFile {
             path: path.to_owned(),
             file,
@@ -93,6 +91,18 @@ impl PartitionFiles {
     pub fn data_start(&self, file: &PartitionFile) -> Result<Option<DataStart>, PackageError> {
         file.file
             .data_start()
+            .map_err(|source| PackageError::Filesystem {
+                partition: self.partition.clone(),
+                source,
+            })
+    }
+
+    pub(crate) fn image_ranges(
+        &self,
+        file: &PartitionFile,
+    ) -> Result<Vec<Range<u64>>, PackageError> {
+        file.file
+            .data_ranges()
             .map_err(|source| PackageError::Filesystem {
                 partition: self.partition.clone(),
                 source,
@@ -141,6 +151,14 @@ impl PartitionFiles {
             });
         }
         Ok(())
+    }
+
+    #[must_use]
+    fn file_missing(&self, path: &str) -> PackageError {
+        PackageError::FileMissing {
+            partition: self.partition.clone(),
+            path: path.to_owned(),
+        }
     }
 
     #[must_use]

@@ -23,21 +23,21 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 zip = { version = "=9.2.0", default-features = false, features = ["deflate"] }
 
-byte-io = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
-failure-text = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
+byte-io = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
+failure-text = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
 fastboot = { path = "crates/fastboot" }
-fs-read = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
+fs-read = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
 image-archive = { git = "https://git.halogenos.org/halogenOS/android_external_xos", rev = "45366d4308ab25774e0bf336014e9e54334144b4" }
-image-build = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
-ota-package = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
-release = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
-sha256 = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
-sparse-image = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
+image-build = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
+ota-package = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
+release = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
+sha256 = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
+sparse-image = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
 stock-package = { path = "crates/stock-package" }
 transfer-retry = { path = "crates/transfer-retry" }
-update-metadata = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
+update-metadata = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
 wasm = { path = "crates/wasm" }
-zip-records = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "5f46d1e0be51a4ad06315ddcaa0c5a239b986142" }
+zip-records = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45" }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

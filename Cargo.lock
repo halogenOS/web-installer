@@ -20,7 +20,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "app-import"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "flate2",
  "zip-records",
@@ -88,7 +88,7 @@ dependencies = [
 [[package]]
 name = "byte-io"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 
 [[package]]
 name = "bytes"
@@ -136,7 +136,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 [[package]]
 name = "counted"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 
 [[package]]
 name = "cpufeatures"
@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "dex-import"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "zip-records",
 ]
@@ -229,7 +229,7 @@ dependencies = [
 [[package]]
 name = "failure-text"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 
 [[package]]
 name = "fastboot"
@@ -243,7 +243,7 @@ dependencies = [
 [[package]]
 name = "file-meta"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "serde",
 ]
@@ -260,7 +260,7 @@ dependencies = [
 [[package]]
 name = "fs-read"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "byte-io",
  "ext4-view",
@@ -310,7 +310,7 @@ dependencies = [
 [[package]]
 name = "git-commit"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "serde",
  "tsify",
@@ -358,7 +358,7 @@ dependencies = [
 [[package]]
 name = "image-build"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "app-import",
  "blob-fixups",
@@ -455,7 +455,7 @@ checksum = "7ef0d4ed8669f8f8826eb00dc878084aa8f253506c4fd5e8f58f5bce72ddb97e"
 [[package]]
 name = "lz4hc"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 
 [[package]]
 name = "lzma-rust2"
@@ -469,7 +469,7 @@ dependencies = [
 [[package]]
 name = "lzma-sdk-xz"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "byte-io",
  "crc32fast",
@@ -496,7 +496,7 @@ dependencies = [
 [[package]]
 name = "ota-package"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "base64",
  "byte-io",
@@ -599,7 +599,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "release"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "blob-fixups",
  "byte-delta",
@@ -712,7 +712,7 @@ dependencies = [
 [[package]]
 name = "sha256"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "byte-io",
  "serde",
@@ -736,7 +736,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "sparse-image"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "byte-io",
 ]
@@ -751,6 +751,7 @@ dependencies = [
  "lzma-rust2",
  "prost",
  "sha256",
+ "stock-package",
  "update-metadata",
  "zip",
  "zip-records",
@@ -848,7 +849,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "update-metadata"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 dependencies = [
  "prost",
 ]
@@ -989,12 +990,12 @@ dependencies = [
 [[package]]
 name = "zip-records"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 
 [[package]]
 name = "zlib-deflate"
 version = "0.1.0"
-source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=5f46d1e0be51a4ad06315ddcaa0c5a239b986142#5f46d1e0be51a4ad06315ddcaa0c5a239b986142"
+source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev=f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45#f42dd08a2ed3eceb9d853fd7ec19e8b14c891d45"
 
 [[package]]
 name = "zlib-rs"

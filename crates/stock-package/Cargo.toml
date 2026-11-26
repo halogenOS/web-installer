@@ -17,8 +17,12 @@ update-metadata.workspace = true
 zip.workspace = true
 zip-records.workspace = true
 
+[features]
+testing = ["byte-io/testing", "fs-read/testing"]
+
 [dev-dependencies]
-fs-read = { workspace = true, features = ["testing"] }
+byte-io = { workspace = true, features = ["testing"] }
+stock-package = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

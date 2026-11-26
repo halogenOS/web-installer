@@ -8,10 +8,13 @@ mod files;
 mod operation;
 mod package_files;
 mod partition;
+#[cfg(feature = "testing")]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
 use std::io::BufReader;
+use std::ops::Range;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, SliceSource, SourceCursor, SourceError, clamp_len, to_len};
@@ -23,14 +26,20 @@ use zip_records::LONGEST_END_RECORD_LEN;
 
 pub use error::{CopyFileError, PackageError};
 pub use files::{PartitionFile, PartitionFiles};
-pub use package_files::PackageFiles;
+pub use package_files::{PackageFile, PackageFiles};
 
 use crate::partition::PartitionImage;
 
 const PAYLOAD_ENTRY: &str = "payload.bin";
 
+pub(crate) struct OpenedPartition {
+    pub(crate) image: Rc<PartitionImage>,
+    pub(crate) files: PartitionFiles,
+}
+
 pub(crate) struct StockPackage {
     payload: Rc<dyn ByteSource>,
+    payload_start: u64,
     data_start: u64,
     block_size: u64,
     manifest: DeltaArchiveManifest,
@@ -38,7 +47,9 @@ pub(crate) struct StockPackage {
 
 impl StockPackage {
     pub(crate) fn open(package: Rc<dyn ByteSource>) -> Result<Self, PackageError> {
-        let payload: Rc<dyn ByteSource> = Rc::new(find_payload(package)?);
+        let payload = find_payload(package)?;
+        let payload_start = payload.range().start;
+        let payload: Rc<dyn ByteSource> = Rc::new(payload);
         let mut header = [0; PayloadHeader::LEN];
         let header_len = to_len(header.len());
         payload
@@ -65,16 +76,22 @@ impl StockPackage {
             .saturating_add(u64::from(metadata_signature_len));
         Ok(Self {
             payload,
+            payload_start,
             data_start,
             block_size,
             manifest,
         })
     }
 
-    pub(crate) fn partition_files(&self, partition: &str) -> Result<PartitionFiles, PackageError> {
-        let image = self.partition(partition)?;
+    pub(crate) fn open_partition(&self, partition: &str) -> Result<OpenedPartition, PackageError> {
+        let image = Rc::new(self.partition(partition)?);
         let piece_len = image.largest_operation_len();
-        PartitionFiles::open(partition, Rc::new(image), piece_len)
+        let files = PartitionFiles::open(partition, image.clone(), piece_len)?;
+        Ok(OpenedPartition { image, files })
+    }
+
+    pub(crate) fn package_range(&self, payload_range: &Range<u64>) -> Range<u64> {
+        self.payload_start + payload_range.start..self.payload_start + payload_range.end
     }
 
     fn partition(&self, partition: &str) -> Result<PartitionImage, PackageError> {

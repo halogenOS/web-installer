@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, SourceError, clamp_len, to_len};
@@ -138,6 +139,32 @@ impl PartitionImage {
             .max()
             .unwrap_or(0);
         NonZeroUsize::new(clamp_len(largest, usize::MAX)).unwrap_or(NonZeroUsize::MIN)
+    }
+
+    pub(crate) fn data_ranges(
+        &self,
+        image_ranges: impl IntoIterator<Item = Range<u64>>,
+    ) -> Vec<Range<u64>> {
+        let operations: BTreeSet<usize> = image_ranges
+            .into_iter()
+            .flat_map(|range| self.operations_writing(range))
+            .collect();
+        operations
+            .into_iter()
+            .map(|operation| self.operations[operation].data.clone())
+            .collect()
+    }
+
+    fn operations_writing(&self, range: Range<u64>) -> impl Iterator<Item = usize> + '_ {
+        let first = self
+            .runs
+            .range(..=range.start)
+            .next_back()
+            .map_or(range.start, |(start, _)| *start);
+        self.runs
+            .range(first..range.end)
+            .filter(move |(start, run)| *start + run.len > range.start)
+            .map(|(_, run)| run.operation)
     }
 
     fn is_free(&self, start: u64, len: u64) -> bool {
