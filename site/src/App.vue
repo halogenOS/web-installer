@@ -24,7 +24,7 @@ import StepRail from "./ui/StepRail.vue";
 import PrivacyPolicy from "./ui/PrivacyPolicy.vue";
 import { PRIVACY_POLICY_ADDRESS } from "./ui/privacy_policy.ts";
 import ThemeSwitch from "./ui/ThemeSwitch.vue";
-import { Stage } from "./wasm/contract.ts";
+import { Stage } from "./wasm/contract_constants.ts";
 
 const flow = useInstallFlow(pageEngine);
 const { phase, step, reports } = flow;

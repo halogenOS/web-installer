@@ -5,18 +5,18 @@ use std::fmt::Display;
 
 use failure_text::cause_sentence;
 use serde::Serialize;
-use wasm_bindgen::JsValue;
+use tsify::{Ts, Tsify};
 
 pub(crate) const REPORT_DEFECT: &str = "This is a defect of the installer. Report this text to us.";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PageFailure {
+pub struct InstallFailure {
     cause: String,
     next_step: &'static str,
 }
 
-impl PageFailure {
+impl InstallFailure {
     pub(crate) fn new(cause: impl Display, next_step: &'static str) -> Self {
         Self {
             cause: cause_sentence(cause),
@@ -25,6 +25,8 @@ impl PageFailure {
     }
 }
 
-pub(crate) fn page_failure(cause: impl Display, next_step: &'static str) -> JsValue {
-    serde_wasm_bindgen::to_value(&PageFailure::new(cause, next_step)).unwrap_or_else(Into::into)
+pub(crate) fn page_failure(cause: impl Display, next_step: &'static str) -> Ts<InstallFailure> {
+    InstallFailure::new(cause, next_step)
+        .into_ts()
+        .expect("an install failure is two texts")
 }

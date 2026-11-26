@@ -2,15 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { openSharedFile, type SyncFile } from "../store/install_store.ts";
 import { endWorkerOnceItsFilesAreClosed } from "../store/worker_file_handles.ts";
-import type init from "../wasm/web_installer_wasm.js";
-import type { compressChunk, runCpuJob } from "../wasm/web_installer_wasm.js";
-import type { CpuPage, PageFile, PageSink, Progress } from "../wasm/contract.ts";
+import type { compressChunk, CpuJobOutcome, CpuPage, PageFile, PageSink, Progress, runCpuJob } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
+import type { LoadEngine } from "./load_once.ts";
 import { PageMessageKind, readPageMessage, UnreadableMessageError } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
 
 export interface CpuEngineExports {
-  init: typeof init;
+  init: LoadEngine;
   compressChunk: typeof compressChunk;
   runCpuJob: typeof runCpuJob;
 }
@@ -72,7 +71,7 @@ interface Answer {
   transfer: Transferable[];
 }
 
-async function endOfJob(page: WorkerCpuPage, run: Promise<object>): Promise<Answer> {
+async function endOfJob(page: WorkerCpuPage, run: Promise<CpuJobOutcome>): Promise<Answer> {
   const reply = await run;
   await page.flushSharedFiles();
   return { reply: { kind: CpuReplyKind.JobDone, reply }, transfer: [] };

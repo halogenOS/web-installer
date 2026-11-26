@@ -8,19 +8,13 @@ import { provideGlobal } from "../browser_doubles/globals.ts";
 import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
 import { provideWorkers, type StartedWorkers, type WorkerDouble } from "../browser_doubles/web_workers.ts";
-import { PhoneProblem, UsbErrorName } from "../device/usb.ts";
+import { UsbErrorName } from "../device/usb.ts";
 import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
 import { ListingEnd, type Listing } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
-import {
-  AskedFiles,
-  BuildStepKind,
-  Stage,
-  type InstallFailure,
-  type ListedRelease,
-  type Progress,
-} from "../wasm/contract.ts";
+import { AskedFiles, BuildStepKind, PhoneProblem, Stage } from "../wasm/contract_constants.ts";
+import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
 import { Phase, useInstallFlow, type InstallFlowEngine } from "./install_flow.ts";
 

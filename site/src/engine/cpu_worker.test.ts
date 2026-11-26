@@ -7,7 +7,7 @@ import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origi
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { InstallStore } from "../store/install_store.ts";
-import { ChunkOperationKind, Stage } from "../wasm/contract.ts";
+import { ChunkOperationKind, JobOutcomeKind, Stage } from "../wasm/contract_constants.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuReply } from "./cpu_messages.ts";
 import { runCpuWorker } from "./cpu_worker.ts";
 import { UnreadableMessageError } from "./messages.ts";
@@ -106,10 +106,10 @@ test("a job runs on the engine and comes back with its reply", async (context) =
   const jobs: object[] = [];
   engine.job = (_page, job) => {
     jobs.push(job);
-    return Promise.resolve({ reply: "built" });
+    return Promise.resolve({ kind: JobOutcomeKind.Done, reply: "built" });
   };
   const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { reply: "built" } }]);
+  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "built" } }]);
   assert.deepEqual(jobs, [JOB]);
 });
 
@@ -127,12 +127,12 @@ test("each piece that a job writes is in the stored file once its write returns,
     sink.write(new Uint8Array([3]));
     page.report(progress);
     sink.flush();
-    return { reply: [taken, ...storedAfterFirst] };
+    return { kind: JobOutcomeKind.Done, reply: [taken, ...storedAfterFirst].map(String) };
   };
   const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
   assert.deepEqual(replies, [
     { kind: CpuReplyKind.Report, progress },
-    { kind: CpuReplyKind.JobDone, reply: { reply: [2, 1, 2] } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: ["2", "1", "2"] } },
   ]);
   assert.deepEqual(stored.read(0, 8), new Uint8Array([0, 0, 0, 0, 1, 2, 3, 0]));
   await store.remove("vendor.img");
@@ -149,10 +149,10 @@ test("a job reads the ranges of a shared stored file that the engine worker goes
     const part = await page.sharedFile("stock-0-part-0.7z");
     const first = [...part.read(0, 2)];
     stored.writeAt(2, new Uint8Array([3, 4]));
-    return { reply: [...first, ...part.read(2, 2)] };
+    return { kind: JobOutcomeKind.Done, reply: [...first, ...part.read(2, 2)].map(String) };
   };
   const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { reply: [1, 2, 3, 4] } }]);
+  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: ["1", "2", "3", "4"] } }]);
   await store.remove("stock-0-part-0.7z");
 });
 

@@ -7,7 +7,8 @@ import FileDownloadLink from "../ui/FileDownloadLink.vue";
 import { Outcome } from "../ui/outcome.ts";
 import OutcomeMark from "../ui/OutcomeMark.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
-import { StepKind, type InstallPlan } from "../wasm/contract.ts";
+import { StepKind } from "../wasm/contract_constants.ts";
+import type { InstallPlan } from "../wasm/contract.ts";
 
 const props = defineProps<{
   plan: InstallPlan;

@@ -5,10 +5,16 @@
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
+    "engine": "engine=$(nix build ..#engine --no-link --print-out-paths) && cp -f \"$engine\"/* src/wasm/ && node tools/write_contract_constants.ts",
+    "predev": "npm run engine",
     "dev": "vite",
+    "prebuild": "npm run engine",
     "build": "vue-tsc --noEmit && vite build && nitro build",
-    "typecheck": "vue-tsc --noEmit",
+    "pretypecheck": "npm run engine",
+    "typecheck": "vue-tsc --noEmit && vue-tsc --noEmit -p tsconfig.engine-types.json",
+    "prelint": "npm run engine",
     "lint": "eslint . --max-warnings 0",
+    "pretest": "npm run engine",
     "test": "node --test 'src/**/*.test.ts'"
   },
   "dependencies": {

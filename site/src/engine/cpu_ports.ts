@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import type { ChunkOperationKind, Progress } from "../wasm/contract.ts";
+import type { ChunkOperationKind } from "../wasm/contract_constants.ts";
+import type { CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuTask, type TaskEnd } from "./cpu_messages.ts";
 
 interface WaitingTask {
@@ -68,7 +69,7 @@ export class CpuPorts {
     });
   }
 
-  run(job: object): Promise<object> {
+  run(job: CpuJob): Promise<CpuJobOutcome> {
     return new Promise((resolve, reject) => {
       this.#start({ kind: CpuTaskKind.Job, job }, [], (end) => {
         if (end.kind === CpuReplyKind.JobDone) resolve(end.reply);

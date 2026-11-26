@@ -13,6 +13,7 @@ use release::{
 };
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
+use tsify::Tsify;
 
 use crate::arrived_bytes::ArrivedBytes;
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
@@ -225,7 +226,7 @@ fn split_store_files<'s, 'a: 's>(
     Ok((stock_files, fetches))
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct ImageBuild {
     partition: PartitionName,
     image: BuiltImage,
@@ -233,7 +234,7 @@ pub(crate) struct ImageBuild {
     files: Vec<PlacedFile>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 struct PlacedFile {
     sha256: Sha256Digest,
     store: usize,

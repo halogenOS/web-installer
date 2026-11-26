@@ -14,13 +14,8 @@ import {
   type Reply,
   type SentRequest,
 } from "../browser_doubles/web_requests.ts";
-import {
-  TransferEnd,
-  TransferFailureKind,
-  type FileDigest,
-  type PauseBeforeRetry,
-  type RangeArrival,
-} from "../wasm/contract.ts";
+import type { FileDigest, PauseBeforeRetry, RangeArrival } from "../wasm/contract.ts";
+import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { WorkerStoragePage } from "./worker_storage_page.ts";
 
@@ -202,7 +197,7 @@ test("a host that has no range for the rest of a stored file fails the download 
   page.fileFrom("super.img", 0).write(IMAGE.slice(0, 3));
   assert.deepEqual(await page.download(IMAGE_HREF, { name: "super.img", offset: 0, size: IMAGE.length }, digest), {
     kind: TransferEnd.Failed,
-    failure: { kind: TransferFailureKind.Status, status: HttpStatus.RangeNotSatisfiable, retryAfter: null },
+    failure: { kind: TransferFailureKind.Status, status: HttpStatus.RangeNotSatisfiable, retryAfter: undefined },
   });
   assert.deepEqual(page.file("super.img").read(0, 3), IMAGE.slice(0, 3));
   assert.equal(page.file("super.img").size(), 3);
@@ -226,7 +221,7 @@ test("a failed download frees the digest and returns the failure", async (contex
   await page.createFile("boot.img", IMAGE.length);
   assert.deepEqual(await page.download(IMAGE_HREF, { name: "boot.img", offset: 0, size: IMAGE.length }, digest), {
     kind: TransferEnd.Failed,
-    failure: { kind: TransferFailureKind.Status, status: HttpStatus.NotFound, retryAfter: null },
+    failure: { kind: TransferFailureKind.Status, status: HttpStatus.NotFound, retryAfter: undefined },
   });
   assert.equal(digest.frees, 1);
 });

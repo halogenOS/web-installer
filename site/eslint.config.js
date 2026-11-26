@@ -95,6 +95,7 @@ export default tseslint.config(
       ".output/**",
       ".nitro/**",
       "node_modules/**",
+      "src/wasm/web_installer_wasm.d.ts",
       "src/wasm/web_installer_wasm.js",
     ],
   },

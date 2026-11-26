@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChunkOperationKind, Stage } from "../wasm/contract.ts";
+import { ChunkOperationKind, JobOutcomeKind, NextStep, Stage } from "../wasm/contract_constants.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, readCpuTask } from "./cpu_messages.ts";
 
 test("a chunk to compress is read with a kind of chunk operation and its bytes", () => {
@@ -18,11 +18,13 @@ test("a job is read as the object that the engine hands over", () => {
   assert.deepEqual(readCpuTask(task), task);
 });
 
-test("a task with an unknown kind, without bytes or with a job that is no object is not read", () => {
+test("a task is read only with a known kind and the fields of that kind", () => {
   const tasks = [
     { kind: CpuTaskKind.Compress, operation: "replace_zstd", bytes: new Uint8Array([1]) },
     { kind: CpuTaskKind.Compress, operation: ChunkOperationKind.ReplaceXz, bytes: [1] },
     { kind: CpuTaskKind.Job, job: "build_image" },
+    { kind: CpuTaskKind.Job, job: { sleep: {} } },
+    { kind: CpuTaskKind.Job, job: { build_image: "vendor" } },
     { kind: CpuTaskKind.Job },
     { kind: "sleep" },
     null,
@@ -33,7 +35,11 @@ test("a task with an unknown kind, without bytes or with a job that is no object
 test("a reply of a processor worker is read with the fields of its kind", () => {
   const replies = [
     { kind: CpuReplyKind.Compressed, bytes: new Uint8Array([9]) },
-    { kind: CpuReplyKind.JobDone, reply: { reply: null } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null } },
+    {
+      kind: CpuReplyKind.JobDone,
+      reply: { kind: JobOutcomeKind.Refused, failure: { cause: "The disk is full.", next_step: NextStep.FreeStorage } },
+    },
     { kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is too large." },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, partition: "vendor", done: 1, total: 4 } },
   ];
@@ -44,6 +50,9 @@ test("a reply without the fields of its kind is not read", () => {
   const replies = [
     { kind: CpuReplyKind.Compressed },
     { kind: CpuReplyKind.JobDone, reply: "null" },
+    { kind: CpuReplyKind.JobDone, reply: { reply: null } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Refused } },
     { kind: CpuReplyKind.Failed, name: "RangeError" },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, done: 1, total: 4 } },
     { kind: "half_done", bytes: new Uint8Array([9]) },

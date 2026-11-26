@@ -14,8 +14,8 @@ use crate::images_for::ImagesFor;
 use crate::install_failure::InstallError;
 use crate::page::{InstallPage, OpenFailure, Page};
 use crate::phone_check_failure::PhoneUnfit;
-use crate::phone_check_report::PhoneCheckReport;
-use crate::progress::{Progress, ReleasePlan};
+use crate::phone_check_report::PhoneCheck;
+use crate::progress::{InstallPlan, Progress};
 use crate::release_images::store_checked_images;
 use crate::releases::read_release_of_tag;
 use crate::stored_files::StoredName;
@@ -30,7 +30,7 @@ use crate::stored_files::StoredName;
 pub async fn install(page: InstallPage, release_tag: String) -> Result<(), JsValue> {
     run(&Page::new(page), &release_tag)
         .await
-        .map_err(|failure| failure.to_page_failure())
+        .map_err(|failure| failure.to_page_failure().into())
 }
 
 async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
@@ -41,12 +41,12 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
         Box::new(move |text| messages.show_phone_message(text)),
     );
     let (published, release) = read_release_of_tag(page.site(), release_tag).await?;
-    page.report(&Progress::Checking(ReleasePlan::of(
+    page.report(&Progress::Checking(InstallPlan::of(
         &release,
         ImagesFor::Install,
     )));
     let phone = check_phone(&mut fastboot, &release, &mut |check| {
-        page.report(&Progress::PhoneChecked(PhoneCheckReport::of(check)));
+        page.report(&Progress::PhoneChecked(PhoneCheck::of(check)));
     })
     .await?
     .map_err(|failure| {

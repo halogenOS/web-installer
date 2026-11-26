@@ -16,7 +16,10 @@ use crate::host::HostFailure;
 /// Fails with a [host contract violation](crate#failures) when `kind` is not a chunk operation
 /// kind, and with a [compression failure](crate#failures) when the compressor fails on `chunk`.
 #[wasm_bindgen(js_name = compressChunk)]
-pub fn compress_chunk(kind: JsValue, chunk: Vec<u8>) -> Result<Vec<u8>, JsValue> {
+pub fn compress_chunk(
+    #[wasm_bindgen(unchecked_param_type = "ChunkOperationKind")] kind: JsValue,
+    chunk: Vec<u8>,
+) -> Result<Vec<u8>, JsValue> {
     let kind: ChunkOperationKind = serde_wasm_bindgen::from_value(kind)
         .map_err(|error| HostFailure::contract_violation(error.to_string()).to_error())?;
     let data = operation_data(kind, chunk)

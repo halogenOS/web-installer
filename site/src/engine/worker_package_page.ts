@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import type { ChunkOperationKind, PackagePage } from "../wasm/contract.ts";
+import type { PackagePage } from "../wasm/contract.ts";
+import type { ChunkOperationKind } from "../wasm/contract_constants.ts";
 import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 
 export class WorkerPackagePage extends WorkerStoragePage implements PackagePage {

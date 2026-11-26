@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RELEASE_BUILD } from "../engine_doubles/contract_fixtures.ts";
-import { Stage, type InstallPlan } from "../wasm/contract.ts";
+import { Stage } from "../wasm/contract_constants.ts";
+import type { InstallPlan } from "../wasm/contract.ts";
 import { InstallStep } from "./install_steps.ts";
 import { emptyReports, recordProgress, stepOfReports } from "./run_reports.ts";
 

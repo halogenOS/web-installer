@@ -3,15 +3,17 @@
 
 use release::{GitRepository, Image, PartitionName, Release, Source, Step, StockPackage};
 use serde::Serialize;
+use tsify::Tsify;
 use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
 use crate::images_for::ImagesFor;
-use crate::page_failure::PageFailure;
-use crate::phone_check_report::PhoneCheckReport;
+use crate::page_failure::InstallFailure;
+use crate::phone_check_report::PhoneCheck;
 use crate::picked_files::{AskedFile, AskedFiles};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Tsify)]
 #[serde(
     tag = "stage",
     rename_all = "snake_case",
@@ -19,14 +21,14 @@ use crate::picked_files::{AskedFile, AskedFiles};
 )]
 pub(crate) enum Progress<'a> {
     Connecting,
-    Checking(ReleasePlan<'a>),
-    PhoneChecked(PhoneCheckReport<'a>),
+    Checking(InstallPlan<'a>),
+    PhoneChecked(PhoneCheck<'a>),
     ReadingRelease,
-    ReleaseRead(ReleasePlan<'a>),
+    ReleaseRead(InstallPlan<'a>),
     ChoosingFiles {
         asked: AskedFiles,
         files: Vec<AwaitedFile<'a>>,
-        wrong_picks: Vec<PageFailure>,
+        wrong_picks: Vec<InstallFailure>,
     },
     FilesPicked {
         asked: AskedFiles,
@@ -91,13 +93,16 @@ pub(crate) enum Progress<'a> {
     PackageSaved,
 }
 
+#[wasm_bindgen(typescript_custom_section)]
+const STAGE_DECLARATION: &str = r#"export type Stage = Progress["stage"];"#;
+
 impl Progress<'_> {
     pub(crate) fn to_page_value(&self) -> JsValue {
         serde_wasm_bindgen::to_value(self).expect("every number of a report is below 2^53")
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BlockDownload {
     pub(crate) downloaded: u64,
@@ -105,22 +110,22 @@ pub(crate) struct BlockDownload {
     pub(crate) read_from: BlockEdge,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BlockEdge {
     Start,
     End,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Tsify)]
 pub(crate) struct AwaitedFile<'a> {
     pub(crate) file: &'a AskedFile<'a>,
     pub(crate) picked: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ReleasePlan<'a> {
+pub(crate) struct InstallPlan<'a> {
     device: &'a str,
     build: &'a str,
     shipped: Vec<&'a str>,
@@ -130,7 +135,7 @@ pub(crate) struct ReleasePlan<'a> {
     install: Vec<&'a Step>,
 }
 
-impl<'a> ReleasePlan<'a> {
+impl<'a> InstallPlan<'a> {
     pub(crate) fn of(release: &'a Release, run: ImagesFor) -> Self {
         let parts = release.parts();
         let names = |images: Vec<(&'a PartitionName, &'a Image)>| {

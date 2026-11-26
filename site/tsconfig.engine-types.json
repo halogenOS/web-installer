@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: The halogenOS Project
+// SPDX-License-Identifier: GPL-3.0-only
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "skipLibCheck": false,
+    "types": []
+  },
+  "include": [],
+  "files": ["src/wasm/web_installer_wasm.d.ts"]
+}

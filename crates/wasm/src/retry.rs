@@ -16,7 +16,10 @@ use crate::host::HostFailure;
 /// Fails with a [host contract violation](crate#failures) when `failure` is not a transfer
 /// failure.
 #[wasm_bindgen(js_name = pauseBeforeRetry)]
-pub fn pause_before_retry_ms(failure: JsValue, attempt: u32) -> Result<Option<f64>, JsValue> {
+pub fn pause_before_retry_ms(
+    #[wasm_bindgen(unchecked_param_type = "TransferFailure")] failure: JsValue,
+    attempt: u32,
+) -> Result<Option<f64>, JsValue> {
     let failure: TransferFailure = serde_wasm_bindgen::from_value(failure)
         .map_err(|error| HostFailure::contract_violation(error.to_string()).to_error())?;
     Ok(pause_before_retry_millis(&failure, attempt))

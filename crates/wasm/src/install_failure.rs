@@ -6,13 +6,14 @@ use std::fmt;
 
 use failure_text::cause_sentence;
 use fastboot::FastbootError;
+use tsify::Ts;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
 use crate::host_link::LinkFailure;
 use crate::page::{OpenFailure, PhoneProblem};
-use crate::page_failure::{REPORT_DEFECT, page_failure};
+use crate::page_failure::{InstallFailure, REPORT_DEFECT, page_failure};
 use crate::phone_check_failure::{PHONE_CANNOT_TAKE_RELEASE, PhoneUnfit, RESTART_INTO_FASTBOOT};
 use crate::release_files_failure::{FREE_STORAGE, ReleaseFilesError};
 
@@ -30,7 +31,9 @@ pub(crate) enum InstallError {
 
 #[wasm_bindgen(js_name = phoneProblemFailure)]
 #[must_use]
-pub fn phone_problem_failure(problem: JsValue) -> JsValue {
+pub fn phone_problem_failure(
+    #[wasm_bindgen(unchecked_param_type = "PhoneProblem")] problem: JsValue,
+) -> Ts<InstallFailure> {
     serde_wasm_bindgen::from_value(problem)
         .map_or_else(
             |error| InstallError::Page(HostFailure::contract_violation(error.to_string())),
@@ -40,7 +43,7 @@ pub fn phone_problem_failure(problem: JsValue) -> JsValue {
 }
 
 impl InstallError {
-    pub(crate) fn to_page_failure(&self) -> JsValue {
+    pub(crate) fn to_page_failure(&self) -> Ts<InstallFailure> {
         page_failure(self, self.next_step())
     }
 

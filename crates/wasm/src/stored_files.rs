@@ -9,6 +9,7 @@ use byte_io::SourceError;
 use release::{PartitionName, SourceIndex};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
+use tsify::Tsify;
 
 use crate::page::Storage;
 use crate::release_files_failure::ReleaseFilesError;
@@ -40,7 +41,7 @@ impl Display for StoredName<'_> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, Tsify)]
 pub(crate) enum StockFileStore {
     Own(PartitionName),
     Shared,

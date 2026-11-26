@@ -15,10 +15,10 @@ import {
   fastbootConfiguration,
   fastbootPhone,
 } from "../browser_doubles/web_usb.ts";
+import { PhoneProblem } from "../wasm/contract_constants.ts";
 import {
   PhoneLink,
   PhoneNotReleased,
-  PhoneProblem,
   PhoneUnavailable,
   PhoneWatch,
   TransferRefused,

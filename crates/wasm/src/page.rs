@@ -11,6 +11,7 @@ use js_sys::{Promise, Uint8Array};
 use release::ChunkOperationKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tsify::Tsify;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -28,6 +29,7 @@ use crate::stored_files::StoredFileUnreadable;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(typescript_type = "ReleaseSite")]
     #[derive(Clone)]
     pub type ReleaseSite;
 
@@ -106,7 +108,7 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn report(this: &StoragePage, progress: JsValue);
 
-    #[wasm_bindgen(extends = StoragePage, extends = ReleaseSite)]
+    #[wasm_bindgen(extends = StoragePage, extends = ReleaseSite, typescript_type = "InstallPage")]
     #[derive(Clone)]
     pub type InstallPage;
 
@@ -119,7 +121,7 @@ extern "C" {
     #[wasm_bindgen(method, js_name = showPhoneMessage)]
     fn show_phone_message(this: &InstallPage, text: &str);
 
-    #[wasm_bindgen(extends = StoragePage, extends = ReleaseSite)]
+    #[wasm_bindgen(extends = StoragePage, extends = ReleaseSite, typescript_type = "PackagePage")]
     #[derive(Clone)]
     pub type PackagePage;
 
@@ -143,7 +145,7 @@ extern "C" {
     ) -> Result<Promise, JsValue>;
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PhoneProblem {
     NoWebUsb,
@@ -167,29 +169,41 @@ impl fmt::Display for PhoneProblem {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 enum PhoneOpening {
-    Opened(#[serde(with = "serde_wasm_bindgen::preserve")] JsValue),
+    Opened(
+        #[serde(with = "serde_wasm_bindgen::preserve")]
+        #[tsify(type = "PageLink")]
+        JsValue,
+    ),
     Unavailable(PhoneProblem),
 }
 
-#[derive(Deserialize)]
+#[wasm_bindgen(typescript_custom_section)]
+const OPENING_KIND_DECLARATION: &str =
+    r#"export type OpeningKind = KeyOfEachMember<PhoneOpening>;"#;
+
+#[derive(Deserialize, Tsify)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Transfer<T> {
     Received { value: T },
     Failed { failure: TransferFailure },
 }
 
-#[derive(Deserialize)]
-pub(crate) struct PickedFile {
+#[wasm_bindgen(typescript_custom_section)]
+const TRANSFER_END_DECLARATION: &str = r#"export type TransferEnd = Transfer<unknown>["kind"];"#;
+
+#[derive(Deserialize, Tsify)]
+pub(crate) struct PickedPageFile {
     pub(crate) name: String,
     #[serde(with = "serde_wasm_bindgen::preserve")]
+    #[tsify(type = "File")]
     pub(crate) file: JsValue,
 }
 
 /// The bytes of a stored file that a download fills.
-#[derive(Serialize)]
+#[derive(Serialize, Tsify)]
 pub(crate) struct DownloadTarget<'a> {
     pub(crate) name: &'a str,
     pub(crate) offset: u64,
@@ -197,14 +211,14 @@ pub(crate) struct DownloadTarget<'a> {
 }
 
 /// Bytes at the same offsets in the remote file and in the stored file `name`.
-#[derive(Serialize)]
+#[derive(Serialize, Tsify)]
 pub(crate) struct RangeDownloadTarget<'a> {
     pub(crate) name: &'a str,
     pub(crate) offset: u64,
     pub(crate) length: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Tsify)]
 pub(crate) struct KeptFile {
     pub(crate) name: String,
     pub(crate) size: u64,
@@ -363,7 +377,7 @@ impl Storage {
         Ok(())
     }
 
-    pub(crate) async fn picked_files(&self) -> Result<Vec<PickedFile>, HostFailure> {
+    pub(crate) async fn picked_files(&self) -> Result<Vec<PickedPageFile>, HostFailure> {
         settle(self.0.picked_files()).await
     }
 

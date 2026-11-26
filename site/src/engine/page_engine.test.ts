@@ -4,17 +4,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import { HttpStatus, bodyBrokenAfter, provideFetch, replyInTurn } from "../browser_doubles/web_requests.ts";
-import { PhoneProblem } from "../device/usb.ts";
 import { RELEASE, RELEASE_TAG } from "../engine_doubles/contract_fixtures.ts";
 import { PageEngineDouble } from "../engine_doubles/page_engine_double.ts";
-import { TransferEnd, type InstallFailure } from "../wasm/contract.ts";
+import { PhoneProblem, TransferEnd } from "../wasm/contract_constants.ts";
+import type { InstallFailure } from "../wasm/contract.ts";
 import { ListingEnd, PageEngine } from "./page_engine.ts";
 
 const NAMED_FAILURE: InstallFailure = { cause: "The release list cannot be read.", nextStep: "Reload the page." };
 
 test("the listing contains the releases that the engine lists for the linked tag", async () => {
   const engine = new PageEngineDouble();
-  const linkedTags: (string | undefined)[] = [];
+  const linkedTags: (string | null | undefined)[] = [];
   engine.listReleases = (_site, linkedTag) => {
     linkedTags.push(linkedTag);
     return Promise.resolve({ releases: [RELEASE], unlistedTag: undefined });

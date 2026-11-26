@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { PageLink } from "../wasm/contract.ts";
+import { PhoneProblem } from "../wasm/contract_constants.ts";
 import fastbootInterface from "./fastboot_interface.json" with { type: "json" };
 
 const FASTBOOT_INTERFACE = fastbootInterface.interface;
@@ -10,16 +11,6 @@ export const UsbErrorName = {
   Network: "NetworkError",
 } as const;
 export type UsbErrorName = (typeof UsbErrorName)[keyof typeof UsbErrorName];
-
-export const PhoneProblem = {
-  NoWebUsb: "no_web_usb",
-  NotFound: "not_found",
-  Several: "several",
-  NotAccessible: "not_accessible",
-  NoFastbootInterface: "no_fastboot_interface",
-  InterfaceBusy: "interface_busy",
-} as const;
-export type PhoneProblem = (typeof PhoneProblem)[keyof typeof PhoneProblem];
 
 export class PhoneUnavailable extends Error {
   override name = "PhoneUnavailable";

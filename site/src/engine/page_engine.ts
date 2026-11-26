@@ -1,21 +1,22 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import type { PhoneProblem } from "../device/usb.ts";
 import { FetchedReleaseSite } from "../remote/release_site.ts";
 import { RequestScheduler, monotonicMilliseconds } from "../remote/request_scheduler.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
-import type { InstallFailure, ReleasesToChoose } from "../wasm/contract.ts";
-import type init from "../wasm/web_installer_wasm.js";
+import type { PhoneProblem } from "../wasm/contract_constants.ts";
 import type {
+  InstallFailure,
   listReleases,
   pauseBeforeRetry,
   phoneProblemFailure,
+  ReleasesToChoose,
   saveDialogFailure,
-} from "../wasm/web_installer_wasm.js";
+} from "../wasm/contract.ts";
 import { isInstallFailure } from "./install_failure.ts";
+import type { LoadEngine } from "./load_once.ts";
 
 export interface PageEngineExports {
-  init: typeof init;
+  init: LoadEngine;
   listReleases: typeof listReleases;
   pauseBeforeRetry: typeof pauseBeforeRetry;
   phoneProblemFailure: typeof phoneProblemFailure;

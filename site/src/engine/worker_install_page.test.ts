@@ -12,14 +12,13 @@ import {
 } from "../browser_doubles/web_usb.ts";
 import {
   PhoneNotReleased,
-  PhoneProblem,
   UsbErrorName,
   browserUsb,
   type PhoneId,
   type UsbSystem,
 } from "../device/usb.ts";
 import { linkOf } from "../engine_doubles/contract_fixtures.ts";
-import { OpeningKind } from "../wasm/contract.ts";
+import { OpeningKind, PhoneProblem } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { Waits } from "./waits.ts";
 import { WorkerInstallPage } from "./worker_install_page.ts";

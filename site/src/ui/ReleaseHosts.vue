@@ -3,7 +3,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { hostsOfFetches } from "../install/release_hosts.ts";
-import { FetchKind, type ListedRelease } from "../wasm/contract.ts";
+import { FetchKind } from "../wasm/contract_constants.ts";
+import type { ListedRelease } from "../wasm/contract.ts";
 import { PRIVACY_POLICY_ADDRESS } from "./privacy_policy.ts";
 
 const props = defineProps<{ release: ListedRelease }>();

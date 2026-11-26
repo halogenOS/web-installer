@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import {
-  RangeReadFailure,
-  TransferEnd,
-  TransferFailureKind,
-  type PauseBeforeRetry,
-  type TransferResult,
-} from "../wasm/contract.ts";
+import { RangeReadFailure, type PauseBeforeRetry, type TransferResult } from "../wasm/contract.ts";
+import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 import { PARTIAL_CONTENT, rangeHeader, type ByteRange } from "./byte_range.ts";
 import {
   fetchRangeWithRetries,
@@ -101,7 +96,7 @@ export function readRangeBlocking(href: string, offset: number, length: number):
     throw new RangeReadFailure({
       kind: TransferFailureKind.Status,
       status: request.status,
-      retryAfter: request.getResponseHeader("retry-after"),
+      retryAfter: request.getResponseHeader("retry-after") ?? undefined,
     });
   }
   const body: unknown = request.response;

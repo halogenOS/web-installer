@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import type { PhoneProblem } from "../device/usb.ts";
-import { TransferFailureKind, type InstallFailure, type PauseBeforeRetry } from "../wasm/contract.ts";
+import type { InstallFailure, PauseBeforeRetry } from "../wasm/contract.ts";
+import { TransferFailureKind, type PhoneProblem } from "../wasm/contract_constants.ts";
 import type { PageEngineExports } from "../engine/page_engine.ts";
 
 export class PageEngineDouble implements PageEngineExports {
@@ -9,9 +9,9 @@ export class PageEngineDouble implements PageEngineExports {
 
   listReleases: PageEngineExports["listReleases"] = () => Promise.resolve({ releases: [], unlistedTag: undefined });
 
-  init = (): Promise<WebAssembly.Exports> => {
+  init = (): Promise<void> => {
     this.#loaded = true;
-    return Promise.resolve({});
+    return Promise.resolve();
   };
 
   pauseBeforeRetry: PauseBeforeRetry = (failure) =>

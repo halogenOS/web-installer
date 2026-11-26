@@ -6,11 +6,11 @@ import init, {
   phoneProblemFailure,
   saveDialogFailure,
 } from "../wasm/web_installer_wasm.js";
-import { loadOnce } from "./load_once.ts";
+import { loadEngineOnce } from "./load_once.ts";
 import { PageEngine } from "./page_engine.ts";
 
 export const pageEngine = new PageEngine({
-  init: loadOnce(init),
+  init: loadEngineOnce(init),
   listReleases,
   pauseBeforeRetry,
   phoneProblemFailure,

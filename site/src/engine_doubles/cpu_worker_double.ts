@@ -3,27 +3,28 @@
 import type { TestContext } from "node:test";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { runCpuWorker, type CpuEngineExports } from "../engine/cpu_worker.ts";
-import type { ChunkOperationKind, CpuPage } from "../wasm/contract.ts";
+import type { CpuJob, CpuJobOutcome, CpuPage } from "../wasm/contract.ts";
+import type { ChunkOperationKind } from "../wasm/contract_constants.ts";
 
 export class CpuEngineDouble implements CpuEngineExports {
   loads = 0;
   readonly compressedKinds: ChunkOperationKind[] = [];
   failure: Error | string | undefined;
-  job: (page: CpuPage, job: object) => Promise<object> = () => Promise.reject(new Error("The test does not run a job."));
+  job: (page: CpuPage, job: CpuJob) => Promise<CpuJobOutcome> = () => Promise.reject(new Error("The test does not run a job."));
 
-  init = (): Promise<WebAssembly.Exports> => {
+  init = (): Promise<void> => {
     this.loads += 1;
-    return Promise.resolve({});
+    return Promise.resolve();
   };
 
-  compressChunk = (kind: ChunkOperationKind, chunk: Uint8Array): Uint8Array<ArrayBuffer> => {
+  compressChunk = (kind: ChunkOperationKind, chunk: Uint8Array | number[]): Uint8Array<ArrayBuffer> => {
     if (this.loads === 0) throw new Error("The engine was called before it was loaded.");
     if (this.failure !== undefined) throw this.failure;
     this.compressedKinds.push(kind);
     return new Uint8Array(chunk).reverse();
   };
 
-  runCpuJob = (page: CpuPage, job: object): Promise<object> => {
+  runCpuJob = (page: CpuPage, job: CpuJob): Promise<CpuJobOutcome> => {
     if (this.loads === 0) throw new Error("The engine was called before it was loaded.");
     return this.job(page, job);
   };

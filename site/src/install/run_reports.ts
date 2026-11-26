@@ -1,16 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import {
-  BuildStepKind,
-  Stage,
-  type InstallFailure,
-  type InstallPlan,
-  type Progress,
-  type AskedFiles,
-  type AwaitedFile,
-  type PhoneCheck,
-  type Step,
-} from "../wasm/contract.ts";
+import { BuildStepKind, Stage, type AskedFiles } from "../wasm/contract_constants.ts";
+import type { AwaitedFile, InstallFailure, InstallPlan, PhoneCheck, Progress, Step } from "../wasm/contract.ts";
 import { rowOfStep, type RowStep } from "./build_rows.ts";
 import { InstallStep, STEP_OF_STAGE } from "./install_steps.ts";
 

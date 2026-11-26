@@ -2,12 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { ChunkOperationKind, Stage, type Progress } from "../wasm/contract.ts";
+import { ChunkOperationKind, JobOutcomeKind, Stage } from "../wasm/contract_constants.ts";
+import type { CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply, type CpuTask } from "./cpu_messages.ts";
 import { CpuPorts } from "./cpu_ports.ts";
 
-const JOB = { read_stock_files: { built: "vendor" } };
-const DONE = { reply: null };
+const JOB: CpuJob = {
+  read_stock_files: {
+    walked: undefined,
+    work: { built: "vendor", parts: [], partition: "vendor", files: [], copied_before: 0, total: 0 },
+  },
+};
+const DONE: CpuJobOutcome = { kind: JobOutcomeKind.Done, reply: undefined };
 
 class CpuWorkerEnd {
   readonly #port: MessagePort;

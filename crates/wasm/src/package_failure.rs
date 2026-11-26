@@ -8,11 +8,11 @@ use byte_io::SourceError;
 use ota_package::PackageError;
 use release::PartitionName;
 use sha256::Sha256Digest;
-use wasm_bindgen::JsValue;
+use tsify::Ts;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
-use crate::page_failure::{REPORT_DEFECT, page_failure};
+use crate::page_failure::{InstallFailure, REPORT_DEFECT, page_failure};
 use crate::release_files_failure::ReleaseFilesError;
 
 const CHOOSE_OTHER_PLACE: &str =
@@ -20,7 +20,7 @@ const CHOOSE_OTHER_PLACE: &str =
 
 #[wasm_bindgen(js_name = saveDialogFailure)]
 #[must_use]
-pub fn save_dialog_failure() -> JsValue {
+pub fn save_dialog_failure() -> Ts<InstallFailure> {
     PackageFailure::SaveDialogFailed.to_page_failure()
 }
 
@@ -62,7 +62,7 @@ impl PackageFailure {
         }
     }
 
-    pub(crate) fn to_page_failure(&self) -> JsValue {
+    pub(crate) fn to_page_failure(&self) -> Ts<InstallFailure> {
         page_failure(self, self.next_step())
     }
 

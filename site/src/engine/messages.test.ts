@@ -14,9 +14,8 @@ import {
   PhoneCheckKind,
   Stage,
   StepKind,
-  type InstallFailure,
-  type InstallPlan,
-} from "../wasm/contract.ts";
+} from "../wasm/contract_constants.ts";
+import type { InstallFailure, InstallPlan } from "../wasm/contract.ts";
 import { PageMessageKind, WorkerMessageKind, readPageMessage, readWorkerMessage } from "./messages.ts";
 
 const FAILURE: InstallFailure = { cause: "The phone left.", nextStep: "Plug the phone in again." };

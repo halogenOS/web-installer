@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { PARTIAL_CONTENT } from "./byte_range.ts";
 import { AttemptLoad, type AttemptScheduler, type ScheduledWork } from "./request_scheduler.ts";
-import {
-  TransferEnd,
-  TransferFailureKind,
-  type FinalFailure,
-  type PauseBeforeRetry,
-  type TransferFailure,
-  type TransferResult,
-} from "../wasm/contract.ts";
+import type { FinalFailure, PauseBeforeRetry, TransferFailure, TransferResult } from "../wasm/contract.ts";
+import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 
 export interface RemotePorts {
   request: (href: string, init: RequestInit) => Promise<Response>;
@@ -76,7 +70,7 @@ async function failureOfStatus(response: Response): Promise<TransferFailure> {
   return {
     kind: TransferFailureKind.Status,
     status: response.status,
-    retryAfter: response.headers.get("retry-after"),
+    retryAfter: response.headers.get("retry-after") ?? undefined,
   };
 }
 

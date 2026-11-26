@@ -8,24 +8,25 @@ use futures_util::lock::Mutex;
 use release::StockPackage;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
+use tsify::Tsify;
 use wasm_bindgen::JsValue;
 
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
 use crate::host::HostFailure;
-use crate::page::{PickedFile, Storage};
-use crate::page_failure::PageFailure;
+use crate::page::{PickedPageFile, Storage};
+use crate::page_failure::InstallFailure;
 use crate::progress::{AwaitedFile, Progress, ShownPercent};
 use crate::release_files_failure::{ReleaseFilesError, wrong_digest_failure, wrong_length_failure};
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AskedFiles {
     StockFirmware,
     ReleaseFiles,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Tsify)]
 pub(crate) struct AskedFile<'a> {
     pub(crate) file_name: &'a str,
     pub(crate) address: &'a str,
@@ -123,14 +124,16 @@ impl<'s> FilePicker<'s> {
                 .await?;
             let picks = picks
                 .into_iter()
-                .map(|PickedFile { name, file }| match storage.read_file(&file) {
-                    Ok(source) => Ok(Picked {
-                        name,
-                        file,
-                        bytes: Rc::new(source),
-                    }),
-                    Err(source) => Err(ReleaseFilesError::PickedRead { name, source }),
-                })
+                .map(
+                    |PickedPageFile { name, file }| match storage.read_file(&file) {
+                        Ok(source) => Ok(Picked {
+                            name,
+                            file,
+                            bytes: Rc::new(source),
+                        }),
+                        Err(source) => Err(ReleaseFilesError::PickedRead { name, source }),
+                    },
+                )
                 .collect::<Result<Vec<_>, _>>()?;
             let digests = digests_to_check(storage, asked, awaited, &picks, check).await?;
             for (pick, digest) in picks.into_iter().zip(digests) {
@@ -152,8 +155,8 @@ impl<'s> FilePicker<'s> {
         &self,
         asked: AskedFiles,
         files: Vec<AwaitedFile<'_>>,
-        wrong_picks: Vec<PageFailure>,
-    ) -> Result<Vec<PickedFile>, ReleaseFilesError> {
+        wrong_picks: Vec<InstallFailure>,
+    ) -> Result<Vec<PickedPageFile>, ReleaseFilesError> {
         let _turn = self.turn.lock().await;
         self.storage.report(&Progress::ChoosingFiles {
             asked,
@@ -183,7 +186,7 @@ async fn digests_to_check(
     let found = if files.is_empty() {
         Vec::new()
     } else {
-        run_on_cpu(storage, PickedFilesCheck { asked, files }).await?
+        run_on_cpu(storage, PickedFilesRead { asked, files }).await?
     };
     if found.len() != sent {
         return Err(HostFailure::contract_violation(format!(
@@ -204,7 +207,7 @@ fn recognize(
     name: &str,
     len: u64,
     digest: Option<Sha256Digest>,
-) -> Result<usize, PageFailure> {
+) -> Result<usize, InstallFailure> {
     let has_len = |file: &AskedFile<'_>| file.size == len;
     match digest {
         None => awaited
@@ -218,13 +221,13 @@ fn recognize(
     }
 }
 
-#[derive(Deserialize, Serialize)]
-pub(crate) struct PickedFilesCheck {
+#[derive(Deserialize, Serialize, Tsify)]
+pub(crate) struct PickedFilesRead {
     asked: AskedFiles,
     files: Vec<JobFile>,
 }
 
-impl CpuWork for PickedFilesCheck {
+impl CpuWork for PickedFilesRead {
     type Reply = Vec<Sha256Digest>;
 
     async fn run(self, page: &CpuStorage) -> Result<Vec<Sha256Digest>, ReleaseFilesError> {

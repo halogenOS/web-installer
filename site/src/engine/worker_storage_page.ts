@@ -8,6 +8,8 @@ import { FetchedReleaseSite } from "../remote/release_site.ts";
 import type { BodySink, ReportRetry } from "../remote/transfer.ts";
 import { InstallStore } from "../store/install_store.ts";
 import type {
+  CpuJob,
+  CpuJobOutcome,
   DownloadTarget,
   FileDigest,
   KeptFile,
@@ -153,7 +155,7 @@ export class WorkerStoragePage implements StoragePage {
     return new PickedFile(file);
   }
 
-  runOnCpu(job: object): Promise<object> {
+  runOnCpu(job: CpuJob): Promise<CpuJobOutcome> {
     return this.cpu.run(job);
   }
 

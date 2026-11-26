@@ -20,14 +20,15 @@
       workspaceArgs = {
         pname = "web-installer";
         inherit version;
-        src = ./.;
+        src = nixpkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = nixpkgs.lib.fileset.difference ./. ./site;
+        };
         cargoLock = {
           lockFile = ./Cargo.lock;
           outputHashes = {
-            "blob-fixups-1.0.0" = "sha256-TrKdmwgqAAGQFRpqVgZPdn1NHxbDuKjGPxZcnaK4/1Q=";
-            "byte-delta-1.0.0" = "sha256-NKfYJJGYccdKJ76OFX2VPvpKrHGRswCGrjNw5D0fNxw=";
-            "image-archive-1.0.0" = "sha256-xi6QQwDZ9f/rdxXUeaxL3OXlYrMW5vZBjIDQYrxezPM=";
-            "release-0.1.0" = "sha256-tua/viTl0g0goVYJ9TXp8uO8c83g5ha2XfPPQnmEna8=";
+            "image-archive-1.0.0" = "sha256-aU6dwywt/xWoJPiarnVWWFrfRWBfrl91IDem7nVrF70=";
+            "release-0.1.0" = "sha256-0TSb2ZmSqyETt+GheIsvD1ssJmLWgvevAmeFyw5eqQs=";
           };
         };
       };
@@ -63,10 +64,10 @@
           mkdir -p $out
           wasm-bindgen \
             --target web \
-            --no-typescript \
             --out-dir $out \
             --out-name web_installer_wasm \
             target/${wasmTarget}/release/wasm.wasm
+          rm $out/web_installer_wasm_bg.wasm.d.ts
           runHook postInstall
         '';
       });
@@ -82,11 +83,12 @@
         preBuild = ''
           cp -r ${mkSiteWasm pkgs}/. site/src/wasm/
           patch -p1 -d site/node_modules/nitropack -i ${./site/patches/nitropack-reproducible-build.patch}
+          node site/tools/write_contract_constants.ts
         '';
         buildPhase = ''
           runHook preBuild
           pushd site
-          npm run ${script}
+          npm run ${script} --ignore-scripts
           popd
           runHook postBuild
         '';
@@ -125,6 +127,7 @@
             };
           };
           default = web-installer;
+          engine = mkSiteWasm pkgs;
         });
 
       apps = forEverySystem (system:
@@ -195,6 +198,7 @@
             '';
           });
           site-lint = mkSiteCheck pkgs "lint";
+          site-typecheck = mkSiteCheck pkgs "typecheck";
           site-test = mkSiteCheck pkgs "test";
         });
     };

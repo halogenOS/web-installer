@@ -2,7 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { AskedFiles, type AwaitedFile, type InstallFailure } from "../wasm/contract.ts";
+import { AskedFiles } from "../wasm/contract_constants.ts";
+import type { AwaitedFile, InstallFailure } from "../wasm/contract.ts";
 import AppIcon from "../ui/AppIcon.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import { Icon } from "../ui/icons.ts";

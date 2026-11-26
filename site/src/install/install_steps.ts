@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { Stage } from "../wasm/contract.ts";
+import { Stage } from "../wasm/contract_constants.ts";
 
 export const InstallMethod = {
   Zip: "zip",

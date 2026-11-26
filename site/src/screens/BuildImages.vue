@@ -19,14 +19,8 @@ import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import WaitingNote from "../ui/WaitingNote.vue";
-import {
-  AskedFiles,
-  BlockEdge,
-  BuildStepKind,
-  Stage,
-  type BlockDownload,
-  type InstallPlan,
-} from "../wasm/contract.ts";
+import { AskedFiles, BlockEdge, BuildStepKind, Stage } from "../wasm/contract_constants.ts";
+import type { BlockDownload, InstallPlan } from "../wasm/contract.ts";
 
 const props = defineProps<{
   build: string;

@@ -7,7 +7,8 @@ import {
   type PhoneId,
   type UsbSystem,
 } from "../device/usb.ts";
-import { OpeningKind, type InstallPage, type PhoneOpening } from "../wasm/contract.ts";
+import type { InstallPage, PhoneOpening } from "../wasm/contract.ts";
+import { OpeningKind } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind } from "./messages.ts";
 import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 

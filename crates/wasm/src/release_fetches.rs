@@ -3,10 +3,12 @@
 
 use release::{Release, RepositoryName, Source, StockPackageAddress, StockPackageName};
 use serde::Serialize;
+use tsify::Tsify;
+use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::releases::PublishedRelease;
 
-#[derive(Serialize)]
+#[derive(Serialize, Tsify)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ReleaseFetch {
     BuildFile {
@@ -25,6 +27,9 @@ pub(crate) enum ReleaseFetch {
         address: StockPackageAddress,
     },
 }
+
+#[wasm_bindgen(typescript_custom_section)]
+const FETCH_KIND_DECLARATION: &str = r#"export type FetchKind = ReleaseFetch["kind"];"#;
 
 pub(crate) fn release_fetches(
     published: &PublishedRelease,

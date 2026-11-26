@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FetchKind, type ReleaseFetch } from "../wasm/contract.ts";
+import { FetchKind } from "../wasm/contract_constants.ts";
+import type { ReleaseFetch } from "../wasm/contract.ts";
 import { hostsOfFetches } from "./release_hosts.ts";
 
 test("each host lists the names of each kind of file once, in the order of the first fetch", () => {

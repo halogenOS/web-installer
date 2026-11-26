@@ -2,7 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { CheckVerdict, PhoneCheckKind, type PhoneCheck, type PhoneReading } from "../wasm/contract.ts";
+import { CheckVerdict, PhoneCheckKind } from "../wasm/contract_constants.ts";
+import type { PhoneCheck, PhoneReading } from "../wasm/contract.ts";
 import { formatSize } from "./amounts.ts";
 import AppIcon from "./AppIcon.vue";
 import { Icon } from "./icons.ts";

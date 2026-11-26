@@ -7,5 +7,7 @@ site/node_modules/
 site/dist/
 site/.output/
 site/.nitro/
+site/src/wasm/contract_constants.ts
+site/src/wasm/web_installer_wasm.d.ts
 site/src/wasm/web_installer_wasm.js
 site/src/wasm/web_installer_wasm_bg.wasm

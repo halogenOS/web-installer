@@ -23,6 +23,7 @@ const TEMPORARY_STATUSES: [StatusCode; 7] = [
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -36,6 +37,11 @@ pub enum TransferFailure {
         retry_after: Option<String>,
     },
 }
+
+#[cfg(feature = "tsify")]
+#[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
+const TRANSFER_FAILURE_KIND_DECLARATION: &str =
+    r#"export type TransferFailureKind = TransferFailure["kind"];"#;
 
 impl fmt::Display for TransferFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

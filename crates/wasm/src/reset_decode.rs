@@ -9,6 +9,7 @@ use image_archive::{ArchiveError, DecoderStart, WalkedStarts};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use stock_package::PackageError;
+use tsify::Tsify;
 
 use crate::cpu_job::{CpuJob, CpuWork};
 use crate::cpu_page::CpuStorage;
@@ -34,20 +35,20 @@ pub(crate) enum DecodeStart {
     Reset(DecoderStart),
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct FromBlockStart<W> {
     /// `None` for parts that the engine read without a walk.
     pub(crate) walked: Option<WalkedStarts>,
     pub(crate) work: W,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct FromReset<W> {
     pub(crate) start: DecoderStart,
     pub(crate) work: W,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) enum ResetDecode<T> {
     Decoded(T),
     NoResetHere,

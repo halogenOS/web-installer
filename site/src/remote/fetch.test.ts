@@ -11,7 +11,8 @@ import {
   servedFile,
   statusReply,
 } from "../browser_doubles/web_requests.ts";
-import { RangeReadFailure, TransferFailureKind, type PauseBeforeRetry } from "../wasm/contract.ts";
+import { RangeReadFailure, type PauseBeforeRetry } from "../wasm/contract.ts";
+import { TransferFailureKind } from "../wasm/contract_constants.ts";
 import { canDownload, canReadByRange, readRangeBlocking } from "./fetch.ts";
 import { RequestScheduler } from "./request_scheduler.ts";
 

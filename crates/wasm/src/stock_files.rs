@@ -11,6 +11,7 @@ use release::{ImagePath, PartitionName, Source, SourceIndex, StockPackage};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use stock_package::{CopyFileError, PackageError, PackageFiles};
+use tsify::Tsify;
 use wasm_bindgen::JsValue;
 
 use crate::archive_ranges::{read_archive_files, unpack_from_ranges};
@@ -150,7 +151,7 @@ fn open_stock_package(
     Ok(OpenedPackage { files, reading })
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct PackageFilesRead {
     built: PartitionName,
     package: JobFile,
@@ -205,7 +206,7 @@ fn open_package_file(
     HostSource::open(file).map_err(|source| reading.failure(PackageError::Read(source)))
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, Tsify)]
 pub(crate) struct StockFile {
     pub(crate) partition: PartitionName,
     pub(crate) path: ImagePath,
@@ -215,7 +216,7 @@ pub(crate) struct StockFile {
     pub(crate) offset: u64,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct StockFilesRead {
     pub(crate) built: PartitionName,
     pub(crate) parts: Vec<JobFile>,
@@ -240,7 +241,7 @@ impl ArchiveDecode for StockFilesRead {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct StockImageUnpack {
     pub(crate) partition: PartitionName,
     pub(crate) stock_partition: PartitionName,

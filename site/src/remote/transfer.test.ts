@@ -13,7 +13,8 @@ import {
   type Reply,
   type SentRequest,
 } from "../browser_doubles/web_requests.ts";
-import { TransferEnd, TransferFailureKind, type PauseBeforeRetry, type TransferFailure } from "../wasm/contract.ts";
+import type { PauseBeforeRetry, TransferFailure } from "../wasm/contract.ts";
+import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 import { RequestScheduler } from "./request_scheduler.ts";
 import {
   fetchRangeWithRetries,
@@ -162,7 +163,7 @@ test("a range transfer takes only a partial answer, and a whole file sent for a 
   assert.deepEqual(partial, { kind: TransferEnd.Received, value: [3, 4, 5] });
   assert.deepEqual(whole, {
     kind: TransferEnd.Failed,
-    failure: { kind: TransferFailureKind.Status, status: HttpStatus.Ok, retryAfter: null },
+    failure: { kind: TransferFailureKind.Status, status: HttpStatus.Ok, retryAfter: undefined },
   });
 });
 
@@ -245,6 +246,6 @@ test("a status request returns the status of an ok answer and the failure of any
   assert.deepEqual(ok, { kind: TransferEnd.Received, value: HttpStatus.PartialContent });
   assert.deepEqual(missing, {
     kind: TransferEnd.Failed,
-    failure: { kind: TransferFailureKind.Status, status: HttpStatus.NotFound, retryAfter: null },
+    failure: { kind: TransferFailureKind.Status, status: HttpStatus.NotFound, retryAfter: undefined },
   });
 });

@@ -74,3 +74,10 @@ pub use page::{InstallPage, PackagePage, ReleaseSite, StoragePage};
 pub use range_arrival::RangeArrival;
 pub use releases::list_releases;
 pub use retry::pause_before_retry_ms;
+
+#[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
+const PAGE_INTERFACES_DECLARATION: &str = r#"import type { CpuPage, InstallPage, PackagePage, PageLink, ReleaseSite } from "./contract.ts";"#;
+
+#[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
+const KEY_OF_EACH_MEMBER_DECLARATION: &str =
+    "type KeyOfEachMember<Union> = Union extends unknown ? keyof Union : never;";

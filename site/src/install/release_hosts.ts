@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { FetchKind, type ReleaseFetch } from "../wasm/contract.ts";
+import { FetchKind } from "../wasm/contract_constants.ts";
+import type { ReleaseFetch } from "../wasm/contract.ts";
 
 export interface FetchedHost {
   host: string;

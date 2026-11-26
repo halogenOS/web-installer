@@ -9,9 +9,8 @@ import {
   PhoneAnswer,
   PhoneCheckKind,
   Stage,
-  type InstallFailure,
-  type Progress,
-} from "../wasm/contract.ts";
+} from "../wasm/contract_constants.ts";
+import type { InstallFailure, Progress } from "../wasm/contract.ts";
 import { isInstallFailure } from "./install_failure.ts";
 
 export const PageMessageKind = {

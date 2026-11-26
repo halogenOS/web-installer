@@ -12,10 +12,11 @@ use release::{PartitionName, ReleaseError, ReleaseFile};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use stock_package::PackageError;
+use tsify::Tsify;
 
 use crate::archive_ranges::RangeEndedEarly;
 use crate::host::HostFailure;
-use crate::page_failure::{PageFailure, REPORT_DEFECT};
+use crate::page_failure::{InstallFailure, REPORT_DEFECT};
 use crate::remote_file::RemoteFile;
 use crate::retry::TransferFailure;
 use crate::stored_files::StoredFileUnreadable;
@@ -81,7 +82,7 @@ pub(crate) enum ReleaseFilesError {
     OnCpu(CpuFailure),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, Tsify)]
 pub(crate) struct CpuFailure {
     cause: String,
     next_step: NextStep,
@@ -96,7 +97,7 @@ impl CpuFailure {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Tsify)]
 enum NextStep {
     FreeStorage,
     Reload,
@@ -175,8 +176,8 @@ pub(crate) fn is_unreadable(error: &(dyn Error + 'static)) -> bool {
     })
 }
 
-pub(crate) fn wrong_length_failure(name: &str, len: u64) -> PageFailure {
-    PageFailure::new(
+pub(crate) fn wrong_length_failure(name: &str, len: u64) -> InstallFailure {
+    InstallFailure::new(
         format_args!(
             "The chosen file {name} is none of the files above. It has {len} bytes, and none of \
              them has that size."
@@ -185,8 +186,8 @@ pub(crate) fn wrong_length_failure(name: &str, len: u64) -> PageFailure {
     )
 }
 
-pub(crate) fn wrong_digest_failure(name: &str, found: Sha256Digest) -> PageFailure {
-    PageFailure::new(
+pub(crate) fn wrong_digest_failure(name: &str, found: Sha256Digest) -> InstallFailure {
+    InstallFailure::new(
         format_args!(
             "The chosen file {name} is none of the files above. Its SHA-256 is {found}, and none \
              of them has it."

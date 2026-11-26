@@ -3,24 +3,33 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha256::Sha256Digest;
+use tsify::{Ts, Tsify};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::built_images::ImageBuild;
 use crate::cpu_page::{CpuPage, CpuStorage};
 use crate::host::HostFailure;
+use crate::image_archive_files::WrittenBytes;
 use crate::page::Storage;
-use crate::picked_files::PickedFilesCheck;
+use crate::picked_files::PickedFilesRead;
 use crate::release_files_failure::{CpuFailure, ReleaseFilesError};
-use crate::reset_decode::{FromBlockStart, FromReset};
+use crate::reset_decode::{FromBlockStart, FromReset, ResetDecode};
 use crate::stock_files::{PackageFilesRead, StockFilesRead, StockImageUnpack};
 
 macro_rules! cpu_jobs {
-    ($($kind:ident($work:ty)),* $(,)?) => {
-        #[derive(Deserialize, Serialize)]
+    ($($kind:ident($work:ty) -> $reply:ty),* $(,)?) => {
+        #[derive(Deserialize, Serialize, Tsify)]
         #[serde(rename_all = "snake_case")]
         pub(crate) enum CpuJob {
             $($kind($work)),*
+        }
+
+        #[derive(Serialize, Tsify)]
+        #[serde(untagged)]
+        pub(crate) enum CpuJobReply {
+            $($kind($reply)),*
         }
 
         $(impl From<$work> for CpuJob {
@@ -30,9 +39,9 @@ macro_rules! cpu_jobs {
         })*
 
         impl CpuJob {
-            async fn run(self, page: &CpuStorage) -> Result<JsValue, JsValue> {
+            async fn run(self, page: &CpuStorage) -> CpuJobOutcome {
                 match self {
-                    $(Self::$kind(work) => reply_of(work.run(page).await)),*
+                    $(Self::$kind(work) => outcome_of(work.run(page).await.map(CpuJobReply::$kind))),*
                 }
             }
         }
@@ -40,14 +49,17 @@ macro_rules! cpu_jobs {
 }
 
 cpu_jobs!(
-    CheckPickedFiles(PickedFilesCheck),
-    ReadStockFiles(FromBlockStart<StockFilesRead>),
-    ReadStockFilesFromReset(FromReset<StockFilesRead>),
-    UnpackStockImage(FromBlockStart<StockImageUnpack>),
-    UnpackStockImageFromReset(FromReset<StockImageUnpack>),
-    ReadPackageFiles(PackageFilesRead),
-    BuildImage(ImageBuild),
+    CheckPickedFiles(PickedFilesRead) -> Vec<Sha256Digest>,
+    ReadStockFiles(FromBlockStart<StockFilesRead>) -> (),
+    ReadStockFilesFromReset(FromReset<StockFilesRead>) -> ResetDecode<()>,
+    UnpackStockImage(FromBlockStart<StockImageUnpack>) -> WrittenBytes,
+    UnpackStockImageFromReset(FromReset<StockImageUnpack>) -> ResetDecode<WrittenBytes>,
+    ReadPackageFiles(PackageFilesRead) -> (),
+    BuildImage(ImageBuild) -> Sha256Digest,
 );
+
+#[wasm_bindgen(typescript_custom_section)]
+const CPU_JOB_KIND_DECLARATION: &str = r#"export type CpuJobKind = KeyOfEachMember<CpuJob>;"#;
 
 pub(crate) trait CpuWork: Into<CpuJob> {
     type Reply: Serialize + DeserializeOwned;
@@ -55,12 +67,13 @@ pub(crate) trait CpuWork: Into<CpuJob> {
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError>;
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum JobFile {
     File {
         name: String,
         #[serde(with = "serde_wasm_bindgen::preserve")]
+        #[tsify(type = "File")]
         file: JsValue,
     },
     Filling {
@@ -76,12 +89,19 @@ impl JobFile {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum JobOutcome<R> {
     Done { reply: R },
     Refused { failure: CpuFailure },
 }
+
+#[derive(Serialize, Tsify)]
+#[serde(transparent)]
+pub struct CpuJobOutcome(JobOutcome<CpuJobReply>);
+
+#[wasm_bindgen(typescript_custom_section)]
+const JOB_OUTCOME_KIND_DECLARATION: &str = r#"export type JobOutcomeKind = CpuJobOutcome["kind"];"#;
 
 pub(crate) async fn run_on_cpu<W: CpuWork>(
     storage: &Storage,
@@ -107,20 +127,27 @@ pub(crate) async fn run_on_cpu<W: CpuWork>(
 ///
 /// Fails with a [host contract violation](crate#failures) when `job` is not a job.
 #[wasm_bindgen(js_name = runCpuJob)]
-pub async fn run_cpu_job(page: CpuPage, job: JsValue) -> Result<JsValue, JsValue> {
+pub async fn run_cpu_job(
+    page: CpuPage,
+    #[wasm_bindgen(unchecked_param_type = "CpuJob")] job: JsValue,
+) -> Result<Ts<CpuJobOutcome>, JsValue> {
     let job: CpuJob = serde_wasm_bindgen::from_value(job)
         .map_err(|error| HostFailure::contract_violation(error.to_string()).to_error())?;
-    job.run(&CpuStorage::new(page)).await
+    job.run(&CpuStorage::new(page))
+        .await
+        .into_ts()
+        .map_err(|error| {
+            HostFailure::contract_violation(error.to_string())
+                .to_error()
+                .into()
+        })
 }
 
-fn reply_of<R: Serialize>(ended: Result<R, ReleaseFilesError>) -> Result<JsValue, JsValue> {
-    let outcome = match ended {
+fn outcome_of(ended: Result<CpuJobReply, ReleaseFilesError>) -> CpuJobOutcome {
+    CpuJobOutcome(match ended {
         Ok(reply) => JobOutcome::Done { reply },
         Err(failure) => JobOutcome::Refused {
             failure: CpuFailure::of(&failure),
         },
-    };
-    serde_wasm_bindgen::to_value(&outcome).map_err(|error| {
-        JsValue::from(HostFailure::contract_violation(error.to_string()).to_error())
     })
 }

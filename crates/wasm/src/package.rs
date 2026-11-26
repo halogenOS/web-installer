@@ -16,7 +16,7 @@ use crate::host_source::HostSource;
 use crate::images_for::ImagesFor;
 use crate::package_failure::PackageFailure;
 use crate::page::{ChunkCompressors, PackageFile, PackagePage, Storage};
-use crate::progress::{Progress, ReleasePlan, ShownPercent};
+use crate::progress::{InstallPlan, Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::release_images::{ImagePlan, StoredImages};
 use crate::releases::read_release_of_tag;
@@ -33,7 +33,7 @@ use crate::stored_files::StoredName;
 pub async fn save_package(page: PackagePage, release_tag: String) -> Result<(), JsValue> {
     run(&Storage::new(page.clone().into()), page, &release_tag)
         .await
-        .map_err(|failure| failure.to_page_failure())
+        .map_err(|failure| failure.to_page_failure().into())
 }
 
 async fn run(
@@ -43,7 +43,7 @@ async fn run(
 ) -> Result<(), PackageFailure> {
     storage.report(&Progress::ReadingRelease);
     let (published, release) = read_release_of_tag(storage.site(), release_tag).await?;
-    storage.report(&Progress::ReleaseRead(ReleasePlan::of(
+    storage.report(&Progress::ReleaseRead(InstallPlan::of(
         &release,
         ImagesFor::Package,
     )));

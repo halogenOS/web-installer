@@ -10,7 +10,7 @@ import {
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
-import { ChunkOperationKind } from "../wasm/contract.ts";
+import { ChunkOperationKind } from "../wasm/contract_constants.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
 
 const STORED = new Uint8Array([9, 9, 9]);

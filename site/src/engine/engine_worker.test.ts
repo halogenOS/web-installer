@@ -15,16 +15,10 @@ import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone }
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf } from "../engine_doubles/contract_fixtures.ts";
-import {
-  AskedFiles,
-  ChunkOperationKind,
-  Stage,
-  type InstallFailure,
-  type InstallPage,
-  type PackagePage,
-  type Progress,
-} from "../wasm/contract.ts";
+import type { InstallFailure, InstallPage, PackagePage, Progress } from "../wasm/contract.ts";
+import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
 import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
+import type { LoadEngine } from "./load_once.ts";
 import {
   PageMessageKind,
   UnreadableMessageError,
@@ -60,7 +54,7 @@ class EngineWorkerScopeDouble extends WorkerScopeDouble<WorkerMessage> implement
 }
 
 interface EngineStandIns {
-  init?: () => Promise<WebAssembly.Exports>;
+  init?: LoadEngine;
   install?: (page: InstallPage, releaseTag: string) => Promise<void>;
   savePackage?: (page: PackagePage, releaseTag: string) => Promise<void>;
 }
@@ -68,7 +62,7 @@ interface EngineStandIns {
 function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): EngineWorkerScopeDouble {
   const scope = new EngineWorkerScopeDouble(usb);
   const engine: EngineWorkerExports = {
-    init: standIns.init ?? (() => Promise.resolve({})),
+    init: standIns.init ?? (() => Promise.resolve()),
     install: standIns.install ?? (() => Promise.reject(new Error("The test does not run an install."))),
     savePackage: standIns.savePackage ?? (() => Promise.reject(new Error("The test does not save a package."))),
     pauseBeforeRetry: () => undefined,
@@ -88,7 +82,7 @@ test("an install loads the engine, then runs it on the release and on the phone 
   const scope = workerOnUsb(new UsbSystemDouble([phone]), {
     init: () => {
       loaded = true;
-      return Promise.resolve({});
+      return Promise.resolve();
     },
     install: async (page, releaseTag) => {
       ran.push({ loaded, releaseTag });

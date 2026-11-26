@@ -11,6 +11,7 @@ use release::{PartitionName, SourceIndex, StockPackage, StockPackageAddress};
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
 use stock_package::{CopyFileError, PartitionFile, PartitionFiles};
+use tsify::Tsify;
 
 use crate::cpu_job::JobFile;
 use crate::cpu_page::CpuStorage;
@@ -48,7 +49,7 @@ pub(crate) struct PartDownload {
     pub(crate) filled: FilledRanges,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct WrittenBytes {
     pub(crate) len: u64,
     pub(crate) sha256: Sha256Digest,
@@ -124,14 +125,8 @@ impl JobArchive {
         let (readers, partition_name) = (readers(&self.parts), partition.as_str());
         let reader = match from {
             DecodeStart::BlockStart => self.archive.image_reader(readers, partition_name),
-            DecodeStart::Walked(starts) => {
-                self.archive
-                    .image_reader_from_walk(readers, partition_name, &starts)
-            }
-            DecodeStart::Reset(start) => {
-                self.archive
-                    .image_reader_from(readers, partition_name, start)
-            }
+            DecodeStart::Walked(starts) => self.archive.image_reader_from_walk(readers, &starts),
+            DecodeStart::Reset(start) => self.archive.image_reader_from(readers, &start),
         }?;
         let image = PackedImage::of(&self.archive, partition_name, reader)?;
         let files: Vec<&StockFile> = stock_files.iter().collect();
@@ -162,7 +157,7 @@ impl JobArchive {
                     .extract_image(readers, partition, sink, progress),
                 DecodeStart::Reset(start) => self
                     .archive
-                    .extract_image_from(readers, partition, *start, sink, progress),
+                    .extract_image_from(readers, start, sink, progress),
             }
         })
     }
@@ -274,17 +269,19 @@ fn find_in_disk_order<'f>(
     let mut found = files
         .iter()
         .map(|&file| {
-            image_files
+            let image_file_failure = |error| ReleaseFilesError::StockImageFile(Box::new(error));
+            let found = image_files
                 .find_file(file.path.as_str())
-                .map(|found| (found, file))
-                .map_err(|error| ReleaseFilesError::StockImageFile(Box::new(error)))
+                .map_err(image_file_failure)?;
+            let start = image_files.data_start(&found).map_err(image_file_failure)?;
+            Ok((start, found, file))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    found.sort_by_key(|(found, _)| {
-        let start = found.data_start();
-        (start.is_none(), start)
-    });
-    Ok(found)
+        .collect::<Result<Vec<_>, ReleaseFilesError>>()?;
+    found.sort_by_key(|(start, ..)| (start.is_none(), *start));
+    Ok(found
+        .into_iter()
+        .map(|(_, found, file)| (found, file))
+        .collect())
 }
 
 pub(crate) fn write_image(

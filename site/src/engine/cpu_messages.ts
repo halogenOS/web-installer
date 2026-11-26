@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { ChunkOperationKind, type Progress } from "../wasm/contract.ts";
+import { ChunkOperationKind, CpuJobKind, JobOutcomeKind, NextStep } from "../wasm/contract_constants.ts";
+import type { CpuFailure, CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { isProgress, isRecord } from "./messages.ts";
 
 export const CpuTaskKind = {
@@ -10,12 +11,38 @@ export const CpuTaskKind = {
 
 export type CpuTask =
   | { kind: typeof CpuTaskKind.Compress; operation: ChunkOperationKind; bytes: Uint8Array }
-  | { kind: typeof CpuTaskKind.Job; job: object };
+  | { kind: typeof CpuTaskKind.Job; job: CpuJob };
 
 const OPERATIONS: readonly unknown[] = Object.values(ChunkOperationKind);
 
 function isChunkOperationKind(value: unknown): value is ChunkOperationKind {
   return OPERATIONS.includes(value);
+}
+
+const JOB_KINDS: readonly unknown[] = Object.values(CpuJobKind);
+
+function isCpuJob(value: unknown): value is CpuJob {
+  if (!isRecord(value)) return false;
+  const [kind, ...others] = Object.keys(value);
+  return others.length === 0 && kind !== undefined && JOB_KINDS.includes(kind) && isRecord(value[kind]);
+}
+
+const NEXT_STEPS: readonly unknown[] = Object.values(NextStep);
+
+function isCpuFailure(value: unknown): value is CpuFailure {
+  return isRecord(value) && typeof value.cause === "string" && NEXT_STEPS.includes(value.next_step);
+}
+
+function isJobOutcome(value: unknown): value is CpuJobOutcome {
+  if (!isRecord(value)) return false;
+  switch (value.kind) {
+    case JobOutcomeKind.Done:
+      return "reply" in value;
+    case JobOutcomeKind.Refused:
+      return isCpuFailure(value.failure);
+    default:
+      return false;
+  }
 }
 
 export function readCpuTask(data: unknown): CpuTask | undefined {
@@ -24,7 +51,7 @@ export function readCpuTask(data: unknown): CpuTask | undefined {
   if (kind === CpuTaskKind.Compress && isChunkOperationKind(operation) && bytes instanceof Uint8Array) {
     return { kind, operation, bytes };
   }
-  if (kind === CpuTaskKind.Job && isRecord(job)) return { kind, job };
+  if (kind === CpuTaskKind.Job && isCpuJob(job)) return { kind, job };
   return undefined;
 }
 
@@ -37,7 +64,7 @@ export const CpuReplyKind = {
 
 export type CpuReply =
   | { kind: typeof CpuReplyKind.Compressed; bytes: Uint8Array }
-  | { kind: typeof CpuReplyKind.JobDone; reply: object }
+  | { kind: typeof CpuReplyKind.JobDone; reply: CpuJobOutcome }
   | { kind: typeof CpuReplyKind.Failed; name: string; message: string }
   | { kind: typeof CpuReplyKind.Report; progress: Progress };
 
@@ -48,7 +75,7 @@ export function readCpuReply(data: unknown): CpuReply | undefined {
     case CpuReplyKind.Compressed:
       return bytes instanceof Uint8Array ? { kind, bytes } : undefined;
     case CpuReplyKind.JobDone:
-      return isRecord(reply) ? { kind, reply } : undefined;
+      return isJobOutcome(reply) ? { kind, reply } : undefined;
     case CpuReplyKind.Failed:
       return typeof name === "string" && typeof message === "string" ? { kind, name, message } : undefined;
     case CpuReplyKind.Report:

@@ -15,7 +15,8 @@ import { Icon } from "../ui/icons.ts";
 import PhoneMessages from "../ui/PhoneMessages.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import { STEP_STATE_TEXT, StepState, stepStateAt } from "../ui/step_state.ts";
-import { StepKind, type InstallPlan } from "../wasm/contract.ts";
+import { StepKind } from "../wasm/contract_constants.ts";
+import type { InstallPlan } from "../wasm/contract.ts";
 
 const props = defineProps<{
   plan: InstallPlan;

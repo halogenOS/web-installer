@@ -17,6 +17,7 @@ use crate::progress::Progress;
 
 #[wasm_bindgen]
 extern "C" {
+    #[wasm_bindgen(typescript_type = "CpuPage")]
     pub type CpuPage;
 
     #[wasm_bindgen(method, catch, js_name = readFile)]

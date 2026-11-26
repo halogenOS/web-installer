@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { Icon } from "../ui/icons.ts";
-import { StepKind, type Step } from "../wasm/contract.ts";
+import { StepKind } from "../wasm/contract_constants.ts";
+import type { Step } from "../wasm/contract.ts";
 
 export function describeStep(step: Step): string {
   switch (step.step) {

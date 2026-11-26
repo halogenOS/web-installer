@@ -16,13 +16,6 @@ pub struct PartitionFile {
     file: ImageFile,
 }
 
-impl PartitionFile {
-    #[must_use]
-    pub fn data_start(&self) -> Option<DataStart> {
-        self.file.data_start
-    }
-}
-
 pub struct PartitionFiles {
     partition: String,
     files: ImageFiles,
@@ -90,6 +83,20 @@ impl PartitionFiles {
             path: path.to_owned(),
             file,
         })
+    }
+
+    /// Where the image stores the first bytes of `file`, `None` when it stores none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PackageError::Filesystem`] when the layout of `file` cannot be read.
+    pub fn data_start(&self, file: &PartitionFile) -> Result<Option<DataStart>, PackageError> {
+        file.file
+            .data_start()
+            .map_err(|source| PackageError::Filesystem {
+                partition: self.partition.clone(),
+                source,
+            })
     }
 
     /// Writes `file` to `sink` and returns the number of bytes written.

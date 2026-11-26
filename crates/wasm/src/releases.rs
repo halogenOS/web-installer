@@ -6,8 +6,9 @@ use std::str::FromStr;
 
 use release::{Release, ReleaseFile, ReleaseName};
 use serde::Serialize;
-use wasm_bindgen::JsValue;
+use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsError, JsValue};
 
 use crate::github_releases::{GithubRelease, fetch_github_releases};
 use crate::page::{ReleaseSite, Transfer, fetch_release_manifest};
@@ -20,8 +21,8 @@ const SERIES_MARKER: &str = "XOS";
 
 const DEVICE_MARKER: &str = "for";
 
-#[derive(Serialize)]
-struct ListedRelease {
+#[derive(Serialize, Tsify)]
+pub struct ListedRelease {
     tag: String,
     device: ReleaseName,
     build: ReleaseName,
@@ -29,9 +30,9 @@ struct ListedRelease {
     fetches: Vec<ReleaseFetch>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
-struct ReleasesToChoose {
+pub struct ReleasesToChoose {
     releases: Vec<ListedRelease>,
     unlisted_tag: Option<String>,
 }
@@ -96,17 +97,19 @@ impl PublishedRelease {
 /// # Errors
 ///
 /// Fails with a [page failure](crate#failures) when the function cannot read the releases. Fails
-/// with the error that `serde_wasm_bindgen` returns when the function cannot convert the list for
-/// the page.
+/// with a JavaScript error that names the cause when the function cannot convert the list for the
+/// page.
 #[wasm_bindgen(js_name = listReleases)]
 pub async fn list_releases(
     site: ReleaseSite,
     linked_tag: Option<String>,
-) -> Result<JsValue, JsValue> {
+) -> Result<Ts<ReleasesToChoose>, JsValue> {
     let listed = list_releases_to_choose(&site, linked_tag.as_deref())
         .await
         .map_err(|failure| page_failure(&failure, failure.next_step()))?;
-    Ok(serde_wasm_bindgen::to_value(&listed)?)
+    listed
+        .into_ts()
+        .map_err(|error| JsError::from(error).into())
 }
 
 async fn list_releases_to_choose(

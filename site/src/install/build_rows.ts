@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { BuildStepKind, type BuildStep } from "../wasm/contract.ts";
+import { BuildStepKind } from "../wasm/contract_constants.ts";
+import type { BuildStep } from "../wasm/contract.ts";
 
 export const ROW_LABEL = {
   [BuildStepKind.StockFirmware]: "Stock firmware",

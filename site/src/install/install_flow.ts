@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { computed, reactive, ref, shallowRef } from "vue";
 import {
-  PhoneProblem,
   PhoneUnavailable,
   requestPhone,
   usbAvailable,
@@ -15,7 +14,8 @@ import { WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
 import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine.ts";
 import { requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
-import { Stage, type InstallFailure, type ListedRelease } from "../wasm/contract.ts";
+import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
+import type { InstallFailure, ListedRelease } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
 import { emptyReports, recordFilesSent, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
 

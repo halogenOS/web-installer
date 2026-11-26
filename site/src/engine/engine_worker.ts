@@ -3,10 +3,9 @@
 import { browserUsb, type PhoneId, type UsbScope } from "../device/usb.ts";
 import { storedPackageName } from "../store/install_store.ts";
 import { endWorkerOnceItsFilesAreClosed } from "../store/worker_file_handles.ts";
-import type init from "../wasm/web_installer_wasm.js";
-import type { install, pauseBeforeRetry, savePackage } from "../wasm/web_installer_wasm.js";
-import type { InstallFailure } from "../wasm/contract.ts";
+import type { install, InstallFailure, pauseBeforeRetry, savePackage } from "../wasm/contract.ts";
 import { isInstallFailure, pageStopped } from "./install_failure.ts";
+import type { LoadEngine } from "./load_once.ts";
 import {
   PageMessageKind,
   UnreadableMessageError,
@@ -19,7 +18,7 @@ import { WorkerInstallPage } from "./worker_install_page.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
 
 export interface EngineWorkerExports {
-  init: typeof init;
+  init: LoadEngine;
   install: typeof install;
   savePackage: typeof savePackage;
   pauseBeforeRetry: typeof pauseBeforeRetry;

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
-import { OpeningKind, type ListedRelease, type PageLink, type PhoneOpening } from "../wasm/contract.ts";
+import type { ListedRelease, PageLink, PhoneOpening } from "../wasm/contract.ts";
+import { OpeningKind } from "../wasm/contract_constants.ts";
 
 export const RELEASE_TAG = "xos-17.0-20261119";
 export const RELEASE_BUILD = "xos-17.0-20261119-guacamole";
