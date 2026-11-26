@@ -13,7 +13,7 @@ import type {
 } from "../install/run_reports.ts";
 import { formatMegabytes, formatPercent, megabytesOf, shareOf } from "../ui/amounts.ts";
 import { BarEdge } from "../ui/bar_edge.ts";
-import { RowDetail, type BarRow, type BarRowDetail } from "../ui/bar_row.ts";
+import { RowDetail, RowProgress, type BarRow, type BarRowDetail } from "../ui/bar_row.ts";
 import { BarTone } from "../ui/bar_tone.ts";
 import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
@@ -39,7 +39,7 @@ const WAITING: BarRow = {
   tone: BarTone.Arriving,
   fillFrom: BarEdge.Start,
   state: "Waiting",
-  checked: false,
+  progress: RowProgress.Waiting,
 };
 const STARTING: BarRow = { ...WAITING, state: "Starting" };
 const CHECKED: BarRow = {
@@ -47,7 +47,7 @@ const CHECKED: BarRow = {
   tone: BarTone.Writing,
   fillFrom: BarEdge.Start,
   state: "Checked",
-  checked: true,
+  progress: RowProgress.Checked,
 };
 const READY_MADE_IMAGES = ROW_LABEL[BuildStepKind.ReadyMadeImages];
 const STOCK_FIRMWARE = ROW_LABEL[BuildStepKind.StockFirmware];
@@ -64,7 +64,7 @@ function running(state: string, tone: BarTone, amount: Amount, format: (amount: 
     fillFrom: BarEdge.Start,
     state,
     detail: amountDetail(format(amount)),
-    checked: false,
+    progress: RowProgress.Running,
   };
 }
 
@@ -134,7 +134,7 @@ function stockFirmwareRow(report: StockFirmwareReport): BarRow {
         tone: BarTone.Arriving,
         state: "Downloading",
         detail: amountDetail(`${megabytes.done} MB of up to ${megabytes.total} MB`),
-        checked: false,
+        progress: RowProgress.Running,
       };
     }
     case Stage.StockFirmwareChecked:

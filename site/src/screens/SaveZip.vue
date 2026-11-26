@@ -5,7 +5,7 @@ import { computed } from "vue";
 import type { Amount } from "../install/run_reports.ts";
 import { formatMegabytes, shareOf } from "../ui/amounts.ts";
 import { BarEdge } from "../ui/bar_edge.ts";
-import type { BarRow } from "../ui/bar_row.ts";
+import { RowProgress, type BarRow } from "../ui/bar_row.ts";
 import { BarTone } from "../ui/bar_tone.ts";
 import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
@@ -23,14 +23,14 @@ const LABEL = "Zip written";
 const row = computed((): BarRow => {
   const amount = props.packageWritten;
   if (amount === undefined) {
-    return { share: 0, tone: BarTone.Writing, fillFrom: BarEdge.Start, state: "Waiting", checked: false };
+    return { share: 0, tone: BarTone.Writing, fillFrom: BarEdge.Start, state: "Waiting", progress: RowProgress.Waiting };
   }
   return {
     share: shareOf(amount),
     tone: BarTone.Writing,
     fillFrom: BarEdge.Start,
     state: formatMegabytes(amount),
-    checked: amount.done === amount.total,
+    progress: amount.done === amount.total ? RowProgress.Checked : RowProgress.Running,
   };
 });
 </script>

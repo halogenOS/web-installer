@@ -3,8 +3,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import AppIcon from "./AppIcon.vue";
-import { RowDetail, type BarRow } from "./bar_row.ts";
+import { RowDetail, RowProgress, type BarRow } from "./bar_row.ts";
 import BlockBar from "./BlockBar.vue";
+import BlockLoader from "./BlockLoader.vue";
 import { Icon } from "./icons.ts";
 
 const props = defineProps<{ row: BarRow; label: string }>();
@@ -27,6 +28,7 @@ function shownTextOf({ state, detail }: BarRow): ShownRowText {
 }
 
 const shown = computed(() => shownTextOf(props.row));
+const checked = computed(() => props.row.progress === RowProgress.Checked);
 </script>
 
 <template>
@@ -42,19 +44,20 @@ const shown = computed(() => shownTextOf(props.row));
       :share="row.share"
       :tone="row.tone"
       :fill-from="row.fillFrom"
-      :rest-skipped="row.checked"
+      :rest-skipped="checked"
       :label="label"
       :value-text="shown.valueText"
     />
     <span
-      :class="row.checked ? 'font-semibold text-accent' : 'text-on-surface-secondary'"
+      :class="checked ? 'font-semibold text-accent' : 'text-on-surface-secondary'"
       class="grid justify-items-end text-sm/tight whitespace-nowrap [--icon-size:17px] [--icon-stroke:2.25]"
     >
       <span
         :class="{ 'text-on-surface': shown.detail !== undefined }"
         class="flex items-center gap-[0.35rem]"
       >
-        <AppIcon v-if="row.checked" :name="Icon.Check" />
+        <AppIcon v-if="checked" :name="Icon.Check" />
+        <BlockLoader v-else-if="row.progress === RowProgress.Waiting" />
         {{ shown.state }}
       </span>
       <span v-if="shown.detail !== undefined" class="text-[0.8125rem] tabular-nums">{{ shown.detail }}</span>

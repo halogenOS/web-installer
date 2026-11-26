@@ -9,6 +9,13 @@ export const RowDetail = {
 } as const;
 export type RowDetail = (typeof RowDetail)[keyof typeof RowDetail];
 
+export const RowProgress = {
+  Waiting: "waiting",
+  Running: "running",
+  Checked: "checked",
+} as const;
+export type RowProgress = (typeof RowProgress)[keyof typeof RowProgress];
+
 export type BarRowDetail =
   | { kind: typeof RowDetail.Amount; amount: string }
   | { kind: typeof RowDetail.WaitingFor; awaitedRow: string };
@@ -19,5 +26,5 @@ export interface BarRow {
   fillFrom: BarEdge;
   state: string;
   detail?: BarRowDetail;
-  checked: boolean;
+  progress: RowProgress;
 }
