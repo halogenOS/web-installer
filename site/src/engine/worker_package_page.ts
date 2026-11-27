@@ -33,8 +33,4 @@ export class WorkerPackagePage extends WorkerStoragePage implements PackagePage 
   compressChunk(kind: ChunkOperationKind, chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
     return this.cpu.compress(kind, chunk);
   }
-
-  abortPackage(): Promise<void> {
-    return this.#file.abort();
-  }
 }

@@ -3,7 +3,8 @@
 
 const ONE_SESSION_AT_A_TIME_LOCK = "install session";
 
-// Every worker holds it in shared mode from its first open of a stored file until it has closed every stored file.
+// The worker holding the stored files holds it from its first open of a stored file until it has closed them all, and
+// the engine worker while it writes the package, both in shared mode.
 export const STORED_FILE_HANDLES_LOCK = "stored file handles";
 
 export type ReleaseLock = () => void;

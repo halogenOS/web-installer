@@ -14,7 +14,6 @@ import { provideGlobal } from "../browser_doubles/globals.ts";
 import {
   InstallStore,
   createPackageFile,
-  openSharedFile,
   requestPersistentStorage,
   storedPackageName,
 } from "./install_store.ts";
@@ -146,18 +145,13 @@ test("a sealed file reads as its stored bytes, leaves the store open for another
   assert.deepEqual(await entryNames(await folder()), []);
 });
 
-test("a file opened by name reads the bytes that the store writes into it while both stay open", async (context) => {
-  const { store } = storeWithFolder(context, ROOMY_QUOTA);
-  await store.create("stock-0-part-0.7z", 6);
-  const stored = store.file("stock-0-part-0.7z");
-  stored.writeAt(0, new Uint8Array([1, 2]));
-  const reader = await openSharedFile("stock-0-part-0.7z");
-  stored.writeAt(4, new Uint8Array([5, 6]));
-  stored.flush();
-  assert.deepEqual(reader.read(0, 6), new Uint8Array([1, 2, 0, 0, 5, 6]));
-  reader.close();
-  stored.writeAt(2, new Uint8Array([3, 4]));
-  assert.deepEqual(stored.read(0, 6), new Uint8Array([1, 2, 3, 4, 5, 6]));
+test("the store holds the only access handle of a file it opened, so another context opening it is refused", async (context) => {
+  const { store, folder } = storeWithFolder(context, ROOMY_QUOTA);
+  await store.create("stock-0-part-0.7z", 2);
+  const file = await (await folder()).getFileHandle("stock-0-part-0.7z");
+  assert.ok(file.createSyncAccessHandle !== undefined);
+  await assert.rejects(file.createSyncAccessHandle(), { name: "NoModificationAllowedError" });
+  await store.remove("stock-0-part-0.7z");
 });
 
 test("removing all files closes them and removes the folder of the store, and leaves other entries in page storage", async (context) => {

@@ -12,8 +12,8 @@ import { pageStopped } from "../engine/install_failure.ts";
 import { InstallSession } from "../engine/install_session.ts";
 import { WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
 import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine.ts";
-import { requestPersistentStorage } from "../store/install_store.ts";
-import { choosePackageFile, FileChoice, type PackageFile } from "../store/package_file.ts";
+import { readStoredPackage, requestPersistentStorage } from "../store/install_store.ts";
+import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } from "../store/package_file.ts";
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
@@ -50,7 +50,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const method = ref<InstallMethod>(InstallMethod.Zip);
   const packageFile = shallowRef<PackageFile | undefined>();
   const storedPackage = shallowRef<File | undefined>();
-  const packageFileName = computed(() => packageFile.value?.file.name);
+  const packageFileName = computed(() => {
+    const file = packageFile.value;
+    return file === undefined ? undefined : nameOfPackageFile(file);
+  });
   const usbProblem = shallowRef<InstallFailure | undefined>();
   const zipProblem = shallowRef<InstallFailure | undefined>();
   const cancelled = ref(false);
@@ -132,7 +135,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   async function endSave(): Promise<void> {
     const file = packageFile.value;
-    storedPackage.value = file?.kind === FileChoice.Stored ? await file.file.getFile() : undefined;
+    storedPackage.value = file?.kind === FileChoice.Stored ? await readStoredPackage(file.name) : undefined;
     end(Phase.Saved);
   }
 
@@ -158,14 +161,16 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     },
   };
 
-  function begin(next: InstallMethod, start: () => InstallSession): void {
+  function begin(next: InstallMethod, start: () => InstallSession | InstallFailure): void {
     method.value = next;
     Object.assign(reports, emptyReports(METHODS[next].firstStage));
     failure.value = undefined;
     cancelled.value = false;
     phase.value = Phase.Running;
     window.addEventListener("beforeunload", preventUnload);
-    session = start();
+    const started = start();
+    if (started instanceof InstallSession) session = started;
+    else stop(started);
   }
 
   async function saveZip(): Promise<void> {
@@ -184,7 +189,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
         zipProblem.value = undefined;
         packageFile.value = choice;
         begin(InstallMethod.Zip, () =>
-          InstallSession.savePackage(choice.file, release.tag, events),
+          InstallSession.savePackage(choice, release.tag, events),
         );
     }
   }

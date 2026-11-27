@@ -3,11 +3,9 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { failWhenIdle } from "../browser_doubles/event_loop.ts";
-import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
-import { InstallStore } from "../store/install_store.ts";
-import { ChunkOperationKind, JobOutcomeKind, Stage } from "../wasm/contract_constants.ts";
+import { ChunkOperationKind, JobOutcomeKind } from "../wasm/contract_constants.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuReply } from "./cpu_messages.ts";
 import { runCpuWorker } from "./cpu_worker.ts";
 import { UnreadableMessageError } from "./messages.ts";
@@ -111,49 +109,6 @@ test("a job runs on the engine and comes back with its reply", async (context) =
   const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
   assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "built" } }]);
   assert.deepEqual(jobs, [JOB]);
-});
-
-test("each piece that a job writes is in the stored file once its write returns, and the progress comes before the reply", async (context) => {
-  provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  const store = new InstallStore();
-  await store.create("vendor.img", 8);
-  const stored = store.file("vendor.img");
-  const progress = { stage: Stage.Building, partition: "vendor", done: 3, total: 8 } as const;
-  const engine = new CpuEngineDouble();
-  engine.job = async (page) => {
-    const sink = await page.fileFrom("vendor.img", 4);
-    const taken = sink.write(new Uint8Array([1, 2]));
-    const storedAfterFirst = [...stored.read(4, 2)];
-    sink.write(new Uint8Array([3]));
-    page.report(progress);
-    sink.flush();
-    return { kind: JobOutcomeKind.Done, reply: [taken, ...storedAfterFirst].map(String) };
-  };
-  const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [
-    { kind: CpuReplyKind.Report, progress },
-    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: ["2", "1", "2"] } },
-  ]);
-  assert.deepEqual(stored.read(0, 8), new Uint8Array([0, 0, 0, 0, 1, 2, 3, 0]));
-  await store.remove("vendor.img");
-});
-
-test("a job reads the ranges of a shared stored file that the engine worker goes on filling, and closes it at its end", async (context) => {
-  provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  const store = new InstallStore();
-  await store.create("stock-0-part-0.7z", 4);
-  const stored = store.file("stock-0-part-0.7z");
-  stored.writeAt(0, new Uint8Array([1, 2]));
-  const engine = new CpuEngineDouble();
-  engine.job = async (page) => {
-    const part = await page.sharedFile("stock-0-part-0.7z");
-    const first = [...part.read(0, 2)];
-    stored.writeAt(2, new Uint8Array([3, 4]));
-    return { kind: JobOutcomeKind.Done, reply: [...first, ...part.read(2, 2)].map(String) };
-  };
-  const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: ["1", "2", "3", "4"] } }]);
-  await store.remove("stock-0-part-0.7z");
 });
 
 test("anything but a port sent to the worker makes the worker throw, and the engine is still unloaded", () => {

@@ -180,14 +180,14 @@ impl CpuWork for PackageFilesRead {
             total,
         } = self;
         let missed = MissedBytes::default();
-        let part = Rc::new(package.open(page, missed.clone()).await?);
+        let part = Rc::new(package.open(page, missed.clone())?);
         let progress = reading_stock_files(&built, total);
         copy_package_files(
             part,
             &missed,
             reading,
             files,
-            async |name, offset| Ok(page.file_from(name, offset).await?),
+            async |name, offset| Ok(page.file_from(name, offset)?),
             &|done| page.report(&progress(copied_before + done)),
         )
         .await
@@ -291,7 +291,7 @@ impl ArchiveDecode for StockFilesRead {
     type Decoded = ();
 
     async fn decode(self, page: &CpuStorage, from: DecodeStart) -> Result<(), ReleaseFilesError> {
-        let archive = JobArchive::open(page, &self.parts).await?;
+        let archive = JobArchive::open(page, &self.parts)?;
         let progress = reading_stock_files(&self.built, self.total);
         page.report(&progress(self.copied_before));
         archive
@@ -317,10 +317,8 @@ impl ArchiveDecode for StockImageUnpack {
         page: &CpuStorage,
         from: DecodeStart,
     ) -> Result<WrittenBytes, ReleaseFilesError> {
-        let archive = JobArchive::open(page, &self.parts).await?;
-        let sink = page
-            .file_from(&StoredName::Image(&self.partition).to_string(), 0)
-            .await?;
+        let archive = JobArchive::open(page, &self.parts)?;
+        let sink = page.image_writer(&self.partition)?;
         archive.unpack(
             &self.stock_partition,
             &from,

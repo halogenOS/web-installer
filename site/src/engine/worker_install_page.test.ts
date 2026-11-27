@@ -18,6 +18,7 @@ import {
   type UsbSystem,
 } from "../device/usb.ts";
 import { linkOf } from "../engine_doubles/contract_fixtures.ts";
+import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { OpeningKind, PhoneProblem } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { Waits } from "./waits.ts";
@@ -45,6 +46,7 @@ function pageOnUsb(findUsb: () => UsbSystem): PageOnUsb {
     pauseBeforeRetry: () => undefined,
     post: (message) => posted.push(message),
     cpuPorts: [],
+    storedFiles: servedStoredFiles(),
   });
   return { page, posted, choosePhone: (phone) => phonesChosenAgain.deliver(phone), choiceSignals };
 }

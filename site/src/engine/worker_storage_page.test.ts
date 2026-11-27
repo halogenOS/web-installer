@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
-import { openSharedFile } from "../store/install_store.ts";
 import {
   HttpStatus,
   bodyBrokenAfter,
@@ -16,6 +15,7 @@ import {
 } from "../browser_doubles/web_requests.ts";
 import type { FileDigest, PauseBeforeRetry, RangeArrival } from "../wasm/contract.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
+import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { WorkerStoragePage } from "./worker_storage_page.ts";
 
@@ -86,6 +86,7 @@ function pageOnHost(context: TestContext, reply: Reply): StoragePageOnHost {
     pauseBeforeRetry: PAUSE_ON_LOST_CONNECTION,
     post: (message) => posted.push(message),
     cpuPorts: [],
+    storedFiles: servedStoredFiles(),
   });
   return { page, sent, posted };
 }
@@ -255,18 +256,4 @@ test("a range download broken in the middle starts the range and the arrival aga
     value: 4,
   });
   assert.deepEqual(page.file("stock.7z").read(0, 4), IMAGE.slice(0, 4));
-});
-
-test("range downloads into a stored file go on while a handle opened by name reads the ranges stored before", async (context) => {
-  const { page } = pageOnHost(context, servedFile(IMAGE));
-  await page.createFile("stock-0-part-0.7z", IMAGE.length);
-  await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 0, length: 3, storedAt: 0 }, new ArrivalDouble(3));
-  const reader = await openSharedFile("stock-0-part-0.7z");
-  assert.deepEqual(reader.read(0, 3), IMAGE.slice(0, 3));
-  assert.deepEqual(
-    await page.downloadRange(IMAGE_HREF, { name: "stock-0-part-0.7z", offset: 3, length: 5, storedAt: 3 }, new ArrivalDouble(5)),
-    { kind: TransferEnd.Received, value: 5 },
-  );
-  assert.deepEqual(reader.read(0, IMAGE.length), IMAGE);
-  reader.close();
 });

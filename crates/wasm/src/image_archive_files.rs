@@ -56,11 +56,8 @@ pub(crate) struct JobArchive {
 }
 
 impl JobArchive {
-    pub(crate) async fn open(
-        page: &CpuStorage,
-        parts: &[JobFile],
-    ) -> Result<Self, ReleaseFilesError> {
-        let parts = page.read_job_files(parts, JobFile::wrap_read_error).await?;
+    pub(crate) fn open(page: &CpuStorage, parts: &[JobFile]) -> Result<Self, ReleaseFilesError> {
+        let parts = page.read_job_files(parts, JobFile::wrap_read_error)?;
         let archive = ImageArchive::open(readers(&parts))?;
         Ok(Self { archive, parts })
     }
@@ -85,7 +82,7 @@ impl JobArchive {
             image,
             partition,
             &files,
-            async |name, offset| Ok(page.file_from(name, offset).await?),
+            async |name, offset| Ok(page.file_from(name, offset)?),
             copied,
         )
         .await?;

@@ -10,6 +10,7 @@ import {
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
+import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { ChunkOperationKind } from "../wasm/contract_constants.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
 
@@ -32,7 +33,13 @@ async function packageOnFile({ quota = ROOMY_QUOTA, cpuPorts = [] }: PackageSetu
   const file = await folder.getFileHandle("package.zip", { create: true });
   await writeStoredFile(file, STORED);
   const page = new WorkerPackagePage(
-    { filesPicked: () => Promise.resolve([]), pauseBeforeRetry: () => undefined, post: () => undefined, cpuPorts },
+    {
+      filesPicked: () => Promise.resolve([]),
+      pauseBeforeRetry: () => undefined,
+      post: () => undefined,
+      cpuPorts,
+      storedFiles: servedStoredFiles(),
+    },
     await file.createWritable(),
     undefined,
   );
@@ -46,14 +53,6 @@ test("the written package replaces the file once it is closed", async () => {
   assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
   await page.closePackage();
   assert.deepEqual(await readStoredFile(folder, "package.zip"), new Uint8Array([1, 2, 3]));
-});
-
-test("an aborted package leaves the file as it was and releases the lock on it", async () => {
-  const { page, folder, file } = await packageOnFile();
-  await page.writePackage(new Uint8Array([1, 2]));
-  await page.abortPackage();
-  assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
-  await fileUnlocked(file);
 });
 
 test("a package larger than the room left in storage fails to write and releases the lock on the file", async () => {

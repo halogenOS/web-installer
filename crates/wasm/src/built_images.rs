@@ -246,12 +246,10 @@ impl CpuWork for ImageBuild {
     type Reply = Sha256Digest;
 
     async fn run(self, page: &CpuStorage) -> Result<Sha256Digest, ReleaseFilesError> {
-        let stores = page
-            .read_job_files(&self.stores, |store, source| StoredFileUnreadable {
-                name: store.name().to_owned(),
-                source,
-            })
-            .await?;
+        let stores = page.read_job_files(&self.stores, |store, source| StoredFileUnreadable {
+            name: store.name().to_owned(),
+            source,
+        })?;
         let placed: BTreeMap<Sha256Digest, &PlacedFile> =
             self.files.iter().map(|file| (file.sha256, file)).collect();
         let stored_file = |sha256: &Sha256Digest| -> Result<Rc<dyn ByteSource>, ReleaseFilesError> {
@@ -290,9 +288,7 @@ impl CpuWork for ImageBuild {
                 )
             })
             .collect::<Result<Vec<_>, ReleaseFilesError>>()?;
-        let mut out = page
-            .file_from(&StoredName::Image(&self.partition).to_string(), 0)
-            .await?;
+        let mut out = page.image_writer(&self.partition)?;
         let mut shown = ShownPercent::default();
         let size = self.image.size;
         let written = build_image(

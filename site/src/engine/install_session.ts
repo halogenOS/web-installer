@@ -1,7 +1,12 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import type { PhoneId } from "../device/usb.ts";
+import type { PackageFile } from "../store/package_file.ts";
 import { runSessionAlone } from "../store/stored_file_locks.ts";
+import { StoredFileWorkerMessageKind, type StoredFileWorkerMessage } from "../store/stored_file_worker.ts";
+import type { InstallFailure } from "../wasm/contract.ts";
+import type { CpuWorkerStart } from "./cpu_worker.ts";
+import { sharedMemoryUnavailable } from "./install_failure.ts";
 import {
   PageMessageKind,
   readWorkerMessage,
@@ -14,56 +19,83 @@ export interface InstallEvents {
   onCrash: (report: string) => void;
 }
 
-interface CpuWorkers {
-  workers: Worker[];
-  ports: MessagePort[];
+interface RunPorts {
+  cpuPorts: MessagePort[];
+  storedFiles: MessagePort;
 }
 
-function startCpuWorkers(events: InstallEvents): CpuWorkers {
-  const channels = Array.from({ length: navigator.hardwareConcurrency }, () => new MessageChannel());
-  const workers = channels.map(({ port1 }) => {
-    const worker = new Worker(new URL("./cpu_worker_main.ts", import.meta.url), { type: "module" });
-    worker.onerror = (event) => {
-      events.onCrash(event.message);
-    };
-    worker.postMessage(port1, [port1]);
-    return worker;
-  });
-  return { workers, ports: channels.map(({ port2 }) => port2) };
+type RunStart = (ports: RunPorts) => PageMessage;
+
+interface CpuChannels {
+  tasks: MessageChannel;
+  storedFiles: MessageChannel;
+}
+
+function reportCrashesOf(worker: Worker, events: InstallEvents): Worker {
+  worker.onerror = (event) => {
+    events.onCrash(event.message);
+  };
+  return worker;
 }
 
 export class InstallSession {
   readonly #worker: Worker;
+  readonly #storedFileWorker: Worker;
   readonly #cpuWorkers: Worker[];
   readonly #ended = new AbortController();
 
-  static install(phone: PhoneId, releaseTag: string, events: InstallEvents): InstallSession {
-    const cpu = startCpuWorkers(events);
-    return new InstallSession(events, { kind: PageMessageKind.Install, phone, releaseTag, cpuPorts: cpu.ports }, cpu);
+  static install(phone: PhoneId, releaseTag: string, events: InstallEvents): InstallSession | InstallFailure {
+    return InstallSession.#start(events, (ports) => ({ kind: PageMessageKind.Install, phone, releaseTag, ...ports }));
   }
 
-  static savePackage(file: FileSystemFileHandle, releaseTag: string, events: InstallEvents): InstallSession {
-    const cpu = startCpuWorkers(events);
-    return new InstallSession(
+  static savePackage(target: PackageFile, releaseTag: string, events: InstallEvents): InstallSession | InstallFailure {
+    return InstallSession.#start(events, (ports) => ({
+      kind: PageMessageKind.SavePackage,
+      target,
+      releaseTag,
+      ...ports,
+    }));
+  }
+
+  static #start(events: InstallEvents, start: RunStart): InstallSession | InstallFailure {
+    if (globalThis.crossOriginIsolated !== true) return sharedMemoryUnavailable();
+    return new InstallSession(events, start);
+  }
+
+  private constructor(events: InstallEvents, start: RunStart) {
+    this.#storedFileWorker = reportCrashesOf(
+      new Worker(new URL("../store/stored_file_worker_main.ts", import.meta.url), { type: "module" }),
       events,
-      { kind: PageMessageKind.SavePackage, file, releaseTag, cpuPorts: cpu.ports },
-      cpu,
     );
-  }
-
-  private constructor(events: InstallEvents, start: PageMessage, cpu: CpuWorkers) {
-    this.#worker = new Worker(new URL("./engine_worker_main.ts", import.meta.url), { type: "module" });
-    this.#cpuWorkers = cpu.workers;
+    this.#worker = reportCrashesOf(
+      new Worker(new URL("./engine_worker_main.ts", import.meta.url), { type: "module" }),
+      events,
+    );
     this.#worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = readWorkerMessage(event.data);
       if (message === undefined) events.onCrash("The engine worker sent a message that the page cannot read.");
       else events.onMessage(message);
     };
-    this.#worker.onerror = (event) => {
-      events.onCrash(event.message);
-    };
+    const cpuChannels: CpuChannels[] = Array.from({ length: navigator.hardwareConcurrency }, () => ({
+      tasks: new MessageChannel(),
+      storedFiles: new MessageChannel(),
+    }));
+    this.#cpuWorkers = cpuChannels.map(({ tasks, storedFiles }) => {
+      const worker = reportCrashesOf(
+        new Worker(new URL("./cpu_worker_main.ts", import.meta.url), { type: "module" }),
+        events,
+      );
+      const cpuStart: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1 };
+      worker.postMessage(cpuStart, [tasks.port1, storedFiles.port1]);
+      return worker;
+    });
+    const engineFiles = new MessageChannel();
+    const served = [engineFiles.port1, ...cpuChannels.map(({ storedFiles }) => storedFiles.port2)];
+    const run: RunPorts = { cpuPorts: cpuChannels.map(({ tasks }) => tasks.port2), storedFiles: engineFiles.port2 };
     runSessionAlone(this.#ended.signal, () => {
-      this.#worker.postMessage(start, cpu.ports);
+      const serve: StoredFileWorkerMessage = { kind: StoredFileWorkerMessageKind.Serve, ports: served };
+      this.#storedFileWorker.postMessage(serve, served);
+      this.#worker.postMessage(start(run), [...run.cpuPorts, run.storedFiles]);
     }).catch((cause: unknown) => {
       events.onCrash(String(cause));
     });
@@ -77,14 +109,16 @@ export class InstallSession {
     this.#post({ kind: PageMessageKind.FilesPicked, files });
   }
 
-  // Each worker closes its stored files and ends by itself, see worker_file_handles.ts.
   end(): void {
-    const stop: PageMessage = { kind: PageMessageKind.Stop };
-    for (const worker of [this.#worker, ...this.#cpuWorkers]) {
+    for (const worker of [this.#worker, this.#storedFileWorker, ...this.#cpuWorkers]) {
       worker.onmessage = null;
       worker.onerror = null;
-      worker.postMessage(stop);
     }
+    const stopStoredFiles: StoredFileWorkerMessage = { kind: StoredFileWorkerMessageKind.Stop };
+    this.#storedFileWorker.postMessage(stopStoredFiles);
+    const stop: PageMessage = { kind: PageMessageKind.Stop };
+    this.#worker.postMessage(stop);
+    for (const worker of this.#cpuWorkers) worker.terminate();
     this.#ended.abort();
   }
 

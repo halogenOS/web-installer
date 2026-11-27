@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import {
+  OriginPrivateFiles,
+  ROOMY_QUOTA,
+  entryNames,
+  provideOriginPrivateFiles,
+} from "../browser_doubles/origin_private_files.ts";
 import { RELEASE_BUILD } from "../engine_doubles/contract_fixtures.ts";
 import { FileChoice, choosePackageFile } from "./package_file.ts";
 
@@ -11,12 +16,10 @@ function windowWithDialog(dialog: (options?: SaveFilePickerOptions) => Promise<F
   return { showSaveFilePicker: dialog };
 }
 
-test("a browser without a save dialog stores the package as the build name in page storage", async (context) => {
+test("a browser without a save dialog stores the package as the build name in page storage, which the page leaves to the engine worker", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  const choice = await choosePackageFile({}, RELEASE_BUILD);
-  assert.ok(choice.kind === FileChoice.Stored);
-  assert.equal(choice.file.name, `${RELEASE_BUILD}.zip`);
-  assert.notEqual(await files.root.resolve(choice.file), null);
+  assert.deepEqual(await choosePackageFile({}, RELEASE_BUILD), { kind: FileChoice.Stored, name: `${RELEASE_BUILD}.zip` });
+  assert.deepEqual(await entryNames(files.root), []);
 });
 
 test("a save dialog suggests the build name as zip file, and the chosen file is the package", async () => {

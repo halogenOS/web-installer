@@ -15,6 +15,13 @@ const ONLY_THE_STORAGE_MODULE = `Only ${STORAGE_MODULE} may store data of the pa
 
 const IMPORT_EXPRESSION = { selector: "ImportExpression", message: ONLY_NAMED_MODULES };
 
+// Vite bundles a worker script only where it is started as new Worker(new URL("<path>", import.meta.url), ...):
+// https://vite.dev/guide/features.html#import-with-constructors (read 2026-11-27).
+const BUNDLED_WORKER = `Start a worker as new Worker(new URL("<path>", import.meta.url), ...), the only form whose script Vite bundles.`;
+const BUNDLED_WORKER_SELECTOR =
+  "NewExpression[callee.name='Worker']:matches([arguments.0.callee.name!='URL'], " +
+  "[arguments.0.arguments.0.type!='Literal'], [arguments.0.arguments.1.object.type!='MetaProperty'])";
+
 function propertySelectors(name) {
   return [
     `MemberExpression[property.name='${name}']`,
@@ -32,7 +39,13 @@ const CAPABILITIES = [
     modules: [FETCH_MODULE],
     message: ONLY_NAMED_MODULES,
   },
-  { globals: ["Worker"], selectors: [], modules: [WORKER_MODULE], message: ONLY_NAMED_MODULES },
+  {
+    globals: ["Worker"],
+    selectors: [],
+    modules: [WORKER_MODULE],
+    message: ONLY_NAMED_MODULES,
+    ownModuleRules: [{ selector: BUNDLED_WORKER_SELECTOR, message: BUNDLED_WORKER }],
+  },
   {
     globals: ["WebSocket", "EventSource", "Image", "SharedWorker", "importScripts"],
     selectors: [],
@@ -70,14 +83,33 @@ function restrictedSyntax(capabilities) {
 
 function blockOf(module) {
   const restricted = CAPABILITIES.filter((capability) => !capability.modules.includes(module));
+  const granted = CAPABILITIES.filter((capability) => capability.modules.includes(module));
   return {
     files: [module],
     rules: {
       "no-restricted-globals": ["error", ...restrictedGlobals(restricted)],
-      "no-restricted-syntax": ["error", ...restrictedSyntax(restricted)],
+      "no-restricted-syntax": [
+        "error",
+        ...restrictedSyntax(restricted),
+        ...granted.flatMap((capability) => capability.ownModuleRules ?? []),
+      ],
     },
   };
 }
+
+const PROCESSOR_MODULES = [
+  "src/engine/cpu_worker.ts",
+  "src/engine/cpu_worker_main.ts",
+  "src/engine/cpu_messages.ts",
+  "src/engine/messages.ts",
+  "src/engine/picked_file.ts",
+  "src/engine/reported_error.ts",
+  "src/store/package_file.ts",
+  "src/store/sink_from.ts",
+  "src/store/stored_file_calls.ts",
+  "src/store/stored_file_client.ts",
+  "src/store/stored_file_exchange.ts",
+];
 
 const restrictedProperties = [
   ...GLOBAL_OBJECTS.flatMap((object) =>
@@ -165,4 +197,20 @@ export default tseslint.config(
     },
   },
   ...NAMED_MODULES.map(blockOf),
+  {
+    files: PROCESSOR_MODULES,
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["**/install_store.ts", "**/worker_file_handles.ts", "**/stored_file_owner.ts"],
+              message: "A processor worker holds no stored file. It reaches them through stored_file_client.ts.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

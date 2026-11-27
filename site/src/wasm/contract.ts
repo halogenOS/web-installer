@@ -110,10 +110,7 @@ export interface StoragePage extends ReleaseSite {
   report(progress: Progress): void;
 }
 
-export interface CpuPage extends Pick<StoragePage, "readFile" | "report"> {
-  sharedFile(name: string): Promise<PageFile>;
-  fileFrom(name: string, offset: number): Promise<PageSink>;
-}
+export type CpuPage = Pick<StoragePage, "readFile" | "report" | "file" | "fileFrom">;
 
 export interface InstallPage extends StoragePage {
   openPhone(): Promise<PhoneOpening>;

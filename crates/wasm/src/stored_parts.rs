@@ -251,14 +251,13 @@ impl PartDownload {
 }
 
 impl JobPart {
-    pub(crate) async fn open(
+    pub(crate) fn open(
         self,
         page: &CpuStorage,
         missed: MissedBytes,
     ) -> Result<PartiallyStoredPart, ReleaseFilesError> {
         let stored = page
             .read_job_file(&self.file)
-            .await
             .map_err(|source| self.file.wrap_read_error(source))?;
         Ok(PartiallyStoredPart::new(
             Rc::new(stored),

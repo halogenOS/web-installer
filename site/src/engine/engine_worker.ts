@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { browserUsb, type PhoneId, type UsbScope } from "../device/usb.ts";
-import { storedPackageName } from "../store/install_store.ts";
-import { endWorkerOnceItsFilesAreClosed } from "../store/worker_file_handles.ts";
+import { createPackageFile, storedPackageName } from "../store/install_store.ts";
+import { FileChoice, type PackageFile } from "../store/package_file.ts";
+import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
+import { StoredFileClient } from "../store/stored_file_client.ts";
 import type { install, InstallFailure, pauseBeforeRetry, savePackage } from "../wasm/contract.ts";
 import { isInstallFailure, pageStopped } from "./install_failure.ts";
 import type { LoadEngine } from "./load_once.ts";
@@ -42,7 +44,14 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     scope.postMessage(message);
   }
 
-  async function runInstall(phone: PhoneId, releaseTag: string, cpuPorts: MessagePort[]): Promise<void> {
+  let openPackage: FileSystemWritableFileStream | undefined;
+
+  async function runInstall(
+    phone: PhoneId,
+    releaseTag: string,
+    cpuPorts: MessagePort[],
+    storedFiles: MessagePort,
+  ): Promise<void> {
     const run = new AbortController();
     try {
       await engine.init();
@@ -54,6 +63,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
         pauseBeforeRetry: engine.pauseBeforeRetry,
         post,
         cpuPorts,
+        storedFiles: new StoredFileClient(storedFiles),
       });
       await engine.install(page, releaseTag);
     } catch (cause) {
@@ -64,26 +74,42 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   }
 
   async function runSavePackage(
-    file: FileSystemFileHandle,
+    target: PackageFile,
     releaseTag: string,
     cpuPorts: MessagePort[],
+    storedFiles: MessagePort,
   ): Promise<void> {
-    let page: WorkerPackagePage | undefined;
     const run = new AbortController();
+    const release = await holdStoredFileHandles();
     try {
       await engine.init();
-      page = new WorkerPackagePage(
-        { filesPicked: () => filesPicked.next(run.signal), pauseBeforeRetry: engine.pauseBeforeRetry, post, cpuPorts },
-        await file.createWritable(),
+      const file = target.kind === FileChoice.Stored ? await createPackageFile(target.name) : target.file;
+      openPackage = await file.createWritable();
+      const page = new WorkerPackagePage(
+        {
+          filesPicked: () => filesPicked.next(run.signal),
+          pauseBeforeRetry: engine.pauseBeforeRetry,
+          post,
+          cpuPorts,
+          storedFiles: new StoredFileClient(storedFiles),
+        },
+        openPackage,
         await storedPackageName(file),
       );
       await engine.savePackage(page, releaseTag);
     } catch (cause) {
       post({ kind: WorkerMessageKind.Failed, failure: failureOf(cause) });
-      await page?.abortPackage();
+      await openPackage?.abort();
     } finally {
+      openPackage = undefined;
+      release();
       run.abort();
     }
+  }
+
+  async function endOnceThePackageIsAborted(): Promise<void> {
+    await openPackage?.abort();
+    scope.close();
   }
 
   scope.onmessage = (event: MessageEvent<unknown>) => {
@@ -93,10 +119,10 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     }
     switch (message.kind) {
       case PageMessageKind.Install:
-        void runInstall(message.phone, message.releaseTag, message.cpuPorts);
+        void runInstall(message.phone, message.releaseTag, message.cpuPorts, message.storedFiles);
         break;
       case PageMessageKind.SavePackage:
-        void runSavePackage(message.file, message.releaseTag, message.cpuPorts);
+        void runSavePackage(message.target, message.releaseTag, message.cpuPorts, message.storedFiles);
         break;
       case PageMessageKind.PhoneChosen:
         phonesChosenAgain.deliver(message.phone);
@@ -105,7 +131,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
         filesPicked.deliver(message.files);
         break;
       case PageMessageKind.Stop:
-        endWorkerOnceItsFilesAreClosed(scope);
+        void endOnceThePackageIsAborted();
         break;
     }
   };

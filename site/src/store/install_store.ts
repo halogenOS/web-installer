@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
-import { SyncAccessMode } from "./sync_access_mode.ts";
+import { SinkFrom, type WritesAtOffsets } from "./sink_from.ts";
 import { QUOTA_EXCEEDED, readExactly, writeUntilRefused } from "./sync_transfer.ts";
 import { fileHandlesOfThisWorker } from "./worker_file_handles.ts";
 
@@ -18,27 +18,7 @@ function storageFull(name: string, size: number): DOMException {
   );
 }
 
-class SinkFrom implements PageSink {
-  readonly #file: SyncFile;
-  #end: number;
-
-  constructor(file: SyncFile, offset: number) {
-    this.#file = file;
-    this.#end = offset;
-  }
-
-  write(bytes: Uint8Array): number {
-    this.#file.writeAt(this.#end, bytes);
-    this.#end += bytes.length;
-    return bytes.length;
-  }
-
-  flush(): void {
-    this.#file.flush();
-  }
-}
-
-export class SyncFile implements PageFile {
+export class SyncFile implements PageFile, WritesAtOffsets {
   readonly #name: string;
   readonly #handle: FileSystemSyncAccessHandle;
 
@@ -53,8 +33,12 @@ export class SyncFile implements PageFile {
 
   read(offset: number, length: number): Uint8Array {
     const bytes = new Uint8Array(length);
-    readExactly(this.#handle, bytes, offset);
+    this.readInto(offset, bytes);
     return bytes;
+  }
+
+  readInto(offset: number, target: Uint8Array): void {
+    readExactly(this.#handle, target, offset);
   }
 
   resize(size: number): void {
@@ -85,16 +69,8 @@ async function openSyncFile(entry: FileSystemFileHandle): Promise<SyncFile> {
   if (entry.createSyncAccessHandle === undefined) {
     throw new Error("This browser cannot write files of the page synchronously.");
   }
-  const createSyncAccessHandle = entry.createSyncAccessHandle.bind(entry);
-  const handle = await fileHandlesOfThisWorker.open(() =>
-    createSyncAccessHandle({ mode: SyncAccessMode.ReadWriteUnsafe }),
-  );
+  const handle = await fileHandlesOfThisWorker.open(entry.createSyncAccessHandle.bind(entry));
   return new SyncFile(entry.name, handle);
-}
-
-export async function openSharedFile(name: string): Promise<SyncFile> {
-  const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(INSTALL_DIRECTORY);
-  return openSyncFile(await directory.getFileHandle(name));
 }
 
 async function removeDirectory(root: FileSystemDirectoryHandle, name: string): Promise<void> {
@@ -113,6 +89,11 @@ async function emptyDirectory(name: string): Promise<FileSystemDirectoryHandle> 
 
 export async function createPackageFile(name: string): Promise<FileSystemFileHandle> {
   return (await emptyDirectory(PACKAGE_DIRECTORY)).getFileHandle(name, { create: true });
+}
+
+export async function readStoredPackage(name: string): Promise<File> {
+  const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(PACKAGE_DIRECTORY);
+  return (await directory.getFileHandle(name)).getFile();
 }
 
 export async function storedPackageName(file: FileSystemFileHandle): Promise<string | undefined> {

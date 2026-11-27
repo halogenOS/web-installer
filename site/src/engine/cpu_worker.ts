@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { openSharedFile, type SyncFile } from "../store/install_store.ts";
-import { endWorkerOnceItsFilesAreClosed } from "../store/worker_file_handles.ts";
-import type { compressChunk, CpuJobOutcome, CpuPage, PageFile, PageSink, Progress, runCpuJob } from "../wasm/contract.ts";
+import { StoredFileClient } from "../store/stored_file_client.ts";
+import type { compressChunk, CpuPage, PageFile, PageSink, Progress, runCpuJob } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
 import type { LoadEngine } from "./load_once.ts";
-import { PageMessageKind, readPageMessage, UnreadableMessageError } from "./messages.ts";
+import { UnreadableMessageError, isRecord } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
+import { reportOf } from "./reported_error.ts";
 
 export interface CpuEngineExports {
   init: LoadEngine;
@@ -16,53 +16,43 @@ export interface CpuEngineExports {
 
 export interface CpuWorkerScope {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
-  close(): void;
+}
+
+export interface CpuWorkerStart {
+  tasks: MessagePort;
+  storedFiles: MessagePort;
+}
+
+export function readCpuWorkerStart(data: unknown): CpuWorkerStart | undefined {
+  if (!isRecord(data)) return undefined;
+  const { tasks, storedFiles } = data;
+  return tasks instanceof MessagePort && storedFiles instanceof MessagePort ? { tasks, storedFiles } : undefined;
 }
 
 class WorkerCpuPage implements CpuPage {
   readonly #port: MessagePort;
-  readonly #sharedFiles = new Map<string, Promise<SyncFile>>();
+  readonly #storedFiles: StoredFileClient;
 
-  constructor(port: MessagePort) {
+  constructor(port: MessagePort, storedFiles: StoredFileClient) {
     this.#port = port;
+    this.#storedFiles = storedFiles;
   }
 
   readFile(file: File): PageFile {
     return new PickedFile(file);
   }
 
-  sharedFile(name: string): Promise<PageFile> {
-    return this.#openShared(name);
+  file(name: string): PageFile {
+    return this.#storedFiles.file(name);
   }
 
-  async fileFrom(name: string, offset: number): Promise<PageSink> {
-    return (await this.#openShared(name)).sinkFrom(offset);
+  fileFrom(name: string, offset: number): PageSink {
+    return this.#storedFiles.file(name).sinkFrom(offset);
   }
 
   report(progress: Progress): void {
     const reply: CpuReply = { kind: CpuReplyKind.Report, progress };
     this.#port.postMessage(reply);
-  }
-
-  async flushSharedFiles(): Promise<void> {
-    for (const file of await this.#openedSharedFiles()) file.flush();
-  }
-
-  async closeSharedFiles(): Promise<void> {
-    const opened = this.#openedSharedFiles();
-    this.#sharedFiles.clear();
-    for (const file of await opened) file.close();
-  }
-
-  #openShared(name: string): Promise<SyncFile> {
-    const opening = this.#sharedFiles.get(name) ?? openSharedFile(name);
-    this.#sharedFiles.set(name, opening);
-    return opening;
-  }
-
-  async #openedSharedFiles(): Promise<SyncFile[]> {
-    const openings = await Promise.allSettled(this.#sharedFiles.values());
-    return openings.flatMap((opening) => (opening.status === "fulfilled" ? [opening.value] : []));
   }
 }
 
@@ -71,14 +61,8 @@ interface Answer {
   transfer: Transferable[];
 }
 
-async function endOfJob(page: WorkerCpuPage, run: Promise<CpuJobOutcome>): Promise<Answer> {
-  const reply = await run;
-  await page.flushSharedFiles();
-  return { reply: { kind: CpuReplyKind.JobDone, reply }, transfer: [] };
-}
-
 export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): void {
-  async function perform(message: unknown, port: MessagePort): Promise<Answer> {
+  async function perform(message: unknown, port: MessagePort, storedFiles: StoredFileClient): Promise<Answer> {
     const task = readCpuTask(message);
     if (task === undefined) {
       throw new UnreadableMessageError("The engine worker sent a message that the processor worker cannot read.");
@@ -90,25 +74,20 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
         return { reply: { kind: CpuReplyKind.Compressed, bytes }, transfer: [bytes.buffer] };
       }
       case CpuTaskKind.Job: {
-        const page = new WorkerCpuPage(port);
-        try {
-          return await endOfJob(page, engine.runCpuJob(page, task.job));
-        } finally {
-          await page.closeSharedFiles();
-        }
+        const reply = await engine.runCpuJob(new WorkerCpuPage(port, storedFiles), task.job);
+        return { reply: { kind: CpuReplyKind.JobDone, reply }, transfer: [] };
       }
     }
   }
 
-  function workOnTasksFrom(port: MessagePort): void {
+  function workOnTasksFrom(port: MessagePort, storedFiles: StoredFileClient): void {
     port.onmessage = (event: MessageEvent<unknown>) => {
-      perform(event.data, port).then(
+      perform(event.data, port, storedFiles).then(
         ({ reply, transfer }) => {
           port.postMessage(reply, transfer);
         },
         (cause: unknown) => {
-          const failure = cause instanceof Error ? cause : new Error(String(cause));
-          const reply: CpuReply = { kind: CpuReplyKind.Failed, name: failure.name, message: failure.message };
+          const reply: CpuReply = { kind: CpuReplyKind.Failed, ...reportOf(cause) };
           port.postMessage(reply);
         },
       );
@@ -116,13 +95,10 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
   }
 
   scope.onmessage = (event: MessageEvent<unknown>) => {
-    const message = event.data;
-    if (message instanceof MessagePort) {
-      workOnTasksFrom(message);
-    } else if (readPageMessage(message)?.kind === PageMessageKind.Stop) {
-      endWorkerOnceItsFilesAreClosed(scope);
-    } else {
+    const start = readCpuWorkerStart(event.data);
+    if (start === undefined) {
       throw new UnreadableMessageError("The page sent a message that the processor worker cannot read.");
     }
+    workOnTasksFrom(start.tasks, new StoredFileClient(start.storedFiles));
   };
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { isPhoneId, type PhoneId } from "../device/usb.ts";
+import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import {
   AskedFiles,
   BlockEdge,
@@ -27,14 +28,16 @@ export type PageMessage =
       phone: PhoneId;
       releaseTag: string;
       cpuPorts: MessagePort[];
+      storedFiles: MessagePort;
     }
   | { kind: typeof PageMessageKind.PhoneChosen; phone: PhoneId }
   | { kind: typeof PageMessageKind.FilesPicked; files: File[] }
   | {
       kind: typeof PageMessageKind.SavePackage;
-      file: FileSystemFileHandle;
+      target: PackageFile;
       releaseTag: string;
       cpuPorts: MessagePort[];
+      storedFiles: MessagePort;
     }
   | { kind: typeof PageMessageKind.Stop };
 
@@ -82,6 +85,14 @@ function isFileList(value: unknown): value is File[] {
 
 function isPortList(value: unknown): value is MessagePort[] {
   return Array.isArray(value) && value.every((item) => item instanceof MessagePort);
+}
+
+function readPackageFile(value: unknown): PackageFile | undefined {
+  if (!isRecord(value)) return undefined;
+  const { kind, file, name } = value;
+  if (kind === FileChoice.Chosen && file instanceof FileSystemFileHandle) return { kind, file };
+  if (kind === FileChoice.Stored && typeof name === "string") return { kind, name };
+  return undefined;
 }
 
 function isTextList(value: unknown): boolean {
@@ -218,21 +229,19 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
 
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, phone, releaseTag, file, files, cpuPorts } = data;
+  const { kind, phone, releaseTag, target, files, cpuPorts, storedFiles } = data;
   if (kind === PageMessageKind.Stop) return { kind };
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
-  if (
-    kind === PageMessageKind.SavePackage &&
-    file instanceof FileSystemFileHandle &&
-    typeof releaseTag === "string" &&
-    isPortList(cpuPorts)
-  ) {
-    return { kind, file, releaseTag, cpuPorts };
+  const runPorts = isPortList(cpuPorts) && storedFiles instanceof MessagePort ? { cpuPorts, storedFiles } : undefined;
+  if (kind === PageMessageKind.SavePackage) {
+    const packageFile = readPackageFile(target);
+    if (packageFile === undefined || typeof releaseTag !== "string" || runPorts === undefined) return undefined;
+    return { kind, target: packageFile, releaseTag, ...runPorts };
   }
   if (!isPhoneId(phone)) return undefined;
   if (kind === PageMessageKind.PhoneChosen) return { kind, phone };
-  if (kind === PageMessageKind.Install && typeof releaseTag === "string" && isPortList(cpuPorts)) {
-    return { kind, phone, releaseTag, cpuPorts };
+  if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runPorts !== undefined) {
+    return { kind, phone, releaseTag, ...runPorts };
   }
   return undefined;
 }

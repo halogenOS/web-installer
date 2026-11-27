@@ -5,7 +5,7 @@ import { canDownload, canReadByRange, fetchRemoteRange } from "../remote/fetch.t
 import { RequestScheduler, monotonicMilliseconds } from "../remote/request_scheduler.ts";
 import { FetchedReleaseSite } from "../remote/release_site.ts";
 import type { BodySink, ReportRetry } from "../remote/transfer.ts";
-import { InstallStore } from "../store/install_store.ts";
+import type { StoredFileClient } from "../store/stored_file_client.ts";
 import type {
   CpuJob,
   CpuJobOutcome,
@@ -31,6 +31,7 @@ export interface StoragePorts {
   pauseBeforeRetry: PauseBeforeRetry;
   post: (message: WorkerMessage) => void;
   cpuPorts: readonly MessagePort[];
+  storedFiles: StoredFileClient;
 }
 
 // A host that answers the range with 206 continues the stored bytes, and the digest goes on over them. A host that
@@ -45,12 +46,13 @@ export class WorkerStoragePage implements StoragePage {
   readonly #ports: StoragePorts;
   readonly #site: FetchedReleaseSite;
   readonly #reportRetry: ReportRetry;
-  readonly #store = new InstallStore();
+  readonly #store: StoredFileClient;
   readonly #scheduler = new RequestScheduler(monotonicMilliseconds);
 
   constructor(ports: StoragePorts) {
     this.post = ports.post;
     this.#ports = ports;
+    this.#store = ports.storedFiles;
     this.#reportRetry = (failedAttempts) => {
       ports.post({ kind: WorkerMessageKind.Retrying, failedAttempts });
     };

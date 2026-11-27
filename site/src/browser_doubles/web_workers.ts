@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { readCpuWorkerStart, type CpuWorkerStart } from "../engine/cpu_worker.ts";
 import { PageMessageKind, readPageMessage, type PageMessage, type WorkerMessage } from "../engine/messages.ts";
+import {
+  StoredFileWorkerMessageKind,
+  readStoredFileWorkerMessage,
+  type StoredFileWorkerMessage,
+} from "../store/stored_file_worker.ts";
 import { failWhenIdle } from "./event_loop.ts";
 import { provideGlobal } from "./globals.ts";
 
@@ -47,23 +53,63 @@ export class WorkerScopeDouble<Posted> implements MessageTarget<unknown> {
   }
 }
 
-export type WorkerInput = PageMessage | MessagePort;
+export const WorkerRole = {
+  Engine: "engine",
+  Processor: "processor",
+  StoredFiles: "stored_files",
+} as const;
+type WorkerRole = (typeof WorkerRole)[keyof typeof WorkerRole];
+
+const ROLE_OF_SCRIPT = new Map<string, WorkerRole>([
+  ["engine_worker_main.ts", WorkerRole.Engine],
+  ["cpu_worker_main.ts", WorkerRole.Processor],
+  ["stored_file_worker_main.ts", WorkerRole.StoredFiles],
+]);
+
+function roleOf(script: URL): WorkerRole {
+  const role = ROLE_OF_SCRIPT.get(script.pathname.split("/").at(-1) ?? "");
+  assert.ok(role !== undefined, `The page started a worker of an unknown script, ${script.href}.`);
+  return role;
+}
+
+function readable<T>(read: T | undefined, role: WorkerRole): T {
+  assert.ok(read !== undefined, `The page sent a message that the ${role} worker cannot read.`);
+  return read;
+}
 
 export class WorkerDouble implements MessageTarget<object> {
-  readonly received: WorkerInput[] = [];
+  readonly role: WorkerRole;
+  readonly pageMessages: PageMessage[] = [];
+  readonly cpuStarts: CpuWorkerStart[] = [];
+  readonly storedFileMessages: StoredFileWorkerMessage[] = [];
   onmessage: ((event: MessageEvent<object>) => void) | null = null;
   onerror: ((event: { message: string }) => void) | null = null;
-  readonly #waitingForFirst: ((input: WorkerInput) => void)[] = [];
+  terminated = false;
+  readonly #waitingForFirst: ((message: PageMessage) => void)[] = [];
 
-  postMessage(message: unknown): void {
-    const input = message instanceof MessagePort ? message : readPageMessage(message);
-    assert.ok(input !== undefined, "The page sent a message that neither worker can read.");
-    this.received.push(input);
-    for (const resolve of this.#waitingForFirst.splice(0)) resolve(input);
+  constructor(script: URL) {
+    this.role = roleOf(script);
   }
 
-  firstReceived(): Promise<WorkerInput> {
-    const [first] = this.received;
+  postMessage(message: unknown): void {
+    switch (this.role) {
+      case WorkerRole.Engine: {
+        const read = readable(readPageMessage(message), this.role);
+        this.pageMessages.push(read);
+        for (const resolve of this.#waitingForFirst.splice(0)) resolve(read);
+        break;
+      }
+      case WorkerRole.Processor:
+        this.cpuStarts.push(readable(readCpuWorkerStart(message), this.role));
+        break;
+      case WorkerRole.StoredFiles:
+        this.storedFileMessages.push(readable(readStoredFileWorkerMessage(message), this.role));
+        break;
+    }
+  }
+
+  firstPageMessage(): Promise<PageMessage> {
+    const [first] = this.pageMessages;
     if (first !== undefined) return Promise.resolve(first);
     return failWhenIdle(
       new Promise((resolve) => {
@@ -72,8 +118,19 @@ export class WorkerDouble implements MessageTarget<object> {
     );
   }
 
+  terminate(): void {
+    this.terminated = true;
+  }
+
   get stopped(): boolean {
-    return this.received.some((input) => !(input instanceof MessagePort) && input.kind === PageMessageKind.Stop);
+    return (
+      this.pageMessages.some((message) => message.kind === PageMessageKind.Stop) ||
+      this.storedFileMessages.some((message) => message.kind === StoredFileWorkerMessageKind.Stop)
+    );
+  }
+
+  get ended(): boolean {
+    return this.stopped || this.terminated;
   }
 
   sendToPage(message: WorkerMessage): void {
@@ -87,13 +144,23 @@ export class WorkerDouble implements MessageTarget<object> {
   fail(message: string): void {
     this.onerror?.({ message });
   }
+
+  openPorts(): MessagePort[] {
+    return [
+      ...this.pageMessages.flatMap(runPorts),
+      ...this.cpuStarts.flatMap(({ tasks, storedFiles }) => [tasks, storedFiles]),
+      ...this.storedFileMessages.flatMap((message) =>
+        message.kind === StoredFileWorkerMessageKind.Serve ? message.ports : [],
+      ),
+    ];
+  }
 }
 
 function runPorts(message: PageMessage): MessagePort[] {
   switch (message.kind) {
     case PageMessageKind.Install:
     case PageMessageKind.SavePackage:
-      return message.cpuPorts;
+      return [...message.cpuPorts, message.storedFiles];
     case PageMessageKind.PhoneChosen:
     case PageMessageKind.FilesPicked:
     case PageMessageKind.Stop:
@@ -106,6 +173,14 @@ export interface StartedWorkers {
   engine: () => WorkerDouble;
   engines: () => WorkerDouble[];
   cpu: () => WorkerDouble[];
+  storedFiles: () => WorkerDouble;
+}
+
+function only(workers: WorkerDouble[]): WorkerDouble {
+  assert.equal(workers.length, 1);
+  const [worker] = workers;
+  assert.ok(worker !== undefined);
+  return worker;
 }
 
 export function provideWorkers(context: TestContext): StartedWorkers {
@@ -115,31 +190,21 @@ export function provideWorkers(context: TestContext): StartedWorkers {
     globalThis,
     "Worker",
     class extends WorkerDouble {
-      constructor() {
-        super();
+      constructor(script: URL) {
+        super(script);
         all.push(this);
       }
     },
   );
-  const isEngine = (worker: WorkerDouble): boolean => !(worker.received[0] instanceof MessagePort);
   context.after(() => {
-    for (const worker of all) {
-      for (const input of worker.received) {
-        const ports = input instanceof MessagePort ? [input] : runPorts(input);
-        for (const port of ports) port.close();
-      }
-    }
+    for (const port of all.flatMap((worker) => worker.openPorts())) port.close();
   });
+  const ofRole = (role: WorkerRole): WorkerDouble[] => all.filter((worker) => worker.role === role);
   return {
     all,
-    engines: () => all.filter(isEngine),
-    engine: () => {
-      const engines = all.filter(isEngine);
-      assert.equal(engines.length, 1);
-      const [engine] = engines;
-      assert.ok(engine !== undefined);
-      return engine;
-    },
-    cpu: () => all.filter((worker) => !isEngine(worker)),
+    engines: () => ofRole(WorkerRole.Engine),
+    engine: () => only(ofRole(WorkerRole.Engine)),
+    cpu: () => ofRole(WorkerRole.Processor),
+    storedFiles: () => only(ofRole(WorkerRole.StoredFiles)),
   };
 }

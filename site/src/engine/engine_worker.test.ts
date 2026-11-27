@@ -15,6 +15,8 @@ import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone }
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf } from "../engine_doubles/contract_fixtures.ts";
+import { createPackageFile, readStoredPackage } from "../store/install_store.ts";
+import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import type { InstallFailure, InstallPage, PackagePage, Progress } from "../wasm/contract.ts";
 import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
 import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
@@ -71,11 +73,26 @@ function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): EngineWork
   return scope;
 }
 
-function install(): PageMessage {
-  return { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [] };
+function storedFilesPort(context: TestContext): MessagePort {
+  const channel = new MessageChannel();
+  context.after(() => {
+    channel.port1.close();
+    channel.port2.close();
+  });
+  return channel.port2;
 }
 
-test("an install loads the engine, then runs it on the release and on the phone chosen on the page", async () => {
+function install(context: TestContext): PageMessage {
+  return {
+    kind: PageMessageKind.Install,
+    phone: PHONE_ID,
+    releaseTag: RELEASE_TAG,
+    cpuPorts: [],
+    storedFiles: storedFilesPort(context),
+  };
+}
+
+test("an install loads the engine, then runs it on the release and on the phone chosen on the page", async (context) => {
   const phone = fastbootPhone();
   let loaded = false;
   const ran: { loaded: boolean; releaseTag: string }[] = [];
@@ -90,7 +107,7 @@ test("an install loads the engine, then runs it on the release and on the phone 
       page.report({ stage: Stage.Done });
     },
   });
-  scope.receive(install());
+  scope.receive(install(context));
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
   assert.deepEqual(ran, [{ loaded: true, releaseTag: RELEASE_TAG }]);
   assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[1]]);
@@ -111,18 +128,18 @@ test("a page message that the worker cannot read makes the worker throw, and no 
   assert.equal(runs, 0);
 });
 
-test("an install failure from the engine goes to the page as it is", async () => {
+test("an install failure from the engine goes to the page as it is", async (context) => {
   const scope = workerOnUsb(new UsbSystemDouble([]), { install: () => Promise.reject(NAMED_FAILURE) });
-  scope.receive(install());
+  scope.receive(install(context));
   assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
 });
 
-test("any other failure, also one while the engine loads, goes to the page as a stopped page", async () => {
+test("any other failure, also one while the engine loads, goes to the page as a stopped page", async (context) => {
   const thrown = new TypeError("The engine cannot read the page.");
   const failedRun = workerOnUsb(new UsbSystemDouble([]), { install: () => Promise.reject(thrown) });
   const failedLoad = workerOnUsb(new UsbSystemDouble([]), { init: () => Promise.reject(thrown) });
-  failedRun.receive(install());
-  failedLoad.receive(install());
+  failedRun.receive(install(context));
+  failedLoad.receive(install(context));
   assertStoppedBy(await failedRun.nextPosted(), thrown.message);
   assertStoppedBy(await failedLoad.nextPosted(), thrown.message);
 });
@@ -141,7 +158,7 @@ test("files picked on the page while the run waits for them go to the run", asyn
       page.report({ stage: Stage.Done });
     },
   });
-  scope.receive(install());
+  scope.receive(install(context));
   assert.deepEqual(await scope.nextPosted(), asking);
   scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([5, 6]), "stock.zip")] });
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
@@ -157,14 +174,14 @@ test("files picked on the page before the run asks for them go to its next ask",
       page.report({ stage: Stage.Done });
     },
   });
-  scope.receive(install());
+  scope.receive(install(context));
   scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([1]), "older.zip")] });
   scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([1]), "stock.zip")] });
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
   assert.deepEqual(picked, ["stock.zip"]);
 });
 
-test("a phone chosen again on the page before the run reopens the phone is the phone that the run reopens", async () => {
+test("a phone chosen again on the page before the run reopens the phone is the phone that the run reopens", async (context) => {
   const phone = fastbootPhone();
   const other = fastbootPhone(OTHER_PHONE);
   const scope = workerOnUsb(new UsbSystemDouble([phone, other]), {
@@ -174,13 +191,13 @@ test("a phone chosen again on the page before the run reopens the phone is the p
       page.report({ stage: Stage.Done });
     },
   });
-  scope.receive(install());
+  scope.receive(install(context));
   scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
   assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[3]]);
 });
 
-test("a phone chosen again after the phone came back by itself is the phone that the next reopen opens", async () => {
+test("a phone chosen again after the phone came back by itself is the phone that the next reopen opens", async (context) => {
   const phone = fastbootPhone();
   const other = fastbootPhone(OTHER_PHONE);
   const usb = new UsbSystemDouble([phone, other]);
@@ -197,7 +214,7 @@ test("a phone chosen again after the phone came back by itself is the phone that
       page.report({ stage: Stage.Done });
     },
   });
-  scope.receive(install());
+  scope.receive(install(context));
   assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
   assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[4]]);
 });
@@ -217,7 +234,7 @@ async function storedPackage(context: TestContext): Promise<StoredPackage> {
 
 function saveOnFile(
   context: TestContext,
-  file: FileSystemFileHandle,
+  target: PackageFile,
   savePackage: (page: PackagePage, releaseTag: string) => Promise<void>,
 ): EngineWorkerScopeDouble {
   const cpuPorts = [cpuWorkerPort(context, new CpuEngineDouble())];
@@ -232,7 +249,13 @@ function saveOnFile(
       }
     },
   });
-  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, cpuPorts });
+  scope.receive({
+    kind: PageMessageKind.SavePackage,
+    target,
+    releaseTag: RELEASE_TAG,
+    cpuPorts,
+    storedFiles: storedFilesPort(context),
+  });
   return scope;
 }
 
@@ -240,7 +263,7 @@ test("saving a package runs the engine on the release, compresses on the given p
   const saved: string[] = [];
   const storedNames: (string | undefined)[] = [];
   const { folder, file } = await storedPackage(context);
-  const scope = saveOnFile(context, file, async (page, releaseTag) => {
+  const scope = saveOnFile(context, { kind: FileChoice.Chosen, file }, async (page, releaseTag) => {
     saved.push(releaseTag);
     storedNames.push(page.storedPackageName());
     const compressedBytes = await page.compressChunk(ChunkOperationKind.ReplaceXz, new Uint8Array([1, 2, 3]));
@@ -256,7 +279,7 @@ test("saving a package runs the engine on the release, compresses on the given p
 
 test("a failed save goes to the page and aborts the package, which leaves the file as it was", async (context) => {
   const { folder, file } = await storedPackage(context);
-  const scope = saveOnFile(context, file, async (page) => {
+  const scope = saveOnFile(context, { kind: FileChoice.Chosen, file }, async (page) => {
     await page.writePackage(new Uint8Array([1]));
     throw NAMED_FAILURE;
   });
@@ -276,8 +299,46 @@ test("a save whose file cannot be written goes to the page as a stopped page, an
       return Promise.resolve();
     },
   });
-  scope.receive({ kind: PageMessageKind.SavePackage, file, releaseTag: RELEASE_TAG, cpuPorts: [] });
+  scope.receive({
+    kind: PageMessageKind.SavePackage,
+    target: { kind: FileChoice.Chosen, file },
+    releaseTag: RELEASE_TAG,
+    cpuPorts: [],
+    storedFiles: storedFilesPort(context),
+  });
   assertStoppedBy(await scope.nextPosted(), "NoModificationAllowedError");
   assert.equal(saves, 0);
   handle.close();
+});
+
+test("a package kept in page storage is created by the worker once the run starts, in place of a package that an earlier run left", async (context) => {
+  provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  await createPackageFile("earlier.zip");
+  const scope = saveOnFile(context, { kind: FileChoice.Stored, name: "package.zip" }, async (page) => {
+    await page.writePackage(new Uint8Array([1, 2]));
+    await page.closePackage();
+    page.report({ stage: Stage.PackageSaved });
+  });
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved }));
+  assert.deepEqual(new Uint8Array(await (await readStoredPackage("package.zip")).arrayBuffer()), new Uint8Array([1, 2]));
+  await assert.rejects(readStoredPackage("earlier.zip"), { name: "NotFoundError" });
+});
+
+test("a stop while the package is written aborts it, which leaves the file as it was and free, and then the worker ends", async (context) => {
+  const { folder, file } = await storedPackage(context);
+  let written: () => void = () => undefined;
+  const writing = new Promise<void>((resolve) => {
+    written = resolve;
+  });
+  const scope = saveOnFile(context, { kind: FileChoice.Chosen, file }, async (page) => {
+    await page.writePackage(new Uint8Array([1]));
+    written();
+    await new Promise(() => undefined);
+  });
+  await writing;
+  scope.receive({ kind: PageMessageKind.Stop });
+  await fileUnlocked(file);
+  await waitForEventLoopTurn();
+  assert.equal(scope.closed, true);
+  assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
 });

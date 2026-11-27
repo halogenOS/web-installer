@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { createPackageFile } from "./install_store.ts";
-
 const ABORTED = "AbortError";
 
 const ZIP_FILE = { description: "OTA package", accept: { "application/zip": [".zip"] } };
@@ -15,12 +13,16 @@ export const FileChoice = {
 
 export type PackageFile =
   | { kind: typeof FileChoice.Chosen; file: FileSystemFileHandle }
-  | { kind: typeof FileChoice.Stored; file: FileSystemFileHandle };
+  | { kind: typeof FileChoice.Stored; name: string };
 
 export type PackageFileChoice =
   | PackageFile
   | { kind: typeof FileChoice.Cancelled }
   | { kind: typeof FileChoice.DialogFailed };
+
+export function nameOfPackageFile(file: PackageFile): string {
+  return file.kind === FileChoice.Chosen ? file.file.name : file.name;
+}
 
 export async function choosePackageFile(
   window: Pick<Window, "showSaveFilePicker">,
@@ -29,7 +31,7 @@ export async function choosePackageFile(
   const name = `${build}.zip`;
   const showSaveFilePicker = window.showSaveFilePicker;
   if (showSaveFilePicker === undefined) {
-    return { kind: FileChoice.Stored, file: await createPackageFile(name) };
+    return { kind: FileChoice.Stored, name };
   }
   try {
     const file = await showSaveFilePicker.call(window, { suggestedName: name, types: [ZIP_FILE] });

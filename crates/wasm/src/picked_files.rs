@@ -235,7 +235,7 @@ impl CpuWork for PickedFilesRead {
             name: file.name().to_owned(),
             source,
         };
-        let sources = page.read_job_files(&self.files, unreadable).await?;
+        let sources = page.read_job_files(&self.files, unreadable)?;
         let mut digests = PickedFileDigests {
             page,
             asked: self.asked,

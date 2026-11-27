@@ -20,3 +20,11 @@ export function pageStopped(report: string): InstallFailure {
       "Reload the page, then run the install again. If this happens again, report this text to us.",
   };
 }
+
+export function sharedMemoryUnavailable(): InstallFailure {
+  return {
+    cause:
+      "This browser does not give the page shared memory (cross-origin isolation), and the installer cannot build the images without it. Nothing was downloaded or stored.",
+    nextStep: "Open this page in Firefox or Chromium, then try again.",
+  };
+}

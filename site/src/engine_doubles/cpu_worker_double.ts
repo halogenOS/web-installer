@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { TestContext } from "node:test";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
-import { runCpuWorker, type CpuEngineExports } from "../engine/cpu_worker.ts";
+import { runCpuWorker, type CpuEngineExports, type CpuWorkerStart } from "../engine/cpu_worker.ts";
 import type { CpuJob, CpuJobOutcome, CpuPage } from "../wasm/contract.ts";
 import type { ChunkOperationKind } from "../wasm/contract_constants.ts";
 
@@ -31,13 +31,14 @@ export class CpuEngineDouble implements CpuEngineExports {
 }
 
 export function cpuWorkerPort(context: TestContext, engine: CpuEngineDouble): MessagePort {
-  const channel = new MessageChannel();
+  const tasks = new MessageChannel();
+  const storedFiles = new MessageChannel();
   context.after(() => {
-    channel.port1.close();
-    channel.port2.close();
+    for (const port of [tasks.port1, tasks.port2, storedFiles.port1, storedFiles.port2]) port.close();
   });
   const scope = new WorkerScopeDouble<never>();
   runCpuWorker(scope, engine);
-  scope.receive(channel.port1);
-  return channel.port2;
+  const start: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1 };
+  scope.receive(start);
+  return tasks.port2;
 }

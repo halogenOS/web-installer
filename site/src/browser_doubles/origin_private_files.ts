@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
-import { SyncAccessMode } from "../store/sync_access_mode.ts";
 import { failWhenIdle } from "./event_loop.ts";
 import { provideGlobal } from "./globals.ts";
 
@@ -24,19 +23,12 @@ function refusal(name: FileSystemRefusal, message: string): DOMException {
 const FileLock = {
   WritableStreams: "writable streams",
   AccessHandle: "an access handle",
-  UnsafeAccessHandles: "access handles in the mode readwrite-unsafe",
 } as const;
 type FileLock = (typeof FileLock)[keyof typeof FileLock];
 
 const LOCK_SHARED: Record<FileLock, boolean> = {
   [FileLock.WritableStreams]: true,
   [FileLock.AccessHandle]: false,
-  [FileLock.UnsafeAccessHandles]: true,
-};
-
-const LOCK_OF_MODE: Record<SyncAccessMode, FileLock> = {
-  [SyncAccessMode.ReadWrite]: FileLock.AccessHandle,
-  [SyncAccessMode.ReadWriteUnsafe]: FileLock.UnsafeAccessHandles,
 };
 
 interface HeldLock {
@@ -182,18 +174,16 @@ class FileDouble implements FileSystemFileHandle {
     return Promise.resolve(new File([this.bytes], this.name));
   }
 
-  // Locks follow https://fs.spec.whatwg.org/#file-entry-lock-take (read 2026-11-21) and the access handle modes of
-  // https://github.com/whatwg/fs/blob/main/proposals/MultipleReadersWriters.md (read 2026-11-22). Writable streams share
-  // a lock, and so do access handles in the mode readwrite-unsafe. An access handle in the mode readwrite takes the lock
-  // alone.
+  // Locks follow https://fs.spec.whatwg.org/#file-entry-lock-take (read 2026-11-21). Writable streams share a lock, and
+  // an access handle takes the lock alone.
   createWritable(): Promise<FileSystemWritableFileStream> {
     const refused = this.#take(FileLock.WritableStreams);
     if (refused !== undefined) return Promise.reject(refused);
     return Promise.resolve(new WritableFileDouble(this, this.#files));
   }
 
-  createSyncAccessHandle(options?: FileSystemCreateSyncAccessHandleOptions): Promise<FileSystemSyncAccessHandle> {
-    const refused = this.#take(LOCK_OF_MODE[options?.mode ?? SyncAccessMode.ReadWrite]);
+  createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> {
+    const refused = this.#take(FileLock.AccessHandle);
     if (refused !== undefined) return Promise.reject(refused);
     return Promise.resolve(new SyncHandleDouble(this, this.#files));
   }

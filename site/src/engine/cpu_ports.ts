@@ -3,6 +3,7 @@
 import type { ChunkOperationKind } from "../wasm/contract_constants.ts";
 import type { CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuTask, type TaskEnd } from "./cpu_messages.ts";
+import { errorOf } from "./reported_error.ts";
 
 interface WaitingTask {
   task: CpuTask;
@@ -18,11 +19,8 @@ const UNREADABLE_REPLY: TaskEnd = {
 
 function failureOf(end: TaskEnd): Error {
   switch (end.kind) {
-    case CpuReplyKind.Failed: {
-      const failure = new Error(end.message);
-      failure.name = end.name;
-      return failure;
-    }
+    case CpuReplyKind.Failed:
+      return errorOf(end);
     case CpuReplyKind.Compressed:
     case CpuReplyKind.JobDone:
       return new Error(`A processor worker ended a task with the reply ${end.kind} of another kind of task.`);
