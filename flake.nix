@@ -200,6 +200,11 @@
           site-lint = mkSiteCheck pkgs "lint";
           site-typecheck = mkSiteCheck pkgs "typecheck";
           site-test = mkSiteCheck pkgs "test";
+          server-headers = pkgs.runCommand "web-installer-server-headers" { nativeBuildInputs = [ pkgs.nodejs ]; } ''
+            package=${self.packages.${system}.web-installer}
+            node ${./site}/tools/check_isolation_headers.ts "$package/bin/web-installer" "$package/share/web-installer/public"
+            touch "$out"
+          '';
         });
     };
 }
