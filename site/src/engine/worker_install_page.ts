@@ -14,31 +14,43 @@ import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 
 export interface WorkerPorts extends StoragePorts {
   findUsb: () => UsbSystem;
-  phone: PhoneId;
-  phoneChosenAgain: (signal: AbortSignal) => Promise<PhoneId>;
+  phoneChosen: (choiceGivenUp: AbortSignal) => Promise<PhoneId>;
 }
 
+const NEVER_ABORTED = new AbortController().signal;
+
 interface OpenPhone {
+  phone: PhoneId;
   link: PhoneLink;
   watch: PhoneWatch;
 }
 
 export class WorkerInstallPage extends WorkerStoragePage implements InstallPage {
   readonly #ports: WorkerPorts;
-  #phone: PhoneId;
   #open: OpenPhone | undefined;
 
   constructor(ports: WorkerPorts) {
     super(ports);
     this.#ports = ports;
-    this.#phone = ports.phone;
   }
 
   async openPhone(): Promise<PhoneOpening> {
+    await this.#releaseRefusedPhone();
+    return this.#openChosen(await this.#ports.phoneChosen(NEVER_ABORTED));
+  }
+
+  async #releaseRefusedPhone(): Promise<void> {
+    const refused = this.#open;
+    this.#open = undefined;
+    refused?.watch.stop();
+    await refused?.link.close();
+  }
+
+  async #openChosen(phone: PhoneId): Promise<PhoneOpening> {
     try {
       const usb = this.#ports.findUsb();
-      const link = await PhoneLink.open(usb, this.#phone);
-      this.#open = { link, watch: PhoneWatch.start(usb, this.#phone) };
+      const link = await PhoneLink.open(usb, phone);
+      this.#open = { phone, link, watch: PhoneWatch.start(usb, phone) };
       return { [OpeningKind.Opened]: link };
     } catch (cause) {
       if (cause instanceof PhoneUnavailable) {
@@ -52,18 +64,18 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
     const open = this.#open;
     if (open === undefined) throw new Error("The phone was reopened before it was opened.");
     await open.link.close();
-    const phone = this.#phone;
     const choiceGivenUp = new AbortController();
+    let phone: PhoneId;
     try {
-      this.#phone = await Promise.race([
-        open.watch.returned().then(() => phone),
-        this.#ports.phoneChosenAgain(choiceGivenUp.signal),
+      phone = await Promise.race([
+        open.watch.returned().then(() => open.phone),
+        this.#ports.phoneChosen(choiceGivenUp.signal),
       ]);
     } finally {
       choiceGivenUp.abort();
       open.watch.stop();
     }
-    return this.openPhone();
+    return this.#openChosen(phone);
   }
 
   showPhoneMessage(text: string): void {

@@ -14,9 +14,11 @@ mod protocol;
 mod test_images;
 mod variable;
 
-pub use error::FastbootError;
-pub use flash_plan::install_steps;
-pub use install::{InstallHost, InstallProgress, install};
+pub use error::{FastbootError, PrepareError};
+pub use flash_plan::InstallSteps;
+pub use install::{
+    InstallEnd, InstallHost, InstallProgress, PreparedInstall, ReleaseFiles, install,
+};
 pub use link::Link;
 pub use phone_check::{
     CheckedPhone, PassedCheck, PhoneCheck, PhoneCheckFailure, UnfitPartition, UnmetRequirement,

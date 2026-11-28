@@ -33,14 +33,14 @@ interface PageOnUsb {
 
 function pageOnUsb(findUsb: () => UsbSystem): PageOnUsb {
   const posted: WorkerMessage[] = [];
-  const phonesChosenAgain = new Waits<PhoneId>();
+  const phonesChosen = new Waits<PhoneId>();
+  phonesChosen.deliver(PHONE_ID);
   const choiceSignals: AbortSignal[] = [];
   const page = new WorkerInstallPage({
     findUsb,
-    phone: PHONE_ID,
-    phoneChosenAgain: (choiceGivenUp) => {
+    phoneChosen: (choiceGivenUp) => {
       choiceSignals.push(choiceGivenUp);
-      return phonesChosenAgain.next(choiceGivenUp);
+      return phonesChosen.next(choiceGivenUp);
     },
     filesPicked: () => Promise.resolve([]),
     pauseBeforeRetry: () => undefined,
@@ -48,7 +48,7 @@ function pageOnUsb(findUsb: () => UsbSystem): PageOnUsb {
     cpuPorts: [],
     storedFiles: servedStoredFiles(),
   });
-  return { page, posted, choosePhone: (phone) => phonesChosenAgain.deliver(phone), choiceSignals };
+  return { page, posted, choosePhone: (phone) => phonesChosen.deliver(phone), choiceSignals };
 }
 
 test("opening a plugged phone opens a link to it", async () => {
@@ -73,6 +73,19 @@ test("a failure other than an unavailable phone goes on to the engine", async ()
   await assert.rejects(page.openPhone(), PhoneNotReleased);
 });
 
+test("opening a phone again releases the phone opened before, then opens the phone chosen next", async () => {
+  const phone = fastbootPhone();
+  const other = fastbootPhone(OTHER_PHONE);
+  const usb = new UsbSystemDouble([phone, other]);
+  const { page, choosePhone } = pageOnUsb(() => usb);
+  linkOf(await page.openPhone());
+  const opening = page.openPhone();
+  choosePhone(OTHER_PHONE_ID);
+  await linkOf(await opening).send(new Uint8Array([4]));
+  assert.equal(phone.opened, false);
+  assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[4]]);
+});
+
 test("a phone cannot be reopened before it was opened", async () => {
   const { page } = pageOnUsb(() => new UsbSystemDouble([fastbootPhone()]));
   await assert.rejects(page.reopenPhone(), /reopened before it was opened/);
@@ -94,7 +107,7 @@ test("a phone that comes back by itself is opened again under one watch, and the
   assert.equal(usb.listenerCount, watching);
   assert.deepEqual(
     choiceSignals.map(({ aborted }) => aborted),
-    [true],
+    [false, true],
   );
 });
 

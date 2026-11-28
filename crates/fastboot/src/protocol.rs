@@ -14,7 +14,7 @@ pub(crate) enum Command<'a> {
     GetVar(&'a Variable),
     Download(u32),
     Flash(&'a str),
-    Reboot,
+    RebootRecovery,
     RebootFastboot,
     ResizeLogicalPartition { partition: &'a str, size: u64 },
     UpdateSuper(&'a str),
@@ -27,7 +27,7 @@ impl Command<'_> {
             Self::GetVar(variable) => format!("getvar:{variable}"),
             Self::Download(len) => format!("download:{len:08x}"),
             Self::Flash(partition) => format!("flash:{partition}"),
-            Self::Reboot => "reboot".to_owned(),
+            Self::RebootRecovery => "reboot-recovery".to_owned(),
             Self::RebootFastboot => "reboot-fastboot".to_owned(),
             Self::ResizeLogicalPartition { partition, size } => {
                 format!("resize-logical-partition:{partition}:{size}")
@@ -241,7 +241,7 @@ mod tests {
             phone,
             Box::new(move |message| shown.borrow_mut().push(message.to_owned())),
         );
-        let future = pin!(fastboot.reply(Command::Reboot));
+        let future = pin!(fastboot.reply(Command::RebootRecovery));
         let Poll::Ready(completion) = future.poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("the phone returns every packet at once");
         };
@@ -257,7 +257,7 @@ mod tests {
     ) -> bool {
         matches!(
             completion,
-            Err(FastbootError::UnexpectedReply { command, reply }) if command == "reboot" && reply == packet
+            Err(FastbootError::UnexpectedReply { command, reply }) if command == "reboot-recovery" && reply == packet
         )
     }
 
@@ -287,7 +287,7 @@ mod tests {
         assert!(matches!(
             reply.completion,
             Err(FastbootError::Failed { command, message })
-                if command == "reboot" && message == "partition does not exist"
+                if command == "reboot-recovery" && message == "partition does not exist"
         ));
     }
 

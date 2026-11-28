@@ -37,7 +37,7 @@ function failureOf(cause: unknown): InstallFailure {
 }
 
 export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerExports): void {
-  const phonesChosenAgain = new Waits<PhoneId>();
+  const phonesChosen = new Waits<PhoneId>();
   const filesPicked = new Waits<File[]>();
 
   function post(message: WorkerMessage): void {
@@ -47,7 +47,6 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   let openPackage: FileSystemWritableFileStream | undefined;
 
   async function runInstall(
-    phone: PhoneId,
     releaseTag: string,
     compiled: WebAssembly.Module,
     cpuPorts: MessagePort[],
@@ -58,8 +57,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
       await engine.init(compiled);
       const page = new WorkerInstallPage({
         findUsb: () => browserUsb(scope),
-        phone,
-        phoneChosenAgain: (choiceGivenUp) => phonesChosenAgain.next(choiceGivenUp),
+        phoneChosen: (choiceGivenUp) => phonesChosen.next(AbortSignal.any([run.signal, choiceGivenUp])),
         filesPicked: () => filesPicked.next(run.signal),
         pauseBeforeRetry: engine.pauseBeforeRetry,
         post,
@@ -121,13 +119,13 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     }
     switch (message.kind) {
       case PageMessageKind.Install:
-        void runInstall(message.phone, message.releaseTag, message.engine, message.cpuPorts, message.storedFiles);
+        void runInstall(message.releaseTag, message.engine, message.cpuPorts, message.storedFiles);
         break;
       case PageMessageKind.SavePackage:
         void runSavePackage(message.target, message.releaseTag, message.engine, message.cpuPorts, message.storedFiles);
         break;
       case PageMessageKind.PhoneChosen:
-        phonesChosenAgain.deliver(message.phone);
+        phonesChosen.deliver(message.phone);
         break;
       case PageMessageKind.FilesPicked:
         filesPicked.deliver(message.files);

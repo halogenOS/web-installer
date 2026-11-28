@@ -61,6 +61,8 @@ export type StockFirmwareReport = Extract<
   }
 >;
 
+export type InstallEnd = Omit<Extract<Progress, { stage: typeof Stage.Done }>, "stage">;
+
 export interface StepReport {
   index: number;
   count: number;
@@ -78,13 +80,14 @@ export interface RunReports {
   step: StepReport | undefined;
   sent: Amount | undefined;
   packageWritten: Amount | undefined;
+  end: InstallEnd | undefined;
   failedAttempts: number | undefined;
   phoneMessages: string[];
 }
 
-export function emptyReports(stage: Stage): RunReports {
+export function emptyReports(): RunReports {
   return {
-    stage,
+    stage: Stage.ReadingRelease,
     plan: undefined,
     phoneChecks: [],
     fileWait: undefined,
@@ -94,6 +97,7 @@ export function emptyReports(stage: Stage): RunReports {
     step: undefined,
     sent: undefined,
     packageWritten: undefined,
+    end: undefined,
     failedAttempts: undefined,
     phoneMessages: [],
   };
@@ -151,16 +155,21 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
   reports.failedAttempts = undefined;
   switch (progress.stage) {
     case Stage.Connecting:
-    case Stage.Done:
+    case Stage.Checking:
     case Stage.ReadingRelease:
     case Stage.PackageSaved:
       break;
-    case Stage.Checking:
     case Stage.ReleaseRead: {
       const { device, build, shipped, built, sources, stockFiles, install } = progress;
       reports.plan = { device, build, shipped, built, sources, stockFiles, install };
       break;
     }
+    case Stage.PhoneRefused:
+      reports.phoneChecks = [];
+      break;
+    case Stage.Done:
+      reports.end = { rebootUnconfirmed: progress.rebootUnconfirmed, filesKept: progress.filesKept };
+      break;
     case Stage.PhoneChecked:
       reports.phoneChecks.push({ verdict: progress.verdict, reading: progress.reading });
       break;

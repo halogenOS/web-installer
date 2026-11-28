@@ -6,17 +6,16 @@ use std::fmt;
 use fastboot::{PhoneCheckFailure, UnfitPartition, Unreported};
 use release::ReleaseName;
 
-pub(crate) const RESTART_INTO_FASTBOOT: &str =
-    "Restart the phone into fastboot mode, then run the install again.";
+pub(crate) const RESTART_INTO_FASTBOOT: &str = "Restart the phone into fastboot mode.";
 
 const UNREPORTED_VARIABLE: &str = "The phone did not report a value that the install checks:";
 const LOW_BATTERY: &str = "The phone reports that its battery is too low for the install.";
-const LOW_BATTERY_NEXT_STEP: &str = "Charge the phone, then run the install again.";
+const LOW_BATTERY_NEXT_STEP: &str = "Charge the phone.";
 const PARTITIONS_UNFIT: &str = "Some images of the release are larger than their partitions \
     on this phone. Each partition shows the image size, then the partition size, in bytes:";
 const TRANSFER_SIZE_TOO_SMALL: &str =
     "The phone accepts too few bytes in one transfer to send the images:";
-pub(crate) const PHONE_CANNOT_TAKE_RELEASE: &str =
+const PHONE_CANNOT_TAKE_RELEASE: &str =
     "Report this text to us: this release does not install on this phone over USB.";
 
 #[derive(Debug)]
@@ -35,16 +34,15 @@ impl PhoneUnfit {
             | PhoneCheckFailure::PartitionSizeUnreported(_)
             | PhoneCheckFailure::TransferSizeUnreported(_) => RESTART_INTO_FASTBOOT,
             PhoneCheckFailure::OtherProduct { .. } => {
-                "Choose the release for the connected phone, or connect the phone that you chose \
-                 the release for, then run the install again."
+                "Connect the phone that you chose the release for, or go back and choose the \
+                 release for this phone."
             }
             PhoneCheckFailure::RequirementsUnmet { .. } => {
-                "Update the firmware of the phone to a version that the release lists, then run \
-                 the install again."
+                "Update the firmware of the phone to a version that the release lists."
             }
             PhoneCheckFailure::BootloaderLocked => {
-                "Unlock the bootloader with `fastboot flashing unlock` on a computer, then run the \
-                 install again. Unlocking erases all data on the phone."
+                "On a computer, unlock the bootloader with the command fastboot flashing unlock. \
+                 Unlocking erases all data on the phone."
             }
             PhoneCheckFailure::BatteryLow => LOW_BATTERY_NEXT_STEP,
             PhoneCheckFailure::PartitionsUnfit { .. }

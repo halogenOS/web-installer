@@ -5,9 +5,8 @@ import { computed } from "vue";
 import { CheckVerdict, PhoneCheckKind } from "../wasm/contract_constants.ts";
 import type { PhoneCheck, PhoneReading } from "../wasm/contract.ts";
 import { formatSize } from "./amounts.ts";
-import AppIcon from "./AppIcon.vue";
-import { Icon } from "./icons.ts";
-import { Outcome, OUTCOME_MARK } from "./outcome.ts";
+import { Outcome } from "./outcome.ts";
+import RowOutcomeMark from "./RowOutcomeMark.vue";
 
 const props = defineProps<{ checks: readonly PhoneCheck[] }>();
 
@@ -23,14 +22,14 @@ const CHECK_LABEL: Record<PhoneCheckKind, string> = {
 const NOT_REPORTED = "not reported";
 const CHECK_LIST_NAME = "Phone checks";
 
-const VERDICT_LOOK: Record<CheckVerdict, { icon: Icon; colours: string; row: string; text: string }> = {
+const VERDICT_LOOK: Record<CheckVerdict, { outcome: Outcome; row: string; text: string }> = {
   [CheckVerdict.Passed]: {
-    ...OUTCOME_MARK[Outcome.Finished],
+    outcome: Outcome.Finished,
     row: "border-border",
     text: "passed",
   },
   [CheckVerdict.Failed]: {
-    ...OUTCOME_MARK[Outcome.Stopped],
+    outcome: Outcome.Stopped,
     row: "border-error",
     text: "failed, stopped the install",
   },
@@ -67,12 +66,7 @@ const rows = computed(() =>
       class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3.5 rounded-[10px] border bg-surface-raised px-4
              py-[0.7rem] font-medium motion-safe:animate-arrive"
     >
-      <span
-        :class="VERDICT_LOOK[row.verdict].colours"
-        class="grid size-6 place-items-center rounded-md [--icon-size:15px] [--icon-stroke:2.5]"
-      >
-        <AppIcon :name="VERDICT_LOOK[row.verdict].icon" />
-      </span>
+      <RowOutcomeMark :outcome="VERDICT_LOOK[row.verdict].outcome" />
       <span>
         {{ CHECK_LABEL[row.kind] }}
         <span class="sr-only">{{ VERDICT_LOOK[row.verdict].text }}</span>

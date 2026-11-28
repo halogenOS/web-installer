@@ -31,13 +31,6 @@ impl ImagesFor {
         }
     }
 
-    pub(crate) fn steps(self, release: &Release) -> Vec<&Step> {
-        match self {
-            Self::Install => fastboot::install_steps(release),
-            Self::Package => release.parts().install.iter().collect(),
-        }
-    }
-
     pub(crate) fn super_layouts(
         self,
         release: &Release,

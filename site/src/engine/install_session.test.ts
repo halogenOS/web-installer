@@ -58,14 +58,14 @@ async function deliveredBetween(from: MessagePort, to: MessagePort, value: numbe
   return arrived;
 }
 
-test("an install starts the engine worker with the phone, the release, the compiled engine and one processor worker for each hardware thread", async (context) => {
+test("an install starts the engine worker with the release, the compiled engine and one processor worker for each hardware thread", async (context) => {
   isolatedPageWithThreads(context, 2);
   const workers = provideWorkers(context);
-  endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
   const [start, ...later] = [await workers.engine().firstPageMessage(), ...workers.engine().pageMessages.slice(1)];
   assert.ok(start.kind === PageMessageKind.Install);
   assert.equal(start.engine, COMPILED_ENGINE);
-  assert.deepEqual([start.phone, start.releaseTag, start.cpuPorts.length, later], [PHONE_ID, RELEASE_TAG, 2, []]);
+  assert.deepEqual([start.releaseTag, start.cpuPorts.length, later], [RELEASE_TAG, 2, []]);
   assert.equal(workers.cpu().length, 2);
 });
 
@@ -73,7 +73,7 @@ test("a page without shared memory starts no worker and the session ends as a fa
   provideGlobal(context, globalThis, "crossOriginIsolated", false);
   const workers = provideWorkers(context);
   const started = [
-    InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
+    InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
     InstallSession.savePackage(STORED_PACKAGE, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
   ];
   assert.deepEqual(started, [sharedMemoryUnavailable(), sharedMemoryUnavailable()]);
@@ -84,7 +84,7 @@ test("a message of the engine worker that the page reads goes to the page, and a
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const recorded = recordEvents();
-  endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recorded.events));
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recorded.events));
   const retrying = { kind: WorkerMessageKind.Retrying, failedAttempts: 1 };
   workers.engine().sendToPage(retrying);
   workers.engine().sendUnreadableToPage({ kind: WorkerMessageKind.Retrying });
@@ -131,13 +131,13 @@ test("each processor worker has the compiled engine, a channel to the engine wor
   }
 });
 
-test("a new choice of phone and picked files go to the engine worker", async (context) => {
+test("a chosen phone and picked files go to the engine worker", async (context) => {
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
-  const session = endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  const session = endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
   await workers.engine().firstPageMessage();
   const files = [new File([new Uint8Array([1])], "stock.zip")];
-  session.choosePhoneAgain(PHONE_ID);
+  session.choosePhone(PHONE_ID);
   session.pickFiles(files);
   assert.deepEqual(workers.engine().pageMessages.slice(1), [
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
@@ -163,8 +163,8 @@ test("ending a session stops the engine worker and the worker holding the stored
 test("a session starts its engine worker once the session before it has ended", async (context) => {
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
-  const first = endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
-  endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  const first = endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
   const [firstEngine, secondEngine] = workers.engines();
   assert.ok(firstEngine !== undefined && secondEngine !== undefined);
   await firstEngine.firstPageMessage();
@@ -179,7 +179,7 @@ test("a session starts its engine worker once no worker of an earlier session ho
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const release = await holdStoredFileHandles();
-  endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
   await waitForEventLoopTurn();
   assert.deepEqual([workers.engine().pageMessages, workers.storedFiles().storedFileMessages], [[], []]);
   release();
@@ -190,11 +190,11 @@ test("a session that ends while it waits never starts its engine worker, and the
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const release = await holdStoredFileHandles();
-  const waiting = InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  const waiting = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
   assert.ok(waiting instanceof InstallSession);
   waiting.end();
   release();
-  endedWithTest(context, InstallSession.install(PHONE_ID, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
   const [endedEngine, nextEngine] = workers.engines();
   assert.ok(endedEngine !== undefined && nextEngine !== undefined);
   await nextEngine.firstPageMessage();

@@ -6,41 +6,44 @@ use std::error::Error;
 use std::fmt;
 
 use failure_text::cause_sentence;
-use fastboot::FastbootError;
+use fastboot::{FastbootError, PrepareError};
 use tsify::Ts;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
 use crate::host_link::LinkFailure;
-use crate::page::{OpenFailure, PhoneProblem};
+use crate::page::PhoneProblem;
 use crate::page_failure::{InstallFailure, REPORT_DEFECT, page_failure};
-use crate::phone_check_failure::{PHONE_CANNOT_TAKE_RELEASE, PhoneUnfit, RESTART_INTO_FASTBOOT};
+use crate::phone_check_failure::RESTART_INTO_FASTBOOT;
+use crate::phone_refusal::PhoneRefusal;
 use crate::release_files_failure::{FREE_STORAGE, ReleaseFilesError};
 
-const PHONE_UNCHANGED: &str = "Nothing was written to your phone";
+pub(crate) const PHONE_UNCHANGED: &str = "Nothing was written to your phone";
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
     Page(HostFailure),
-    PhoneUnavailable(PhoneProblem),
     Phone(FastbootError<LinkFailure>),
-    PhoneUnfit(PhoneUnfit),
+    Prepare(PrepareError),
     Files(ReleaseFilesError),
-    FilesKept(HostFailure),
 }
+
+/// The browser did not delete the files that a finished install stored.
+#[derive(Debug)]
+pub(crate) struct FilesKept(pub(crate) HostFailure);
 
 #[wasm_bindgen(js_name = phoneProblemFailure)]
 #[must_use]
 pub fn phone_problem_failure(
     #[wasm_bindgen(unchecked_param_type = "PhoneProblem")] problem: JsValue,
 ) -> Ts<InstallFailure> {
-    serde_wasm_bindgen::from_value(problem)
-        .map_or_else(
-            |error| InstallError::Page(HostFailure::contract_violation(error.to_string())),
-            InstallError::PhoneUnavailable,
-        )
-        .to_page_failure()
+    match serde_wasm_bindgen::from_value(problem) {
+        Ok(problem) => PhoneRefusal::Unavailable(problem).to_page_failure(),
+        Err(error) => {
+            InstallError::Page(HostFailure::contract_violation(error.to_string())).to_page_failure()
+        }
+    }
 }
 
 impl InstallError {
@@ -51,46 +54,59 @@ impl InstallError {
     fn next_step(&self) -> Cow<'static, str> {
         Cow::Borrowed(match self {
             Self::Page(failure) if failure.is_storage_full() => FREE_STORAGE,
-            Self::Page(_) => {
+            Self::Page(_) | Self::Prepare(PrepareError::Read(_)) => {
                 "Reload the page, then run the install again. If this happens again, report this \
                  text to us."
             }
-            Self::PhoneUnavailable(problem)
-            | Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => {
+            Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => {
                 problem.next_step()
             }
-            Self::Phone(
-                FastbootError::Link(LinkFailure::Contract(_)) | FastbootError::SparseImage { .. },
+            Self::Phone(FastbootError::Link(LinkFailure::Contract(_)))
+            | Self::Prepare(
+                PrepareError::SparseImage { .. } | PrepareError::UserDataPartition(_),
             ) => REPORT_DEFECT,
-            Self::Phone(FastbootError::PartitionUnfit(_)) => PHONE_CANNOT_TAKE_RELEASE,
             Self::Phone(_) => {
                 "Your phone is in fastboot mode. Keep it plugged in, then run the install again."
             }
-            Self::PhoneUnfit(unfit) => unfit.next_step(),
             Self::Files(failure) => return failure.next_step(),
-            Self::FilesKept(_) => {
-                "The next install deletes them. To delete them now, clear the data of this site \
-                 in the settings of the browser."
-            }
         })
     }
 }
 
+impl FilesKept {
+    pub(crate) fn to_install_failure(&self) -> InstallFailure {
+        InstallFailure::new(
+            self,
+            "The next install deletes them. To delete them now, clear the data of this site in \
+             the settings of the browser.",
+        )
+    }
+}
+
+impl fmt::Display for FilesKept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "The browser did not delete the files that the install stored: {}",
+            self.0
+        )
+    }
+}
+
 impl PhoneProblem {
-    fn next_step(self) -> &'static str {
+    pub(crate) fn next_step(self) -> &'static str {
         match self {
             Self::NoWebUsb => "Open this page in a browser with WebUSB, such as Chromium.",
             Self::NotFound | Self::Several => {
-                "Plug in only the phone, restart it into fastboot mode, then run the install again."
+                "Plug in only the phone and restart it into fastboot mode."
             }
             Self::NotAccessible => {
                 "Let the browser use the phone: on Linux, add a udev rule for it, on Windows, \
-                 install the WinUSB driver for it. Then run the install again."
+                 install the WinUSB driver for it."
             }
             Self::NoFastbootInterface => RESTART_INTO_FASTBOOT,
             Self::InterfaceBusy => {
-                "Close every other program and tab that uses the phone, such as fastboot or adb, \
-                 then run the install again."
+                "Close every other program and tab that uses the phone, such as fastboot or adb."
             }
         }
     }
@@ -100,19 +116,18 @@ impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Page(failure) => write!(f, "The browser failed: {failure}"),
-            Self::PhoneUnavailable(problem) => write!(f, "The phone cannot be used: {problem}"),
             Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => write!(
                 f,
                 "The phone cannot be used after its restart into fastbootd: {problem}"
             ),
             Self::Phone(source) => write!(f, "The install stopped, because {source}"),
-            Self::PhoneUnfit(unfit) => write!(f, "{unfit} {PHONE_UNCHANGED}"),
+            Self::Prepare(source) => {
+                write!(
+                    f,
+                    "The install stopped, because {source}. {PHONE_UNCHANGED}"
+                )
+            }
             Self::Files(failure) => write!(f, "{} {PHONE_UNCHANGED}", cause_sentence(failure)),
-            Self::FilesKept(failure) => write!(
-                f,
-                "The install is done and the phone restarts into the new system, but the browser \
-                 did not delete the images that the install stored: {failure}"
-            ),
         }
     }
 }
@@ -120,10 +135,10 @@ impl fmt::Display for InstallError {
 impl Error for InstallError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Page(source) | Self::FilesKept(source) => Some(source),
+            Self::Page(source) => Some(source),
             Self::Phone(source) => Some(source),
+            Self::Prepare(source) => Some(source),
             Self::Files(source) => Some(source),
-            Self::PhoneUnavailable(_) | Self::PhoneUnfit(_) => None,
         }
     }
 }
@@ -140,12 +155,9 @@ impl From<ReleaseFilesError> for InstallError {
     }
 }
 
-impl From<OpenFailure> for InstallError {
-    fn from(failure: OpenFailure) -> Self {
-        match failure {
-            OpenFailure::Unavailable(problem) => Self::PhoneUnavailable(problem),
-            OpenFailure::Page(failure) => Self::Page(failure),
-        }
+impl From<PrepareError> for InstallError {
+    fn from(error: PrepareError) -> Self {
+        Self::Prepare(error)
     }
 }
 

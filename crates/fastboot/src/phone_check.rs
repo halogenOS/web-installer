@@ -1,16 +1,14 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
-
-use release::{Release, RequiredVariable, Step};
+use release::{Release, RequiredVariable};
 
 use sparse_image::{BLOCK_LEN, min_split_len};
 
-use crate::flash_plan::{flash_target, install_steps};
+use crate::flash_plan::flash_target;
 use crate::protocol::download_limit;
 use crate::variable::YesNo;
-use crate::{Fastboot, FastbootError, Link, Unreported, Variable};
+use crate::{Fastboot, FastbootError, Link, PreparedInstall, Unreported, Variable};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PassedCheck {
@@ -67,25 +65,6 @@ pub type PhoneCheck<'a> = Result<&'a PassedCheck, &'a PhoneCheckFailure>;
 #[derive(Debug)]
 pub struct CheckedPhone {
     pub(crate) slot: String,
-    pub(crate) partition_sizes: PartitionSizes,
-}
-
-/// The sizes that the phone reported for the physical partitions that the install flashes, by
-/// flash target.
-#[derive(Debug, Default)]
-pub(crate) struct PartitionSizes(pub(crate) BTreeMap<String, u64>);
-
-impl PartitionSizes {
-    /// The partition `target` with its size, when the phone reported one and an image that
-    /// writes `image_size` bytes does not fit it.
-    pub(crate) fn unfit(&self, target: &str, image_size: u64) -> Option<UnfitPartition> {
-        let partition_size = *self.0.get(target)?;
-        (image_size > partition_size).then(|| UnfitPartition {
-            partition: target.to_owned(),
-            image_size,
-            partition_size,
-        })
-    }
 }
 
 enum Stop<E> {
@@ -105,20 +84,21 @@ impl<E> From<PhoneCheckFailure> for Stop<E> {
     }
 }
 
-/// Runs the checks that the install of `release` needs on the phone and reports each result to
+/// Runs the checks that the prepared install needs on the phone and reports each result to
 /// `on_check` as it comes.
 ///
 /// # Errors
 ///
 /// Returns a [`FastbootError`] when the phone cannot be asked: the link fails, or the phone
-/// refuses or garbles a command. A phone that fails a check is not an error of this function. The
-/// function returns that failure as the inner `Err`. The checks after the failed one do not run.
+/// refuses or garbles a command. It also returns one when an image split into downloads cannot
+/// be read back. A phone that fails a check is not an error of this function. The function
+/// returns that failure as the inner `Err`. The checks after the failed one do not run.
 pub async fn check_phone<L: Link>(
     fastboot: &mut Fastboot<L>,
-    release: &Release,
+    prepared: &PreparedInstall<'_>,
     on_check: &mut dyn FnMut(PhoneCheck<'_>),
 ) -> Result<Result<CheckedPhone, PhoneCheckFailure>, FastbootError<L::Error>> {
-    match run_checks(fastboot, release, on_check).await {
+    match run_checks(fastboot, prepared, on_check).await {
         Ok(phone) => Ok(Ok(phone)),
         Err(Stop::Failed(failure)) => Ok(Err(failure)),
         Err(Stop::Phone(error)) => Err(error),
@@ -127,25 +107,25 @@ pub async fn check_phone<L: Link>(
 
 async fn run_checks<L: Link>(
     fastboot: &mut Fastboot<L>,
-    release: &Release,
+    prepared: &PreparedInstall<'_>,
     on_check: &mut dyn FnMut(PhoneCheck<'_>),
 ) -> Result<CheckedPhone, Stop<L::Error>> {
-    record(on_check, check_model(fastboot, release).await)?;
+    record(on_check, check_model(fastboot, prepared.release()).await)?;
     record(on_check, check_bootloader(fastboot).await)?;
     record(on_check, check_battery(fastboot).await)?;
     let slot = read_slot(fastboot)
         .await
         .inspect_err(|stop| report_failure(on_check, stop))?;
     on_check(Ok(&PassedCheck::Slot { slot: slot.clone() }));
-    let (partitions, partition_sizes) = check_partitions(fastboot, release, &slot)
+    let download_limit = read_download_limit(fastboot)
         .await
         .inspect_err(|stop| report_failure(on_check, stop))?;
-    on_check(Ok(&partitions));
-    record(on_check, check_transfer_size(fastboot).await)?;
-    Ok(CheckedPhone {
-        slot,
-        partition_sizes,
-    })
+    on_check(Ok(&PassedCheck::TransferSize { download_limit }));
+    record(
+        on_check,
+        check_partitions(fastboot, prepared, &slot, download_limit).await,
+    )?;
+    Ok(CheckedPhone { slot })
 }
 
 fn record<E>(
@@ -237,53 +217,46 @@ async fn read_slot<L: Link>(fastboot: &mut Fastboot<L>) -> Result<String, Stop<L
 
 async fn check_partitions<L: Link>(
     fastboot: &mut Fastboot<L>,
-    release: &Release,
+    prepared: &PreparedInstall<'_>,
     slot: &str,
-) -> Result<(PassedCheck, PartitionSizes), Stop<L::Error>> {
-    let steps = install_steps(release);
-    let flashed: Vec<_> = release
-        .parts()
-        .images
-        .iter()
-        .filter(|(partition, _)| {
-            steps.iter().any(|step| {
-                matches!(step, Step::Flash { partition: flashed, logical: false } if flashed == *partition)
-            })
-        })
-        .collect();
-    let mut sizes = PartitionSizes::default();
-    for (partition, _) in &flashed {
-        let target = flash_target(release, partition, slot);
+    download_limit: u32,
+) -> Result<PassedCheck, Stop<L::Error>> {
+    let count = prepared.physical_images().count();
+    let mut unfit = Vec::new();
+    for (partition, image) in prepared.physical_images() {
+        let target = flash_target(prepared.release(), partition, slot);
         let partition_size = fastboot
             .read_size(&Variable::PartitionSize(target.clone()))
             .await?
             .map_err(PhoneCheckFailure::PartitionSizeUnreported)?;
-        let _earlier_size = sizes.0.insert(target, partition_size);
+        let image_size = image
+            .plan(download_limit)
+            .map_err(FastbootError::Split)?
+            .ok_or(PhoneCheckFailure::TransferSizeTooSmall { download_limit })?
+            .written_len();
+        if image_size > partition_size {
+            unfit.push(UnfitPartition {
+                partition: target,
+                image_size,
+                partition_size,
+            });
+        }
     }
-    let unfit: Vec<UnfitPartition> = flashed
-        .iter()
-        .filter_map(|(partition, image)| {
-            sizes.unfit(&flash_target(release, partition, slot), image.size())
-        })
-        .collect();
-    let count = flashed.len();
     if unfit.is_empty() {
-        Ok((PassedCheck::Partitions { count }, sizes))
+        Ok(PassedCheck::Partitions { count })
     } else {
         Err(PhoneCheckFailure::PartitionsUnfit { unfit, count }.into())
     }
 }
 
-async fn check_transfer_size<L: Link>(
-    fastboot: &mut Fastboot<L>,
-) -> Result<PassedCheck, Stop<L::Error>> {
+async fn read_download_limit<L: Link>(fastboot: &mut Fastboot<L>) -> Result<u32, Stop<L::Error>> {
     let max_download_size = fastboot
         .read_size(&Variable::MaxDownloadSize)
         .await?
         .map_err(PhoneCheckFailure::TransferSizeUnreported)?;
     let download_limit = download_limit(max_download_size);
     if u64::from(download_limit) >= min_split_len(BLOCK_LEN) {
-        Ok(PassedCheck::TransferSize { download_limit })
+        Ok(download_limit)
     } else {
         Err(PhoneCheckFailure::TransferSizeTooSmall { download_limit }.into())
     }
@@ -298,7 +271,12 @@ mod tests {
     use std::rc::Rc;
     use std::task::{Context, Poll, Waker};
 
+    use byte_io::{ByteSource, MemorySource, SourceError};
+    use release::PartitionName;
+
     use super::*;
+    use crate::test_images::{blocks_len, sparse_image};
+    use crate::{InstallSteps, ReleaseFiles};
 
     const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -329,6 +307,20 @@ mod tests {
 
         async fn receive(&mut self, _limit: u32) -> Result<Vec<u8>, Infallible> {
             Ok(std::mem::take(&mut self.reply))
+        }
+    }
+
+    struct StoredImages<'a>(&'a HashMap<&'a str, Vec<u8>>);
+
+    impl ReleaseFiles for StoredImages<'_> {
+        fn image(&self, partition: &PartitionName) -> Result<Rc<dyn ByteSource>, SourceError> {
+            Ok(Rc::new(MemorySource::new(
+                self.0[partition.as_str()].clone(),
+            )))
+        }
+
+        fn super_empty(&self) -> Result<Rc<dyn ByteSource>, SourceError> {
+            panic!("the release has no update-super step")
         }
     }
 
@@ -394,7 +386,15 @@ mod tests {
         ])
     }
 
+    fn raw_images() -> HashMap<&'static str, Vec<u8>> {
+        HashMap::from([("boot", vec![1; 100]), ("dtbo", vec![1; 50])])
+    }
+
     fn check(replies: &HashMap<&str, &str>) -> Run {
+        check_images(replies, &raw_images())
+    }
+
+    fn check_images(replies: &HashMap<&str, &str>, images: &HashMap<&str, Vec<u8>>) -> Run {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let phone = FakePhone {
             replies: replies
@@ -406,12 +406,15 @@ mod tests {
         };
         let mut fastboot = Fastboot::new(phone, Box::new(|_message| {}));
         let release = release();
+        let prepared =
+            PreparedInstall::read(InstallSteps::of(&release).unwrap(), &StoredImages(images))
+                .unwrap();
         let mut checks = Vec::new();
         let mut record = |check: PhoneCheck<'_>| {
             checks.push(check.cloned().map_err(Clone::clone));
         };
         let result = {
-            let future = pin!(check_phone(&mut fastboot, &release, &mut record));
+            let future = pin!(check_phone(&mut fastboot, &prepared, &mut record));
             let Poll::Ready(Ok(result)) = future.poll(&mut Context::from_waker(Waker::noop()))
             else {
                 panic!("the fake phone returns every reply at once");
@@ -447,10 +450,10 @@ mod tests {
                 Ok(PassedCheck::Slot {
                     slot: "a".to_owned()
                 }),
-                Ok(PassedCheck::Partitions { count: 2 }),
                 Ok(PassedCheck::TransferSize {
                     download_limit: 0x1000_0000
                 }),
+                Ok(PassedCheck::Partitions { count: 2 }),
             ]
         );
         assert!(
@@ -514,10 +517,57 @@ mod tests {
                 count: 2,
             }
         );
+    }
+
+    #[test]
+    fn a_raw_image_split_for_a_short_download_writes_whole_blocks_past_an_unaligned_partition() {
+        let boot_len = blocks_len(2) + 100;
+        let mut replies = ready_phone();
+        let partition_size = format!("OKAY{boot_len:#x}");
+        let _size = replies.insert("partition-size:boot_a", &partition_size);
+        let max_download_size = format!("OKAY{:#x}", min_split_len(BLOCK_LEN));
+        let _limit = replies.insert("max-download-size", &max_download_size);
+        let mut images = raw_images();
+        let _boot = images.insert("boot", vec![1; usize::try_from(boot_len).unwrap()]);
+        let run = check_images(&replies, &images);
+        assert_eq!(
+            run.result.unwrap_err(),
+            PhoneCheckFailure::PartitionsUnfit {
+                unfit: vec![UnfitPartition {
+                    partition: "boot_a".to_owned(),
+                    image_size: blocks_len(3),
+                    partition_size: boot_len,
+                }],
+                count: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn a_sparse_image_whose_blocks_outgrow_the_partition_stops_though_its_file_fits() {
+        let mut replies = ready_phone();
+        let partition_size = format!("OKAY{:#x}", blocks_len(2));
+        let _size = replies.insert("partition-size:boot_a", &partition_size);
+        let mut images = raw_images();
+        let boot = sparse_image(1, 2);
+        assert!(u64::try_from(boot.len()).unwrap() < blocks_len(2));
+        let _raw = images.insert("boot", boot);
+        let run = check_images(&replies, &images);
+        assert_eq!(
+            run.result.unwrap_err(),
+            PhoneCheckFailure::PartitionsUnfit {
+                unfit: vec![UnfitPartition {
+                    partition: "boot_a".to_owned(),
+                    image_size: blocks_len(3),
+                    partition_size: blocks_len(2),
+                }],
+                count: 2,
+            }
+        );
         assert!(
-            !run.sent
+            run.sent
                 .iter()
-                .any(|command| command == "getvar:max-download-size")
+                .all(|command| command.starts_with("getvar:"))
         );
     }
 

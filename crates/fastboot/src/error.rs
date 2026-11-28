@@ -8,32 +8,15 @@ use byte_io::SourceError;
 use release::PartitionName;
 use sparse_image::SparseImageError;
 
-use crate::UnfitPartition;
-
 #[derive(Debug)]
 pub enum FastbootError<E> {
     Link(E),
-    Failed {
-        command: String,
-        message: String,
-    },
-    UnexpectedReply {
-        command: String,
-        reply: String,
-    },
+    Failed { command: String, message: String },
+    UnexpectedReply { command: String, reply: String },
     Read(SourceError),
-    SparseImage {
-        partition: PartitionName,
-        source: SparseImageError,
-    },
-    PartitionUnfit(UnfitPartition),
-    CannotSend {
-        len: u64,
-        max_download: u64,
-    },
-    NotFastbootd {
-        is_userspace: String,
-    },
+    Split(SparseImageError),
+    CannotSend { len: u64, max_download: u64 },
+    NotFastbootd { is_userspace: String },
 }
 
 impl<E: fmt::Display> fmt::Display for FastbootError<E> {
@@ -46,21 +29,15 @@ impl<E: fmt::Display> fmt::Display for FastbootError<E> {
             Self::UnexpectedReply { command, reply } => {
                 write!(f, "the phone sent {reply:?} after {command}")
             }
-            Self::Read(source) => write!(f, "an image cannot be read: {source}"),
-            Self::SparseImage { partition, source } => {
+            Self::Read(source) => {
                 write!(
                     f,
-                    "the sparse image of {partition} cannot be read: {source}"
+                    "a file cannot be read while it is sent to the phone: {source}"
                 )
             }
-            Self::PartitionUnfit(UnfitPartition {
-                partition,
-                image_size,
-                partition_size,
-            }) => write!(
+            Self::Split(source) => write!(
                 f,
-                "the image of {partition} writes {image_size} bytes, more than the \
-                 {partition_size} bytes of the partition"
+                "an image split into downloads cannot be read back: {source}"
             ),
             Self::CannotSend { len, max_download } => write!(
                 f,
@@ -80,12 +57,51 @@ impl<E: Error + 'static> Error for FastbootError<E> {
         match self {
             Self::Link(source) => Some(source),
             Self::Read(source) => Some(source),
-            Self::SparseImage { source, .. } => Some(source),
+            Self::Split(source) => Some(source),
             Self::Failed { .. }
-            | Self::PartitionUnfit(_)
             | Self::UnexpectedReply { .. }
             | Self::CannotSend { .. }
             | Self::NotFastbootd { .. } => None,
+        }
+    }
+}
+
+/// Why the install of a release cannot be prepared before the phone is connected.
+#[derive(Debug)]
+pub enum PrepareError {
+    Read(SourceError),
+    UserDataPartition(PartitionName),
+    SparseImage {
+        partition: PartitionName,
+        source: SparseImageError,
+    },
+}
+
+impl fmt::Display for PrepareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(source) => write!(f, "a file of the release cannot be read: {source}"),
+            Self::UserDataPartition(partition) => write!(
+                f,
+                "the release writes an image to {partition}, which holds user data, and the \
+                 installer never writes user data"
+            ),
+            Self::SparseImage { partition, source } => {
+                write!(
+                    f,
+                    "the sparse image of {partition} cannot be read: {source}"
+                )
+            }
+        }
+    }
+}
+
+impl Error for PrepareError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Read(source) => Some(source),
+            Self::SparseImage { source, .. } => Some(source),
+            Self::UserDataPartition(_) => None,
         }
     }
 }

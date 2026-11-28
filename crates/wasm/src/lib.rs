@@ -49,6 +49,7 @@ mod page;
 mod page_failure;
 mod phone_check_failure;
 mod phone_check_report;
+mod phone_refusal;
 mod pick_refusal;
 mod pick_screen;
 mod picked_files;

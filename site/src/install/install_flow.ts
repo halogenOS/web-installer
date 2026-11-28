@@ -15,13 +15,12 @@ import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine
 import { readStoredPackage, requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } from "../store/package_file.ts";
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
-import type { InstallFailure, ListedRelease } from "../wasm/contract.ts";
+import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
 import { emptyReports, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
   Choosing: "choosing",
-  Connecting: "connecting",
   Running: "running",
   Installed: "installed",
   Saved: "saved",
@@ -59,9 +58,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   });
   const usbProblem = shallowRef<InstallFailure | undefined>();
   const zipProblem = shallowRef<InstallFailure | undefined>();
-  const cancelled = ref(false);
+  const connectFailure = shallowRef<InstallFailure | undefined>();
+  const phoneChosen = ref(false);
   const riskAccepted = ref(false);
-  const reports = reactive<RunReports>(emptyReports(METHODS[InstallMethod.Zip].firstStage));
+  const reports = reactive<RunReports>(emptyReports());
   const failure = shallowRef<InstallFailure | undefined>();
   let session: InstallSession | undefined;
 
@@ -71,8 +71,6 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     switch (phase.value) {
       case Phase.Choosing:
         return InstallStep.Release;
-      case Phase.Connecting:
-        return InstallStep.Phone;
       case Phase.Running:
       case Phase.Stopped:
         return stepOfReports(reports);
@@ -117,12 +115,18 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     phase.value = next;
   }
 
+  function followRun(progress: Progress): void {
+    if (progress.stage === Stage.PhoneRefused) refusePhone(progress.failure);
+    else if (progress.stage === Stage.Installing) connectFailure.value = undefined;
+    else if (progress.stage === Stage.Done) end(Phase.Installed);
+    else if (progress.stage === Stage.PackageSaved) void endSave();
+  }
+
   function onMessage(message: WorkerMessage): void {
     switch (message.kind) {
       case WorkerMessageKind.Progress:
         recordProgress(reports, message.progress);
-        if (message.progress.stage === Stage.Done) end(Phase.Installed);
-        else if (message.progress.stage === Stage.PackageSaved) void endSave();
+        followRun(message.progress);
         break;
       case WorkerMessageKind.Retrying:
         reports.failedAttempts = message.failedAttempts;
@@ -134,6 +138,11 @@ export function useInstallFlow(engine: InstallFlowEngine) {
         stop(message.failure);
         break;
     }
+  }
+
+  function refusePhone(refusal: InstallFailure): void {
+    connectFailure.value = refusal;
+    phoneChosen.value = false;
   }
 
   async function endSave(): Promise<void> {
@@ -152,7 +161,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       return await requestPhone(windowUsb(window));
     } catch (cause) {
       if (!(cause instanceof PhoneUnavailable)) throw cause;
-      usbProblem.value = await engine.failureOfPhoneProblem(cause.problem);
+      connectFailure.value = await engine.failureOfPhoneProblem(cause.problem);
       return undefined;
     }
   }
@@ -166,9 +175,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   function begin(next: InstallMethod, start: () => InstallSession | InstallFailure): void {
     method.value = next;
-    Object.assign(reports, emptyReports(METHODS[next].firstStage));
+    Object.assign(reports, emptyReports());
     failure.value = undefined;
-    cancelled.value = false;
+    connectFailure.value = undefined;
+    phoneChosen.value = false;
     phase.value = Phase.Running;
     window.addEventListener("beforeunload", preventUnload);
     const started = start();
@@ -197,24 +207,24 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     }
   }
 
-  async function connect(): Promise<void> {
+  async function flash(): Promise<void> {
     const release = chosen.value;
-    if (release === undefined || !riskAccepted.value) return;
+    if (release === undefined) return;
+    void requestPersistentStorage();
+    const compiled = await engine.compiledEngine();
+    begin(InstallMethod.Flash, () => InstallSession.install(release.tag, compiled, events));
+  }
+
+  async function handPhoneToRun(): Promise<void> {
     const phone = await choosePhone();
     if (phone === undefined) return;
-    const compiled = await engine.compiledEngine();
-    begin(InstallMethod.Flash, () => InstallSession.install(phone.id, release.tag, compiled, events));
+    connectFailure.value = undefined;
+    phoneChosen.value = true;
+    session?.choosePhone(phone.id);
   }
 
-  function goToPhone(): void {
-    method.value = InstallMethod.Flash;
-    cancelled.value = false;
-    phase.value = Phase.Connecting;
-  }
-
-  function chooseFlashOverUsb(): void {
-    void requestPersistentStorage();
-    goToPhone();
+  async function connect(): Promise<void> {
+    if (riskAccepted.value) await handPhoneToRun();
   }
 
   function goToRelease(): void {
@@ -230,21 +240,8 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   const START_AGAIN: Record<InstallMethod, () => void> = {
     [InstallMethod.Zip]: goToRelease,
-    [InstallMethod.Flash]: goToPhone,
+    [InstallMethod.Flash]: () => void flash(),
   };
-
-  const CANCEL: Record<InstallMethod, () => void> = {
-    [InstallMethod.Zip]: goToRelease,
-    [InstallMethod.Flash]: () => {
-      goToPhone();
-      cancelled.value = true;
-    },
-  };
-
-  async function choosePhoneAgain(): Promise<void> {
-    const phone = await choosePhone();
-    if (phone !== undefined) session?.choosePhoneAgain(phone.id);
-  }
 
   return {
     phase,
@@ -258,7 +255,8 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     storedPackage,
     usbProblem,
     zipProblem,
-    cancelled,
+    connectFailure,
+    phoneChosen,
     riskAccepted,
     reports,
     failure,
@@ -266,16 +264,16 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     start,
     saveZip,
     connect,
-    choosePhoneAgain,
+    choosePhoneAgain: handPhoneToRun,
     pickFiles,
-    chooseFlashOverUsb,
+    flash,
     goToRelease,
     startAgain: () => {
       START_AGAIN[method.value]();
     },
     cancel: () => {
       end(phase.value);
-      CANCEL[method.value]();
+      goToRelease();
     },
     endSession: () => {
       end(phase.value);

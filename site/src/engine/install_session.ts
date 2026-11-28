@@ -45,15 +45,9 @@ export class InstallSession {
   readonly #cpuWorkers: Worker[];
   readonly #ended = new AbortController();
 
-  static install(
-    phone: PhoneId,
-    releaseTag: string,
-    engine: WebAssembly.Module,
-    events: InstallEvents,
-  ): InstallSession | InstallFailure {
+  static install(releaseTag: string, engine: WebAssembly.Module, events: InstallEvents): InstallSession | InstallFailure {
     return InstallSession.#start(events, engine, (inputs) => ({
       kind: PageMessageKind.Install,
-      phone,
       releaseTag,
       ...inputs,
     }));
@@ -121,7 +115,7 @@ export class InstallSession {
     });
   }
 
-  choosePhoneAgain(phone: PhoneId): void {
+  choosePhone(phone: PhoneId): void {
     this.#post({ kind: PageMessageKind.PhoneChosen, phone });
   }
 

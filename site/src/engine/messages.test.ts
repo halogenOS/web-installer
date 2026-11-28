@@ -37,7 +37,7 @@ const ASKED_FILE: AwaitedFile["file"] = { file_name: "stock.zip", address: "http
 test("a progress message is read when it has the fields of its stage", () => {
   const progresses = [
     { stage: Stage.Connecting },
-    { stage: Stage.Checking, ...PLAN },
+    { stage: Stage.Checking },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Passed, reading: { check: PhoneCheckKind.Model, product: "OnePlus7Pro" } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Bootloader, unlocked: PhoneAnswer.No } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Slot, currentSlot: undefined } },
@@ -65,6 +65,9 @@ test("a progress message is read when it has the fields of its stage", () => {
     },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: undefined },
     { stage: Stage.Installing, index: 0, count: 1, step: PLAN.install[0] },
+    { stage: Stage.PhoneRefused, failure: FAILURE },
+    { stage: Stage.Done, rebootUnconfirmed: undefined, filesKept: undefined },
+    { stage: Stage.Done, rebootUnconfirmed: "unknown command", filesKept: FAILURE },
     { stage: Stage.ReleaseRead, ...PLAN },
   ];
   for (const progress of progresses) {
@@ -78,7 +81,7 @@ test("a progress message is read when it has the fields of its stage", () => {
 test("a progress message that lacks a field of its stage, or names no stage, is not read", () => {
   const progresses = [
     { stage: Stage.Building, done: 1, total: 4 },
-    { stage: Stage.Checking, ...PLAN, sources: [{ repository: "maker/blobs" }] },
+    { stage: Stage.ReleaseRead, ...PLAN, sources: [{ repository: "maker/blobs" }] },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Passed, reading: { check: PhoneCheckKind.Battery, socOk: "maybe" } },
     { stage: Stage.PhoneChecked, verdict: "unsure", reading: { check: PhoneCheckKind.Model, product: "OnePlus7Pro" } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Partitions, fit: { fitting: 11 } } },
@@ -128,38 +131,24 @@ function storedFilesPort(context: TestContext): MessagePort {
   return channel.port1;
 }
 
-test("an install or a new choice of phone is read with the id of the phone", (context) => {
+test("an install is read with its release and run inputs, and a choice of phone with the id of the phone", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
-    {
-      kind: PageMessageKind.Install,
-      phone: { ...PHONE_ID, serialNumber: undefined },
-      releaseTag: RELEASE_TAG,
-      engine: COMPILED_ENGINE,
-      cpuPorts: [],
-      storedFiles,
-    },
+    { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
+    { kind: PageMessageKind.PhoneChosen, phone: { ...PHONE_ID, serialNumber: undefined } },
   ];
   for (const message of messages) assert.deepEqual(readPageMessage(message), message);
 });
 
-test("an install without a phone id, a release tag, the compiled engine, the ports of the processor workers or the port for stored files is not read", (context) => {
+test("an install without a release tag, the compiled engine, the ports of the processor workers or the port for stored files, or a choice without a whole phone id, is not read", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
-    {
-      kind: PageMessageKind.Install,
-      phone: { vendorId: PHONE_ID.vendorId },
-      releaseTag: RELEASE_TAG,
-      engine: COMPILED_ENGINE,
-      cpuPorts: [],
-      storedFiles,
-    },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, cpuPorts: [], storedFiles },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, storedFiles },
-    { kind: PageMessageKind.Install, phone: PHONE_ID, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [] },
+    { kind: PageMessageKind.Install, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
+    { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, cpuPorts: [], storedFiles },
+    { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, storedFiles },
+    { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [] },
+    { kind: PageMessageKind.PhoneChosen, phone: { vendorId: PHONE_ID.vendorId } },
     { kind: PageMessageKind.PhoneChosen },
     { kind: "uninstall", phone: PHONE_ID },
   ];

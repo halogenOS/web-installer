@@ -30,7 +30,7 @@ const flow = useInstallFlow(pageEngine);
 const { phase, step, reports } = flow;
 
 const checkingPhone = computed(
-  () => phase.value === Phase.Running && step.value === InstallStep.Phone && reports.plan !== undefined,
+  () => phase.value === Phase.Running && (reports.stage === Stage.Checking || reports.stage === Stage.PhoneChecked),
 );
 
 const screenKey = computed(
@@ -134,7 +134,7 @@ onBeforeUnmount(flow.endSession);
           :zip-problem="flow.zipProblem.value"
           :usb-problem="flow.usbProblem.value"
           @save-zip="flow.saveZip"
-          @flash="flow.chooseFlashOverUsb"
+          @flash="flow.flash"
           @reload="flow.start"
         />
         <InstallStopped
@@ -157,11 +157,9 @@ onBeforeUnmount(flow.endSession);
           v-else-if="step === InstallStep.Phone && flow.chosen.value !== undefined"
           v-model:risk-accepted="flow.riskAccepted.value"
           :release="flow.chosen.value"
-          :connecting="phase === Phase.Running"
-          :cancelled="flow.cancelled.value"
-          :usb-problem="flow.usbProblem.value"
+          :connecting="flow.phoneChosen.value"
+          :failure="flow.connectFailure.value"
           @connect="flow.connect"
-          @back="flow.goToRelease"
           @cancel="flow.cancel"
         />
         <PickFiles
@@ -197,11 +195,13 @@ onBeforeUnmount(flow.endSession);
           :current="reports.step"
           :sent="reports.sent"
           :phone-messages="reports.phoneMessages"
+          :chooser-failure="flow.connectFailure.value"
           @choose-again="flow.choosePhoneAgain"
         />
         <InstallDone
-          v-else-if="phase === Phase.Installed && reports.plan !== undefined"
+          v-else-if="phase === Phase.Installed && reports.plan !== undefined && reports.end !== undefined"
           :build="reports.plan.build"
+          :end="reports.end"
           :phone-messages="reports.phoneMessages"
           @again="flow.goToRelease"
         />

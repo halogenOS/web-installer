@@ -26,7 +26,6 @@ export const PageMessageKind = {
 export type PageMessage =
   | {
       kind: typeof PageMessageKind.Install;
-      phone: PhoneId;
       releaseTag: string;
       engine: WebAssembly.Module;
       cpuPorts: MessagePort[];
@@ -205,8 +204,9 @@ function isPhoneReading(value: unknown): boolean {
 
 const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean> = {
   [Stage.Connecting]: () => true,
-  [Stage.Checking]: hasPlan,
+  [Stage.Checking]: () => true,
   [Stage.PhoneChecked]: (value) => CHECK_VERDICTS.includes(value.verdict) && isPhoneReading(value.reading),
+  [Stage.PhoneRefused]: (value) => isInstallFailure(value.failure),
   [Stage.ChoosingFiles]: (value) => isRecordList(value.groups, isAskedGroup) && isRecordList(value.picks, isShownPick),
   [Stage.CheckingPickedFile]: (value) => hasNumbers(value, "pick", "done", "total"),
   [Stage.PickedFilesAccepted]: () => true,
@@ -227,7 +227,8 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.Installing]: (value) =>
     hasNumbers(value, "index", "count") && isRecord(value.step) && hasTexts(value.step, "step"),
   [Stage.Sending]: (value) => hasNumbers(value, "done", "total"),
-  [Stage.Done]: () => true,
+  [Stage.Done]: (value) =>
+    isOptionalText(value.rebootUnconfirmed) && (value.filesKept === undefined || isInstallFailure(value.filesKept)),
   [Stage.ReadingRelease]: () => true,
   [Stage.ReleaseRead]: hasPlan,
   [Stage.WritingPackage]: (value) => hasNumbers(value, "done", "total"),
@@ -270,10 +271,9 @@ export function readPageMessage(data: unknown): PageMessage | undefined {
     if (packageFile === undefined || typeof releaseTag !== "string" || runInputs === undefined) return undefined;
     return { kind, target: packageFile, releaseTag, ...runInputs };
   }
-  if (!isPhoneId(phone)) return undefined;
-  if (kind === PageMessageKind.PhoneChosen) return { kind, phone };
   if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runInputs !== undefined) {
-    return { kind, phone, releaseTag, ...runInputs };
+    return { kind, releaseTag, ...runInputs };
   }
+  if (kind === PageMessageKind.PhoneChosen && isPhoneId(phone)) return { kind, phone };
   return undefined;
 }

@@ -20,7 +20,6 @@ export type InstallStep = (typeof InstallStep)[keyof typeof InstallStep];
 
 export interface MethodRun {
   steps: readonly InstallStep[];
-  firstStage: Stage;
   buildNote: string | undefined;
   stoppedTitle: string;
   againLabel: string;
@@ -29,7 +28,6 @@ export interface MethodRun {
 export const METHODS: Record<InstallMethod, MethodRun> = {
   [InstallMethod.Zip]: {
     steps: [InstallStep.Release, InstallStep.Build, InstallStep.Save, InstallStep.Done],
-    firstStage: Stage.ReadingRelease,
     buildNote: undefined,
     stoppedTitle: "Zip stopped",
     againLabel: "Back to the releases",
@@ -37,13 +35,12 @@ export const METHODS: Record<InstallMethod, MethodRun> = {
   [InstallMethod.Flash]: {
     steps: [
       InstallStep.Release,
-      InstallStep.Phone,
       InstallStep.Build,
+      InstallStep.Phone,
       InstallStep.Write,
       InstallStep.Done,
     ],
-    firstStage: Stage.Connecting,
-    buildNote: "Nothing is written to your phone until every image is checked.",
+    buildNote: "The phone is not needed until every image is built and checked.",
     stoppedTitle: "Install stopped",
     againLabel: "Run the install again",
   },
@@ -62,6 +59,7 @@ export const STEP_OF_STAGE: Record<Stage, InstallStep> = {
   [Stage.Connecting]: InstallStep.Phone,
   [Stage.Checking]: InstallStep.Phone,
   [Stage.PhoneChecked]: InstallStep.Phone,
+  [Stage.PhoneRefused]: InstallStep.Phone,
   [Stage.ChoosingFiles]: InstallStep.Build,
   [Stage.CheckingPickedFile]: InstallStep.Build,
   [Stage.PickedFilesAccepted]: InstallStep.Build,

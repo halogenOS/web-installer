@@ -46,6 +46,7 @@ async fn run(
     storage.report(&Progress::ReleaseRead(InstallPlan::of(
         &release,
         ImagesFor::Package,
+        release.parts().install.iter().collect(),
     )));
     let plan = ImagePlan::prepare(storage, &release, &published, ImagesFor::Package).await?;
     let mut graph = plan.step_graph();

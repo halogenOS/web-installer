@@ -35,6 +35,7 @@ const NAMED_FAILURE: InstallFailure = {
   nextStep: "Pick another release.",
 };
 const STORED = new Uint8Array([9, 9, 9]);
+const INSTALLED: Progress = { stage: Stage.Done, rebootUnconfirmed: undefined, filesKept: undefined };
 
 function progress(reported: Progress): WorkerMessage {
   return { kind: WorkerMessageKind.Progress, progress: reported };
@@ -86,7 +87,6 @@ function storedFilesPort(context: TestContext): MessagePort {
 function install(context: TestContext): PageMessage {
   return {
     kind: PageMessageKind.Install,
-    phone: PHONE_ID,
     releaseTag: RELEASE_TAG,
     engine: COMPILED_ENGINE,
     cpuPorts: [],
@@ -94,7 +94,7 @@ function install(context: TestContext): PageMessage {
   };
 }
 
-test("an install loads the engine compiled on the page, then runs it on the release and on the phone chosen on the page", async (context) => {
+test("an install loads the engine compiled on the page, then runs it on the release and opens the phone once the page chose it", async (context) => {
   const phone = fastbootPhone();
   let loaded: WebAssembly.Module | undefined;
   const ran: { loaded: WebAssembly.Module | undefined; releaseTag: string }[] = [];
@@ -106,12 +106,15 @@ test("an install loads the engine compiled on the page, then runs it on the rele
     install: async (page, releaseTag) => {
       ran.push({ loaded, releaseTag });
       await linkOf(await page.openPhone()).send(new Uint8Array([1]));
-      page.report({ stage: Stage.Done });
+      page.report(INSTALLED);
     },
   });
   scope.receive(install(context));
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  await waitForEventLoopTurn();
   assert.deepEqual(ran, [{ loaded: COMPILED_ENGINE, releaseTag: RELEASE_TAG }]);
+  assert.equal(phone.opened, false);
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID });
+  assert.deepEqual(await scope.nextPosted(), progress(INSTALLED));
   assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[1]]);
 });
 
@@ -157,13 +160,13 @@ test("files picked on the page while the run waits for them go to the run", asyn
         const picked = page.readFile(file);
         read.push([...picked.read(0, picked.size())]);
       }
-      page.report({ stage: Stage.Done });
+      page.report(INSTALLED);
     },
   });
   scope.receive(install(context));
   assert.deepEqual(await scope.nextPosted(), asking);
   scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([5, 6]), "stock.zip")] });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(await scope.nextPosted(), progress(INSTALLED));
   assert.deepEqual(read, [[5, 6]]);
 });
 
@@ -173,13 +176,13 @@ test("files picked on the page before the run asks for them go to its next ask",
   const scope = workerOnUsb(new UsbSystemDouble([]), {
     install: async (page) => {
       picked.push(...(await page.pickedFiles()).map(({ name }) => name));
-      page.report({ stage: Stage.Done });
+      page.report(INSTALLED);
     },
   });
   scope.receive(install(context));
   scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([1]), "older.zip")] });
   scope.receive({ kind: PageMessageKind.FilesPicked, files: [new BytesFile(new Uint8Array([1]), "stock.zip")] });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  assert.deepEqual(await scope.nextPosted(), progress(INSTALLED));
   assert.deepEqual(picked, ["stock.zip"]);
 });
 
@@ -189,13 +192,14 @@ test("a phone chosen again on the page before the run reopens the phone is the p
   const scope = workerOnUsb(new UsbSystemDouble([phone, other]), {
     install: async (page) => {
       linkOf(await page.openPhone());
+      scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
       await linkOf(await page.reopenPhone()).send(new Uint8Array([3]));
-      page.report({ stage: Stage.Done });
+      page.report(INSTALLED);
     },
   });
   scope.receive(install(context));
-  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID });
+  assert.deepEqual(await scope.nextPosted(), progress(INSTALLED));
   assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[3]]);
 });
 
@@ -213,11 +217,12 @@ test("a phone chosen again after the phone came back by itself is the phone that
       linkOf(await reopened);
       scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
       await linkOf(await page.reopenPhone()).send(new Uint8Array([4]));
-      page.report({ stage: Stage.Done });
+      page.report(INSTALLED);
     },
   });
   scope.receive(install(context));
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.Done }));
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID });
+  assert.deepEqual(await scope.nextPosted(), progress(INSTALLED));
   assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[4]]);
 });
 

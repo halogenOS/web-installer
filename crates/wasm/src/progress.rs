@@ -9,6 +9,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
 use crate::images_for::ImagesFor;
+use crate::page_failure::InstallFailure;
 use crate::phone_check_report::PhoneCheck;
 use crate::pick_screen::{PickId, ShownPick};
 use crate::picked_files::{AskedFile, AskedFiles};
@@ -21,8 +22,11 @@ use crate::picked_files::{AskedFile, AskedFiles};
 )]
 pub(crate) enum Progress<'a> {
     Connecting,
-    Checking(InstallPlan<'a>),
+    Checking,
     PhoneChecked(PhoneCheck<'a>),
+    PhoneRefused {
+        failure: InstallFailure,
+    },
     ReadingRelease,
     ReleaseRead(InstallPlan<'a>),
     ChoosingFiles {
@@ -79,7 +83,10 @@ pub(crate) enum Progress<'a> {
         done: u64,
         total: u64,
     },
-    Done,
+    Done {
+        reboot_unconfirmed: Option<String>,
+        files_kept: Option<InstallFailure>,
+    },
     WritingPackage {
         done: u64,
         total: u64,
@@ -136,7 +143,7 @@ pub(crate) struct InstallPlan<'a> {
 }
 
 impl<'a> InstallPlan<'a> {
-    pub(crate) fn of(release: &'a Release, run: ImagesFor) -> Self {
+    pub(crate) fn of(release: &'a Release, run: ImagesFor, install: Vec<&'a Step>) -> Self {
         let parts = release.parts();
         let names = |images: Vec<(&'a PartitionName, &'a Image)>| {
             images
@@ -159,7 +166,7 @@ impl<'a> InstallPlan<'a> {
                 .iter()
                 .flat_map(Source::stock_packages)
                 .collect(),
-            install: run.steps(release),
+            install,
         }
     }
 }
