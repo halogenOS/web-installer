@@ -1,19 +1,19 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import {
+  FASTBOOT_INTERFACE,
   PhoneLink,
-  PhoneUnavailable,
   PhoneWatch,
   type PhoneId,
   type UsbSystem,
 } from "../device/usb.ts";
 import type { InstallPage, PhoneOpening } from "../wasm/contract.ts";
-import { OpeningKind } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind } from "./messages.ts";
+import { openingOf, openPhoneLink } from "./phone_opening.ts";
 import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 
 export interface WorkerPorts extends StoragePorts {
-  findUsb: () => UsbSystem;
+  usb: UsbSystem;
   phoneChosen: (choiceGivenUp: AbortSignal) => Promise<PhoneId>;
 }
 
@@ -47,17 +47,10 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
   }
 
   async #openChosen(phone: PhoneId): Promise<PhoneOpening> {
-    try {
-      const usb = this.#ports.findUsb();
-      const link = await PhoneLink.open(usb, phone);
-      this.#open = { phone, link, watch: PhoneWatch.start(usb, phone) };
-      return { [OpeningKind.Opened]: link };
-    } catch (cause) {
-      if (cause instanceof PhoneUnavailable) {
-        return { [OpeningKind.Unavailable]: cause.problem };
-      }
-      throw cause;
-    }
+    const { usb } = this.#ports;
+    const opened = await openPhoneLink(usb, phone, FASTBOOT_INTERFACE);
+    if (opened instanceof PhoneLink) this.#open = { phone, link: opened, watch: PhoneWatch.start(usb, phone) };
+    return openingOf(opened);
   }
 
   async reopenPhone(): Promise<PhoneOpening> {

@@ -105,7 +105,7 @@ impl PhoneProblem {
                 "Let the browser use the phone: on Linux, add a udev rule for it, on Windows, \
                  install the WinUSB driver for it."
             }
-            Self::NoFastbootInterface => RESTART_INTO_FASTBOOT,
+            Self::NoInterface => RESTART_INTO_FASTBOOT,
             Self::InterfaceBusy => {
                 "Close every other program and tab that uses the phone, such as fastboot or adb."
             }

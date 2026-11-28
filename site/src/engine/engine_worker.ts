@@ -56,7 +56,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     try {
       await engine.init(compiled);
       const page = new WorkerInstallPage({
-        findUsb: () => browserUsb(scope),
+        usb: browserUsb(scope),
         phoneChosen: (choiceGivenUp) => phonesChosen.next(AbortSignal.any([run.signal, choiceGivenUp])),
         filesPicked: () => filesPicked.next(run.signal),
         pauseBeforeRetry: engine.pauseBeforeRetry,

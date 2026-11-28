@@ -1,0 +1,5 @@
+{
+  "interface": { "classCode": 255, "subclassCode": 66, "protocolCode": 1 },
+  "source": "ADB_CLASS, ADB_SUBCLASS and ADB_PROTOCOL (class 0xff, subclass 0x42, protocol 0x01) in adb.h, in platform/packages/modules/adb at refs/tags/android-17.0.0_r1 on android.googlesource.com",
+  "read": "2026-11-28"
+}

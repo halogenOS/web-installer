@@ -154,7 +154,7 @@ pub(crate) enum PhoneProblem {
     NotFound,
     Several,
     NotAccessible,
-    NoFastbootInterface,
+    NoInterface,
     InterfaceBusy,
 }
 
@@ -165,7 +165,7 @@ impl fmt::Display for PhoneProblem {
             Self::NotFound => "the phone is not connected",
             Self::Several => "several connected devices look like the chosen phone",
             Self::NotAccessible => "the system does not let the browser open the phone",
-            Self::NoFastbootInterface => "the chosen device is not a phone in fastboot mode",
+            Self::NoInterface => "the chosen device is not a phone in fastboot mode",
             Self::InterfaceBusy => "another program uses the fastboot interface of the phone",
         })
     }

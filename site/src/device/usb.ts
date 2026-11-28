@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import type { PageLink } from "../wasm/contract.ts";
 import { PhoneProblem } from "../wasm/contract_constants.ts";
+import adbInterface from "./adb_interface.json" with { type: "json" };
 import fastbootInterface from "./fastboot_interface.json" with { type: "json" };
-
-const FASTBOOT_INTERFACE = fastbootInterface.interface;
 
 export const UsbErrorName = {
   NotFound: "NotFoundError",
@@ -53,6 +52,7 @@ export interface UsbEndpoint {
   readonly endpointNumber: number;
   readonly direction: UsbDirection;
   readonly type: UsbTransferType;
+  readonly packetSize: number;
 }
 
 export interface UsbAlternate {
@@ -98,7 +98,30 @@ export interface UsbDevice {
   transferOut(endpointNumber: number, data: Uint8Array): Promise<UsbOutResult>;
 }
 
-export type UsbFilter = typeof FASTBOOT_INTERFACE;
+export interface UsbFilter {
+  readonly classCode: number;
+  readonly subclassCode: number;
+  readonly protocolCode: number;
+}
+
+export interface PhoneInterface {
+  readonly filter: UsbFilter;
+  readonly endsWholePacketsWithZeroLength: boolean;
+}
+
+export const FASTBOOT_INTERFACE: PhoneInterface = {
+  filter: fastbootInterface.interface,
+  // A download body goes out in packet-aligned pieces, and fastbootd ends its read of the body at the first short
+  // packet.
+  endsWholePacketsWithZeroLength: false,
+};
+
+// The adb host ends each transfer of whole packets with a zero-length packet: usb_write in client/usb_linux.cpp, in
+// platform/packages/modules/adb at refs/tags/android-17.0.0_r1 on android.googlesource.com, read 2026-11-28.
+export const ADB_INTERFACE: PhoneInterface = {
+  filter: adbInterface.interface,
+  endsWholePacketsWithZeroLength: true,
+};
 
 export const UsbConnection = { Connect: "connect", Disconnect: "disconnect" } as const;
 export type UsbConnection = (typeof UsbConnection)[keyof typeof UsbConnection];
@@ -214,9 +237,9 @@ function isNamed(cause: unknown, name: UsbErrorName): boolean {
   return cause instanceof DOMException && cause.name === name;
 }
 
-export async function requestPhone(usb: WindowUsbSystem): Promise<ChosenPhone | undefined> {
+export async function requestPhone(usb: WindowUsbSystem, spoken: PhoneInterface): Promise<ChosenPhone | undefined> {
   try {
-    const device = await usb.requestDevice({ filters: [FASTBOOT_INTERFACE] });
+    const device = await usb.requestDevice({ filters: [spoken.filter] });
     return { id: idOf(device), label: labelOf(device) };
   } catch (cause) {
     if (isNamed(cause, UsbErrorName.NotFound)) return undefined;
@@ -231,31 +254,31 @@ export async function requestPhone(usb: WindowUsbSystem): Promise<ChosenPhone | 
   }
 }
 
-interface FastbootInterface {
+interface ClaimedInterface {
   interfaceNumber: number;
   input: UsbEndpoint;
   output: UsbEndpoint;
 }
 
-function findFastbootInterface(configuration: UsbConfiguration | null): FastbootInterface {
+function findInterface(configuration: UsbConfiguration | null, { filter }: PhoneInterface): ClaimedInterface {
   for (const { interfaceNumber, alternate } of configuration?.interfaces ?? []) {
-    const speaksFastboot =
-      alternate.interfaceClass === FASTBOOT_INTERFACE.classCode &&
-      alternate.interfaceSubclass === FASTBOOT_INTERFACE.subclassCode &&
-      alternate.interfaceProtocol === FASTBOOT_INTERFACE.protocolCode;
+    const speaks =
+      alternate.interfaceClass === filter.classCode &&
+      alternate.interfaceSubclass === filter.subclassCode &&
+      alternate.interfaceProtocol === filter.protocolCode;
     const bulk = (direction: UsbDirection): UsbEndpoint | undefined =>
       alternate.endpoints.find(
         (endpoint) => endpoint.type === UsbTransferType.Bulk && endpoint.direction === direction,
       );
     const input = bulk(UsbDirection.In);
     const output = bulk(UsbDirection.Out);
-    if (speaksFastboot && input !== undefined && output !== undefined) {
+    if (speaks && input !== undefined && output !== undefined) {
       return { interfaceNumber, input, output };
     }
   }
   throw new PhoneUnavailable(
-    PhoneProblem.NoFastbootInterface,
-    "The device does not have a fastboot interface with a bulk endpoint in each direction.",
+    PhoneProblem.NoInterface,
+    "The device does not have the interface of the install with a bulk endpoint in each direction.",
   );
 }
 
@@ -304,25 +327,22 @@ async function releasing(release: () => Promise<void>, options?: ErrorOptions): 
   }
 }
 
-async function claimFastbootInterface(device: UsbDevice): Promise<FastbootInterface> {
+async function claimInterface(device: UsbDevice, spoken: PhoneInterface): Promise<ClaimedInterface> {
   await refusedAs(PhoneProblem.NotAccessible, () => device.open());
   if (device.configuration === null) {
     const [first] = device.configurations;
     if (first === undefined) {
-      throw new PhoneUnavailable(
-        PhoneProblem.NoFastbootInterface,
-        "The device does not have a configuration.",
-      );
+      throw new PhoneUnavailable(PhoneProblem.NoInterface, "The device does not have a configuration.");
     }
     await refusedAs(PhoneProblem.NotAccessible, () =>
       device.selectConfiguration(first.configurationValue),
     );
   }
-  const fastboot = findFastbootInterface(device.configuration);
+  const claimed = findInterface(device.configuration, spoken);
   await refusedAs(PhoneProblem.InterfaceBusy, () =>
-    device.claimInterface(fastboot.interfaceNumber),
+    device.claimInterface(claimed.interfaceNumber),
   );
-  return fastboot;
+  return claimed;
 }
 
 export class PhoneWatch {
@@ -379,30 +399,35 @@ export class PhoneWatch {
 
 export class PhoneLink implements PageLink {
   readonly #device: UsbDevice;
-  readonly #fastboot: FastbootInterface;
+  readonly #spoken: PhoneInterface;
+  readonly #claimed: ClaimedInterface;
 
-  private constructor(device: UsbDevice, fastboot: FastbootInterface) {
+  private constructor(device: UsbDevice, spoken: PhoneInterface, claimed: ClaimedInterface) {
     this.#device = device;
-    this.#fastboot = fastboot;
+    this.#spoken = spoken;
+    this.#claimed = claimed;
   }
 
-  static async open(usb: UsbSystem, id: PhoneId): Promise<PhoneLink> {
+  static async open(usb: UsbSystem, id: PhoneId, spoken: PhoneInterface): Promise<PhoneLink> {
     const device = await findDevice(usb, id);
     try {
-      return new PhoneLink(device, await claimFastbootInterface(device));
+      return new PhoneLink(device, spoken, await claimInterface(device, spoken));
     } catch (cause) {
       await releasing(() => device.close(), { cause });
       throw cause;
     }
   }
 
-  // No zero-length packet ends a send: a download body goes out in packet-aligned pieces, and
-  // fastbootd ends its read of the body at the first short packet.
   async send(bytes: Uint8Array): Promise<void> {
-    const { status, bytesWritten } = await this.#device.transferOut(
-      this.#fastboot.output.endpointNumber,
-      bytes,
-    );
+    const { output } = this.#claimed;
+    await this.#transferOut(bytes);
+    if (this.#spoken.endsWholePacketsWithZeroLength && bytes.length % output.packetSize === 0) {
+      await this.#transferOut(new Uint8Array());
+    }
+  }
+
+  async #transferOut(bytes: Uint8Array): Promise<void> {
+    const { status, bytesWritten } = await this.#device.transferOut(this.#claimed.output.endpointNumber, bytes);
     requireOk(status, "send");
     if (bytesWritten !== bytes.length) {
       throw new TransferRefused(`The phone received ${bytesWritten} of ${bytes.length} bytes.`);
@@ -412,7 +437,7 @@ export class PhoneLink implements PageLink {
   async receive(limit: number): Promise<Uint8Array> {
     for (;;) {
       const { status, data } = await this.#device.transferIn(
-        this.#fastboot.input.endpointNumber,
+        this.#claimed.input.endpointNumber,
         limit,
       );
       requireOk(status, "receive");
@@ -424,7 +449,7 @@ export class PhoneLink implements PageLink {
 
   async close(): Promise<void> {
     try {
-      await releasing(() => this.#device.releaseInterface(this.#fastboot.interfaceNumber));
+      await releasing(() => this.#device.releaseInterface(this.#claimed.interfaceNumber));
     } catch (failure) {
       await this.#closeDevice({ cause: failure });
       throw failure;

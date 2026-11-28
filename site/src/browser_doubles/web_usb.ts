@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import {
+  ADB_INTERFACE,
+  FASTBOOT_INTERFACE,
   UsbConnection,
   UsbDirection,
   UsbTransferStatus,
   UsbTransferType,
   type PhoneId,
+  type PhoneInterface,
   type UsbAlternate,
   type UsbConfiguration,
   type UsbConnectionListener,
@@ -16,7 +19,6 @@ import {
   type UsbOutResult,
   type WindowUsbSystem,
 } from "../device/usb.ts";
-import fastbootInterface from "../device/fastboot_interface.json" with { type: "json" };
 import { failWhenIdle } from "./event_loop.ts";
 
 // The steps and error names follow the WebUSB standard, https://usb.spec.whatwg.org/ (read 2026-11-19).
@@ -29,35 +31,27 @@ function refusal(name: UsbRefusal | UsbErrorName, message: string): DOMException
 
 const ENDPOINT_IN = 1;
 const ENDPOINT_OUT = 2;
+// The packet size of every bulk endpoint at high speed, in section 5.8.3 of the USB 2.0 specification.
+export const BULK_PACKET_SIZE = 512;
 
-type InterfaceCodes = Pick<UsbAlternate, "interfaceClass" | "interfaceSubclass" | "interfaceProtocol">;
-
-const FASTBOOT_CODES: InterfaceCodes = {
-  interfaceClass: fastbootInterface.interface.classCode,
-  interfaceSubclass: fastbootInterface.interface.subclassCode,
-  interfaceProtocol: fastbootInterface.interface.protocolCode,
-};
-
-// adb shares class and subclass with fastboot and uses protocol 0x01 (ADB_CLASS, ADB_SUBCLASS and ADB_PROTOCOL in adb.h
-// of platform/packages/modules/adb at android-17.0.0_r1, read 2026-11-19).
-const ADB_CODES: InterfaceCodes = { ...FASTBOOT_CODES, interfaceProtocol: 0x01 };
-
-function bulkAlternate(codes: InterfaceCodes): UsbAlternate {
+function bulkAlternate({ filter }: PhoneInterface): UsbAlternate {
   return {
-    ...codes,
+    interfaceClass: filter.classCode,
+    interfaceSubclass: filter.subclassCode,
+    interfaceProtocol: filter.protocolCode,
     endpoints: [
-      { endpointNumber: ENDPOINT_IN, direction: UsbDirection.In, type: UsbTransferType.Bulk },
-      { endpointNumber: ENDPOINT_OUT, direction: UsbDirection.Out, type: UsbTransferType.Bulk },
+      { endpointNumber: ENDPOINT_IN, direction: UsbDirection.In, type: UsbTransferType.Bulk, packetSize: BULK_PACKET_SIZE },
+      { endpointNumber: ENDPOINT_OUT, direction: UsbDirection.Out, type: UsbTransferType.Bulk, packetSize: BULK_PACKET_SIZE },
     ],
   };
 }
 
 export function fastbootConfiguration(configurationValue: number, interfaceNumber: number): UsbConfiguration {
-  return { configurationValue, interfaces: [{ interfaceNumber, alternate: bulkAlternate(FASTBOOT_CODES) }] };
+  return { configurationValue, interfaces: [{ interfaceNumber, alternate: bulkAlternate(FASTBOOT_INTERFACE) }] };
 }
 
 export function adbConfiguration(configurationValue: number): UsbConfiguration {
-  return { configurationValue, interfaces: [{ interfaceNumber: 0, alternate: bulkAlternate(ADB_CODES) }] };
+  return { configurationValue, interfaces: [{ interfaceNumber: 0, alternate: bulkAlternate(ADB_INTERFACE) }] };
 }
 
 export const DeviceStep = {
@@ -312,4 +306,9 @@ export function fastbootPhone(ids: DeviceIds = PHONE): UsbDeviceDouble {
   const configurationValue = 1;
   const configuration = fastbootConfiguration(configurationValue, FASTBOOT_INTERFACE_NUMBER);
   return new UsbDeviceDouble(ids, { configurations: [configuration], configurationValue });
+}
+
+export function adbPhone(ids: DeviceIds = PHONE): UsbDeviceDouble {
+  const configurationValue = 1;
+  return new UsbDeviceDouble(ids, { configurations: [adbConfiguration(configurationValue)], configurationValue });
 }

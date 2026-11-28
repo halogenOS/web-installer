@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { computed, reactive, ref, shallowRef } from "vue";
 import {
+  FASTBOOT_INTERFACE,
   PhoneUnavailable,
   requestPhone,
   usbAvailable,
@@ -158,7 +159,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   async function choosePhone(): Promise<ChosenPhone | undefined> {
     try {
-      return await requestPhone(windowUsb(window));
+      return await requestPhone(windowUsb(window), FASTBOOT_INTERFACE);
     } catch (cause) {
       if (!(cause instanceof PhoneUnavailable)) throw cause;
       connectFailure.value = await engine.failureOfPhoneProblem(cause.problem);
