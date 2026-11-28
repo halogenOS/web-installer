@@ -66,7 +66,10 @@ impl InstallError {
             Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => {
                 problem.next_step(InstallWay::Flash)
             }
-            Self::Phone(FastbootError::Link(LinkFailure::Contract(_)))
+            Self::Phone(
+                FastbootError::Link(LinkFailure::Contract(_))
+                | FastbootError::OtherSlotUnread { .. },
+            )
             | Self::Prepare(
                 PrepareError::SparseImage { .. } | PrepareError::UserDataPartition(_),
             ) => REPORT_DEFECT,

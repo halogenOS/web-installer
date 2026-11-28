@@ -156,7 +156,9 @@ const PLAN_STEP_KIND_DECLARATION: &str = r#"export type PlanStepKind = PlanStep[
 impl<'a> From<InstallStep<'a>> for PlanStep<'a> {
     fn from(step: InstallStep<'a>) -> Self {
         match step {
-            InstallStep::Flash { partition, logical } => Self::Flash {
+            InstallStep::Flash {
+                partition, logical, ..
+            } => Self::Flash {
                 partition: partition.as_str(),
                 logical,
             },

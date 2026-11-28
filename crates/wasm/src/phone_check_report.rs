@@ -137,6 +137,11 @@ impl<'a> PhoneReading<'a> {
                 },
             },
             PhoneCheckFailure::SlotUnreported(_) => Self::Slot { current_slot: None },
+            PhoneCheckFailure::SlotCountUnreported { slot, .. }
+            | PhoneCheckFailure::TooFewSlots { slot, .. }
+            | PhoneCheckFailure::SlotOutsideCount { slot, .. } => Self::Slot {
+                current_slot: Some(slot),
+            },
             PhoneCheckFailure::PartitionSizeUnreported(_) => Self::Partitions { fit: None },
             PhoneCheckFailure::PartitionsUnfit { unfit, count } => Self::Partitions {
                 fit: Some(PartitionFit {

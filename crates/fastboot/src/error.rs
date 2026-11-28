@@ -15,6 +15,7 @@ pub enum FastbootError<E> {
     UnexpectedReply { command: String, reply: String },
     Read(SourceError),
     Split(SparseImageError),
+    OtherSlotUnread { partition: PartitionName },
     CannotSend { len: u64, max_download: u64 },
 }
 
@@ -38,6 +39,11 @@ impl<E: fmt::Display> fmt::Display for FastbootError<E> {
                 f,
                 "an image split into downloads cannot be read back: {source}"
             ),
+            Self::OtherSlotUnread { partition } => write!(
+                f,
+                "the install writes {partition} to the other slot, but the check did not read \
+                 which slot that is"
+            ),
             Self::CannotSend { len, max_download } => write!(
                 f,
                 "an image of {len} bytes cannot be sent in downloads of at most {max_download} \
@@ -53,7 +59,10 @@ impl<E: Error + 'static> Error for FastbootError<E> {
             Self::Link(source) => Some(source),
             Self::Read(source) => Some(source),
             Self::Split(source) => Some(source),
-            Self::Failed { .. } | Self::UnexpectedReply { .. } | Self::CannotSend { .. } => None,
+            Self::Failed { .. }
+            | Self::OtherSlotUnread { .. }
+            | Self::UnexpectedReply { .. }
+            | Self::CannotSend { .. } => None,
         }
     }
 }

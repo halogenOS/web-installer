@@ -9,7 +9,7 @@ use release::{Release, RequiredValue, RequiredVariable};
 
 use sparse_image::{BLOCK_LEN, min_split_len};
 
-use crate::flash_plan::flash_target;
+use crate::flash_plan::{PhoneSlots, flash_target, other_slot};
 use crate::protocol::{Command, download_limit};
 use crate::variable::YesNo;
 use crate::{Fastboot, FastbootError, PreparedInstall, Unreported, Variable};
@@ -46,6 +46,18 @@ pub enum PhoneCheckFailure {
         after_restart: PhoneReturn<Result<String, Unreported>>,
     },
     SlotUnreported(Unreported),
+    SlotCountUnreported {
+        slot: String,
+        unreported: Unreported,
+    },
+    TooFewSlots {
+        slot: String,
+        slot_count: u64,
+    },
+    SlotOutsideCount {
+        slot: String,
+        slot_count: u64,
+    },
     PartitionSizeUnreported(Unreported),
     PartitionsUnfit {
         unfit: Vec<UnfitPartition>,
@@ -147,7 +159,7 @@ pub trait CheckHost {
 /// install needs.
 pub struct CheckedPhone<L> {
     pub(crate) fastboot: Fastboot<L>,
-    pub(crate) slot: String,
+    pub(crate) slots: PhoneSlots,
     pub(crate) download_limit: u32,
 }
 
@@ -204,8 +216,10 @@ async fn run_checks<H: CheckHost>(
     record_check(host, check_battery(&mut fastboot).await)?;
     let fastboot = enter_fastbootd(fastboot, host).await;
     let mut fastboot = record(host, fastboot, |_| PassedCheck::Fastbootd)?;
-    let slot = record(host, read_slot(&mut fastboot).await, |slot| {
-        PassedCheck::Slot { slot: slot.clone() }
+    let slots = record(host, read_slots(&mut fastboot, prepared).await, |slots| {
+        PassedCheck::Slot {
+            slot: slots.current.clone(),
+        }
     })?;
     let download_limit = record(
         host,
@@ -214,11 +228,11 @@ async fn run_checks<H: CheckHost>(
     )?;
     record_check(
         host,
-        check_partitions(&mut fastboot, prepared, &slot, download_limit).await,
+        check_partitions(&mut fastboot, prepared, &slots, download_limit).await,
     )?;
     Ok(CheckedPhone {
         fastboot,
-        slot,
+        slots,
         download_limit,
     })
 }
@@ -385,24 +399,60 @@ async fn check_battery<L: Link>(fastboot: &mut Fastboot<L>) -> Result<PassedChec
     }
 }
 
-async fn read_slot<L: Link>(fastboot: &mut Fastboot<L>) -> Result<String, Stop<L::Error>> {
-    let slot = fastboot
+async fn read_slots<L: Link>(
+    fastboot: &mut Fastboot<L>,
+    prepared: &PreparedInstall<'_>,
+) -> Result<PhoneSlots, Stop<L::Error>> {
+    let reported = fastboot
         .read_variable(&Variable::CurrentSlot)
         .await?
         .map_err(PhoneCheckFailure::SlotUnreported)?;
-    Ok(slot.trim_start_matches('_').to_owned())
+    let current = reported.trim_start_matches('_').to_owned();
+    let other = if prepared.flashes_other_slot() {
+        Some(read_other_slot(fastboot, &current).await?)
+    } else {
+        None
+    };
+    Ok(PhoneSlots { current, other })
+}
+
+async fn read_other_slot<L: Link>(
+    fastboot: &mut Fastboot<L>,
+    current: &str,
+) -> Result<String, Stop<L::Error>> {
+    let slot_count = fastboot
+        .read_size(&Variable::SlotCount)
+        .await?
+        .map_err(|unreported| PhoneCheckFailure::SlotCountUnreported {
+            slot: current.to_owned(),
+            unreported,
+        })?;
+    if slot_count < 2 {
+        return Err(PhoneCheckFailure::TooFewSlots {
+            slot: current.to_owned(),
+            slot_count,
+        }
+        .into());
+    }
+    other_slot(current, slot_count).ok_or_else(|| {
+        PhoneCheckFailure::SlotOutsideCount {
+            slot: current.to_owned(),
+            slot_count,
+        }
+        .into()
+    })
 }
 
 async fn check_partitions<L: Link>(
     fastboot: &mut Fastboot<L>,
     prepared: &PreparedInstall<'_>,
-    slot: &str,
+    slots: &PhoneSlots,
     download_limit: u32,
 ) -> Result<PassedCheck, Stop<L::Error>> {
     let count = prepared.physical_images().count();
     let mut unfit = Vec::new();
-    for (partition, image) in prepared.physical_images() {
-        let target = flash_target(prepared.release(), partition, slot);
+    for (partition, slot, image) in prepared.physical_images() {
+        let target = flash_target(prepared.release(), partition, slot, slots)?;
         let partition_size = fastboot
             .read_size(&Variable::PartitionSize(target.clone()))
             .await?
@@ -450,7 +500,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use byte_io::{ByteSource, MemorySource, SourceError};
-    use release::PartitionName;
+    use release::{FlashSlot, PartitionName, Step};
 
     use super::*;
     use crate::test_images::{blocks_len, sparse_image};
@@ -590,6 +640,7 @@ mod tests {
     #[derive(Debug, Eq, PartialEq)]
     struct Checked {
         slot: String,
+        other_slot: Option<String>,
         download_limit: u32,
     }
 
@@ -641,7 +692,8 @@ mod tests {
     fn release() -> Release {
         let images = format!(
             r#"{{"boot": {{"kind": "shipped", "sha256": "{DIGEST}", "size": 100}},
-                "dtbo": {{"kind": "shipped", "sha256": "{DIGEST}", "size": 50}}}}"#
+                "dtbo": {{"kind": "shipped", "sha256": "{DIGEST}", "size": 50}},
+                "modem": {{"kind": "shipped", "sha256": "{DIGEST}", "size": 30}}}}"#
         );
         Release::from_json(&format!(
             r#"{{
@@ -656,7 +708,9 @@ mod tests {
                 "images": {images},
                 "install": [
                     {{"step": "flash", "partition": "boot", "logical": false}},
-                    {{"step": "flash", "partition": "dtbo", "logical": false}}
+                    {{"step": "flash", "partition": "dtbo", "logical": false}},
+                    {{"step": "flash", "partition": "modem", "logical": false}},
+                    {{"step": "flash", "partition": "modem", "logical": false, "slot": "other"}}
                 ],
                 "package": {{
                     "facts": {{
@@ -670,7 +724,7 @@ mod tests {
                         }},
                         "ota_certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
                     }},
-                    "partitions": {{"boot": []}},
+                    "partitions": {{"boot": [], "modem": []}},
                     "payload_crc32": 0,
                     "signatures": {{"metadata": "AA==", "payload": "AA==", "whole_file": "AA=="}},
                     "sha256": "{DIGEST}",
@@ -699,8 +753,11 @@ mod tests {
             fastbootd: replies(&[
                 ("getvar:is-userspace", "OKAYyes"),
                 ("getvar:current-slot", "OKAY_a"),
+                ("getvar:slot-count", "OKAY2"),
                 ("getvar:partition-size:boot_a", "OKAY0x100"),
                 ("getvar:partition-size:dtbo", "OKAY50"),
+                ("getvar:partition-size:modem_a", "OKAY30"),
+                ("getvar:partition-size:modem_b", "OKAY30"),
                 ("getvar:max-download-size", "OKAY0x10000000"),
                 ("reboot-bootloader", "OKAY"),
             ]),
@@ -708,7 +765,11 @@ mod tests {
     }
 
     fn raw_images() -> HashMap<&'static str, Vec<u8>> {
-        HashMap::from([("boot", vec![1; 100]), ("dtbo", vec![1; 50])])
+        HashMap::from([
+            ("boot", vec![1; 100]),
+            ("dtbo", vec![1; 50]),
+            ("modem", vec![1; 30]),
+        ])
     }
 
     fn check(replies: &Replies) -> Run {
@@ -716,11 +777,27 @@ mod tests {
     }
 
     fn check_from(mode: PhoneMode, replies: &Replies, images: &HashMap<&str, Vec<u8>>) -> Run {
-        check_with(mode, replies, images, AfterRestart::ComesBack)
+        check_with(mode, &release(), replies, images, AfterRestart::ComesBack)
+    }
+
+    /// The release of [`release`] without its step that flashes the other slot.
+    fn release_for_the_current_slot() -> Release {
+        let mut parts = release().parts().clone();
+        parts.install.retain(|step| {
+            !matches!(
+                step,
+                Step::Flash {
+                    slot: FlashSlot::Other,
+                    ..
+                }
+            )
+        });
+        Release::new(parts).unwrap()
     }
 
     fn check_with(
         mode: PhoneMode,
+        release: &Release,
         replies: &Replies,
         images: &HashMap<&str, Vec<u8>>,
         after_restart: AfterRestart,
@@ -736,9 +813,8 @@ mod tests {
             reply: Vec::new(),
         };
         let fastboot = Fastboot::new(link, Box::new(|_message| {}));
-        let release = release();
         let prepared =
-            PreparedInstall::read(InstallSteps::of(&release).unwrap(), &StoredImages(images))
+            PreparedInstall::read(InstallSteps::of(release).unwrap(), &StoredImages(images))
                 .unwrap();
         let mut host = Host {
             phone: Rc::clone(&phone),
@@ -752,7 +828,8 @@ mod tests {
             };
             result.map(|checked| {
                 checked.map(|phone| Checked {
-                    slot: phone.slot,
+                    slot: phone.slots.current,
+                    other_slot: phone.slots.other,
                     download_limit: phone.download_limit,
                 })
             })
@@ -786,6 +863,7 @@ mod tests {
             run.checked(),
             &Checked {
                 slot: "a".to_owned(),
+                other_slot: Some("b".to_owned()),
                 download_limit: 0x1000_0000
             }
         );
@@ -805,7 +883,7 @@ mod tests {
                 passed(PassedCheck::TransferSize {
                     download_limit: 0x1000_0000
                 }),
-                passed(PassedCheck::Partitions { count: 2 }),
+                passed(PassedCheck::Partitions { count: 4 }),
             ]
         );
     }
@@ -943,6 +1021,7 @@ mod tests {
     fn a_phone_that_did_not_come_back_in_fastbootd_fails_the_check_of_fastbootd() {
         let run = check_with(
             PhoneMode::FastbootMode,
+            &release(),
             &ready_phone(),
             &raw_images(),
             AfterRestart::DoesNotComeBack,
@@ -962,6 +1041,7 @@ mod tests {
     fn a_phone_that_did_not_come_back_in_fastboot_mode_stops_before_the_checks() {
         let run = check_with(
             PhoneMode::Fastbootd,
+            &release(),
             &ready_phone(),
             &raw_images(),
             AfterRestart::DoesNotComeBack,
@@ -1017,6 +1097,117 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_on_its_last_slot_has_the_first_slot_as_its_other_slot() {
+        let mut replies = ready_phone();
+        let _slot = replies
+            .fastbootd
+            .insert("getvar:current-slot", "OKAY_b".to_owned());
+        let _boot = replies
+            .fastbootd
+            .insert("getvar:partition-size:boot_b", "OKAY0x100".to_owned());
+        let run = check(&replies);
+        let checked = run.checked();
+        assert_eq!(
+            (checked.slot.as_str(), checked.other_slot.as_deref()),
+            ("b", Some("a"))
+        );
+    }
+
+    #[test]
+    fn a_release_for_the_current_slot_reads_no_slot_count() {
+        let mut replies = ready_phone();
+        let _count = replies
+            .fastbootd
+            .insert("getvar:slot-count", "OKAY1".to_owned());
+        let run = check_with(
+            PhoneMode::FastbootMode,
+            &release_for_the_current_slot(),
+            &replies,
+            &raw_images(),
+            AfterRestart::ComesBack,
+        );
+        assert_eq!(run.checked().other_slot, None);
+        assert!(
+            !run.sent
+                .iter()
+                .any(|(_, command)| command == "getvar:slot-count")
+        );
+    }
+
+    #[test]
+    fn an_unreported_slot_count_stops_with_the_current_slot() {
+        let mut replies = ready_phone();
+        let _count = replies.fastbootd.remove("getvar:slot-count");
+        let run = check(&replies);
+        assert_eq!(
+            *run.failure(),
+            PhoneCheckFailure::SlotCountUnreported {
+                slot: "a".to_owned(),
+                unreported: unreported(Variable::SlotCount, Some("unknown variable")),
+            }
+        );
+    }
+
+    #[test]
+    fn a_phone_with_one_slot_stops_before_the_partitions_are_read() {
+        let mut replies = ready_phone();
+        let _count = replies
+            .fastbootd
+            .insert("getvar:slot-count", "OKAY1".to_owned());
+        let run = check(&replies);
+        let failure = PhoneCheckFailure::TooFewSlots {
+            slot: "a".to_owned(),
+            slot_count: 1,
+        };
+        assert_eq!(*run.failure(), failure);
+        assert_eq!(
+            run.sent.last(),
+            Some(&(PhoneMode::Fastbootd, "getvar:slot-count".to_owned()))
+        );
+        assert_eq!(run.reports.last(), Some(&failed(&failure)));
+    }
+
+    #[test]
+    fn a_current_slot_outside_the_slot_count_stops_before_the_partitions_are_read() {
+        let mut replies = ready_phone();
+        let _slot = replies
+            .fastbootd
+            .insert("getvar:current-slot", "OKAY_c".to_owned());
+        let run = check(&replies);
+        assert_eq!(
+            *run.failure(),
+            PhoneCheckFailure::SlotOutsideCount {
+                slot: "c".to_owned(),
+                slot_count: 2,
+            }
+        );
+        assert_eq!(
+            run.sent.last(),
+            Some(&(PhoneMode::Fastbootd, "getvar:slot-count".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_other_slot_smaller_than_its_image_stops_and_is_named_alone() {
+        let mut replies = ready_phone();
+        let _size = replies
+            .fastbootd
+            .insert("getvar:partition-size:modem_b", "OKAY20".to_owned());
+        let run = check(&replies);
+        assert_eq!(
+            *run.failure(),
+            PhoneCheckFailure::PartitionsUnfit {
+                unfit: vec![UnfitPartition {
+                    partition: "modem_b".to_owned(),
+                    image_size: 30,
+                    partition_size: 20,
+                }],
+                count: 4,
+            }
+        );
+    }
+
+    #[test]
     fn a_partition_smaller_than_its_image_stops_and_is_named_alone() {
         let mut replies = ready_phone();
         let _size = replies
@@ -1031,7 +1222,7 @@ mod tests {
                     image_size: 100,
                     partition_size: 0x10,
                 }],
-                count: 2,
+                count: 4,
             }
         );
     }
@@ -1058,7 +1249,7 @@ mod tests {
                     image_size: blocks_len(3),
                     partition_size: boot_len,
                 }],
-                count: 2,
+                count: 4,
             }
         );
     }
@@ -1083,7 +1274,7 @@ mod tests {
                     image_size: blocks_len(3),
                     partition_size: blocks_len(2),
                 }],
-                count: 2,
+                count: 4,
             }
         );
     }
@@ -1150,6 +1341,7 @@ mod tests {
     fn a_phone_that_cannot_be_opened_after_the_restart_stops_the_check_with_a_link_error() {
         let run = check_with(
             PhoneMode::FastbootMode,
+            &release(),
             &ready_phone(),
             &raw_images(),
             AfterRestart::CannotBeOpened,

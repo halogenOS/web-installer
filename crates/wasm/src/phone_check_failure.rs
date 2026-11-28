@@ -37,6 +37,7 @@ impl PhoneUnfit {
             | PhoneCheckFailure::UnlockStateUnreported(_)
             | PhoneCheckFailure::BatteryUnreported(_)
             | PhoneCheckFailure::SlotUnreported(_)
+            | PhoneCheckFailure::SlotCountUnreported { .. }
             | PhoneCheckFailure::PartitionSizeUnreported(_)
             | PhoneCheckFailure::TransferSizeUnreported(_) => RESTART_INTO_FASTBOOT.into(),
             PhoneCheckFailure::OtherProduct { .. } => {
@@ -55,7 +56,9 @@ impl PhoneUnfit {
             PhoneCheckFailure::BatteryLow => LOW_BATTERY_NEXT_STEP.into(),
             PhoneCheckFailure::FastbootdRefused { .. }
             | PhoneCheckFailure::NotInFastbootd { .. } => RefusalNextStep::UseZip,
-            PhoneCheckFailure::PartitionsUnfit { .. }
+            PhoneCheckFailure::TooFewSlots { .. }
+            | PhoneCheckFailure::SlotOutsideCount { .. }
+            | PhoneCheckFailure::PartitionsUnfit { .. }
             | PhoneCheckFailure::TransferSizeTooSmall { .. } => PHONE_CANNOT_TAKE_RELEASE.into(),
         }
     }
@@ -68,6 +71,7 @@ impl fmt::Display for PhoneUnfit {
             | PhoneCheckFailure::UnlockStateUnreported(unreported)
             | PhoneCheckFailure::BatteryUnreported(unreported)
             | PhoneCheckFailure::SlotUnreported(unreported)
+            | PhoneCheckFailure::SlotCountUnreported { unreported, .. }
             | PhoneCheckFailure::PartitionSizeUnreported(unreported)
             | PhoneCheckFailure::TransferSizeUnreported(unreported) => {
                 write!(f, "{UNREPORTED_VARIABLE} ")?;
@@ -119,6 +123,16 @@ impl fmt::Display for PhoneUnfit {
             PhoneCheckFailure::NotInFastbootd {
                 after_restart: PhoneReturn::DidNotComeBack,
             } => f.write_str(NOT_BACK_IN_FASTBOOTD),
+            PhoneCheckFailure::TooFewSlots { slot_count, .. } => write!(
+                f,
+                "The phone reports a slot count of {slot_count} and has no slot besides the one it \
+                 starts from."
+            ),
+            PhoneCheckFailure::SlotOutsideCount { slot, slot_count } => write!(
+                f,
+                "The phone reports that it starts from slot {slot} and has {slot_count} slots, but \
+                 slot {slot} is not one of them."
+            ),
             PhoneCheckFailure::PartitionsUnfit { unfit, .. } => {
                 f.write_str(PARTITIONS_UNFIT)?;
                 unfit.iter().try_for_each(

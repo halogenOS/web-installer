@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use bulk_link::Link;
 use byte_io::{ByteSource, SourceError};
-use release::{PartitionName, Release};
+use release::{FlashSlot, PartitionName, Release};
 use sparse_image::SparseImageError;
 
 use crate::checked_image::CheckedImage;
-use crate::flash_plan::{InstallStep, InstallSteps, flash_target};
+use crate::flash_plan::{InstallStep, InstallSteps, PhoneSlots, flash_target};
 use crate::protocol::Command;
 use crate::{CheckedPhone, FastbootError, PrepareError, Variable};
 
@@ -65,6 +65,7 @@ enum PreparedStep<'r> {
     Flash {
         partition: &'r PartitionName,
         logical: bool,
+        slot: &'r FlashSlot,
         image: CheckedImage,
     },
     UpdateSuper {
@@ -77,7 +78,11 @@ impl<'r> PreparedStep<'r> {
     /// The step with the file that it writes opened, and an image checked.
     fn read(step: InstallStep<'r>, files: &impl ReleaseFiles) -> Result<Self, PrepareError> {
         Ok(match step {
-            InstallStep::Flash { partition, logical } => {
+            InstallStep::Flash {
+                partition,
+                logical,
+                slot,
+            } => {
                 let image = files.image(partition).map_err(PrepareError::Read)?;
                 let image = CheckedImage::read(image).map_err(|error| match error {
                     SparseImageError::ReadStart(source) => PrepareError::Read(source),
@@ -89,6 +94,7 @@ impl<'r> PreparedStep<'r> {
                 Self::Flash {
                     partition,
                     logical,
+                    slot,
                     image,
                 }
             }
@@ -127,16 +133,43 @@ impl<'r> PreparedInstall<'r> {
 
     pub(crate) fn physical_images(
         &self,
-    ) -> impl Iterator<Item = (&'r PartitionName, &CheckedImage)> {
+    ) -> impl Iterator<Item = (&'r PartitionName, &'r FlashSlot, &CheckedImage)> {
         self.steps
             .iter()
             .filter_map(|(_, prepared)| match prepared {
                 PreparedStep::Flash {
                     partition,
                     logical: false,
+                    slot,
                     image,
-                } => Some((*partition, image)),
+                } => Some((*partition, *slot, image)),
                 _ => None,
+            })
+    }
+
+    /// Whether a step flashes the slot that the phone does not boot from.
+    pub(crate) fn flashes_other_slot(&self) -> bool {
+        self.steps.iter().any(|(_, prepared)| {
+            matches!(
+                prepared,
+                PreparedStep::Flash {
+                    slot: FlashSlot::Other,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Finds the partition of every flash step on the phone with `slots`, so that a check that
+    /// did not read the other slot stops the install before its first command.
+    fn check_flash_targets<E>(&self, slots: &PhoneSlots) -> Result<(), FastbootError<E>> {
+        self.steps
+            .iter()
+            .try_for_each(|(_, prepared)| match prepared {
+                PreparedStep::Flash {
+                    partition, slot, ..
+                } => flash_target(self.release, partition, slot, slots).map(|_target| ()),
+                PreparedStep::UpdateSuper { .. } => Ok(()),
             })
     }
 }
@@ -149,7 +182,9 @@ impl<'r> PreparedInstall<'r> {
 ///
 /// Returns the [`FastbootError`] that stops a step before the reboot into the recovery: the phone
 /// refuses a command or replies unexpectedly, an image cannot be sent in downloads the phone
-/// accepts, a file cannot be read while it is sent, or the link fails.
+/// accepts, a file cannot be read while it is sent, or the link fails. It returns
+/// [`FastbootError::OtherSlotUnread`] before the first command when a step flashes the other slot
+/// and `phone` was checked without it.
 pub async fn install<L: Link>(
     prepared: &PreparedInstall<'_>,
     phone: CheckedPhone<L>,
@@ -157,9 +192,10 @@ pub async fn install<L: Link>(
 ) -> Result<InstallEnd<L::Error>, FastbootError<L::Error>> {
     let CheckedPhone {
         mut fastboot,
-        slot,
+        slots,
         download_limit,
     } = phone;
+    prepared.check_flash_targets(&slots)?;
     let count = prepared.steps.len();
     for (index, (step, prepared_step)) in prepared.steps.iter().enumerate() {
         on_progress(InstallProgress::Step {
@@ -171,9 +207,10 @@ pub async fn install<L: Link>(
             PreparedStep::Flash {
                 partition,
                 logical,
+                slot,
                 image,
             } => {
-                let target = flash_target(prepared.release, partition, &slot);
+                let target = flash_target(prepared.release, partition, slot, &slots)?;
                 let downloads = image
                     .plan(download_limit)
                     .map_err(FastbootError::Split)?
@@ -388,6 +425,19 @@ mod tests {
         download_limit: u64,
         failing: Option<(&'static str, CommandFailure)>,
     ) -> Run {
+        let release = boot_system_and_userdata_wipe_release();
+        run_release(&release, Some("b"), images, download_limit, failing)
+    }
+
+    /// The install of `release` on a phone that boots from slot a and that was checked with
+    /// `other_slot`.
+    fn run_release(
+        release: &Release,
+        other_slot: Option<&str>,
+        images: &StoredImages,
+        download_limit: u64,
+        failing: Option<(&'static str, CommandFailure)>,
+    ) -> Run {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let phone = FakePhone {
             failing,
@@ -397,11 +447,13 @@ mod tests {
         };
         let checked = CheckedPhone {
             fastboot: Fastboot::new(phone, Box::new(|_message| {})),
-            slot: "a".to_owned(),
+            slots: PhoneSlots {
+                current: "a".to_owned(),
+                other: other_slot.map(str::to_owned),
+            },
             download_limit: u32::try_from(download_limit).unwrap(),
         };
-        let release = boot_system_and_userdata_wipe_release();
-        let prepared = PreparedInstall::read(InstallSteps::of(&release).unwrap(), images).unwrap();
+        let prepared = PreparedInstall::read(InstallSteps::of(release).unwrap(), images).unwrap();
         let mut on_progress = |_progress: InstallProgress<'_>| {};
         let future = pin!(install(&prepared, checked, &mut on_progress));
         let Poll::Ready(result) = future.poll(&mut Context::from_waker(Waker::noop())) else {
@@ -503,6 +555,46 @@ mod tests {
         assert!(
             matches!(run.result, Err(FastbootError::Failed { command, .. }) if command == "flash:boot_a")
         );
+    }
+
+    fn boot_on_both_slots_release() -> Release {
+        release_with(
+            r#"{"step": "flash", "partition": "boot", "logical": false},
+               {"step": "flash", "partition": "boot", "logical": false, "slot": "other"}"#,
+        )
+    }
+
+    #[test]
+    fn an_image_for_the_other_slot_is_written_to_the_slot_after_the_current_one() {
+        let run = run_release(
+            &boot_on_both_slots_release(),
+            Some("b"),
+            &images(sparse_image(3, 1)),
+            0x1000_0000,
+            None,
+        );
+        assert!(matches!(run.result.unwrap(), InstallEnd::InRecovery));
+        let flashed: Vec<_> = commands(&run.sent)
+            .into_iter()
+            .filter(|command| command.starts_with("flash:"))
+            .collect();
+        assert_eq!(flashed, ["flash:boot_a", "flash:boot_b"]);
+    }
+
+    #[test]
+    fn a_phone_checked_without_its_other_slot_stops_before_the_first_command() {
+        let run = run_release(
+            &boot_on_both_slots_release(),
+            None,
+            &images(sparse_image(3, 1)),
+            0x1000_0000,
+            None,
+        );
+        assert!(matches!(
+            run.result,
+            Err(FastbootError::OtherSlotUnread { partition }) if partition.as_str() == "boot"
+        ));
+        assert_eq!(run.sent, []);
     }
 
     #[test]
