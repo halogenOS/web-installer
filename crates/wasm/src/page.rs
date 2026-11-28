@@ -110,7 +110,30 @@ extern "C" {
     #[wasm_bindgen(method, js_name = showPhoneMessage)]
     fn show_phone_message(this: &InstallPage, text: &str);
 
-    #[wasm_bindgen(extends = StoragePage, extends = ReleaseSite, typescript_type = "PackagePage")]
+    #[wasm_bindgen(
+        extends = StoragePage,
+        extends = ReleaseSite,
+        typescript_type = "CompressionPage"
+    )]
+    #[derive(Clone)]
+    pub type CompressionPage;
+
+    #[wasm_bindgen(method, js_name = chunkCompressors)]
+    fn chunk_compressors(this: &CompressionPage) -> JsValue;
+
+    #[wasm_bindgen(method, catch, js_name = compressChunk)]
+    fn compress_chunk(
+        this: &CompressionPage,
+        kind: JsValue,
+        chunk: &Uint8Array,
+    ) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(
+        extends = CompressionPage,
+        extends = StoragePage,
+        extends = ReleaseSite,
+        typescript_type = "PackagePage"
+    )]
     #[derive(Clone)]
     pub type PackagePage;
 
@@ -122,16 +145,6 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = storedPackageName)]
     fn stored_package_name(this: &PackagePage) -> JsValue;
-
-    #[wasm_bindgen(method, js_name = chunkCompressors)]
-    fn chunk_compressors(this: &PackagePage) -> JsValue;
-
-    #[wasm_bindgen(method, catch, js_name = compressChunk)]
-    fn compress_chunk(
-        this: &PackagePage,
-        kind: JsValue,
-        chunk: &Uint8Array,
-    ) -> Result<Promise, JsValue>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Tsify)]
@@ -411,10 +424,10 @@ impl PackageFile {
     }
 }
 
-pub(crate) struct ChunkCompressors(PackagePage);
+pub(crate) struct ChunkCompressors(CompressionPage);
 
 impl ChunkCompressors {
-    pub(crate) fn new(page: PackagePage) -> Self {
+    pub(crate) fn new(page: CompressionPage) -> Self {
         Self(page)
     }
 

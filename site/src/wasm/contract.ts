@@ -120,10 +120,13 @@ export interface InstallPage extends StoragePage {
   showPhoneMessage(text: string): void;
 }
 
-export interface PackagePage extends StoragePage {
+export interface CompressionPage extends StoragePage {
+  chunkCompressors(): number;
+  compressChunk(kind: ChunkOperationKind, chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array>;
+}
+
+export interface PackagePage extends CompressionPage {
   writePackage(bytes: Uint8Array<ArrayBuffer>): Promise<void>;
   closePackage(): Promise<void>;
   storedPackageName(): string | undefined;
-  chunkCompressors(): number;
-  compressChunk(kind: ChunkOperationKind, chunk: Uint8Array<ArrayBuffer>): Promise<Uint8Array>;
 }
