@@ -7,7 +7,6 @@ mod checked_image;
 mod error;
 mod flash_plan;
 mod install;
-mod link;
 mod phone_check;
 mod protocol;
 #[cfg(test)]
@@ -19,7 +18,6 @@ pub use flash_plan::InstallSteps;
 pub use install::{
     InstallEnd, InstallHost, InstallProgress, PreparedInstall, ReleaseFiles, install,
 };
-pub use link::Link;
 pub use phone_check::{
     CheckedPhone, PassedCheck, PhoneCheck, PhoneCheckFailure, UnfitPartition, UnmetRequirement,
     check_phone,

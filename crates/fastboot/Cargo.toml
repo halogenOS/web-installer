@@ -7,6 +7,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bulk-link.workspace = true
 byte-io.workspace = true
 release.workspace = true
 sparse-image.workspace = true

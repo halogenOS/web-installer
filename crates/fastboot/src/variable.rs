@@ -4,10 +4,11 @@
 use std::fmt;
 use std::str::FromStr;
 
+use bulk_link::Link;
 use release::RequiredVariable;
 
 use crate::protocol::Command;
-use crate::{Fastboot, FastbootError, Link};
+use crate::{Fastboot, FastbootError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Variable {

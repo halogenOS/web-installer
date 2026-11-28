@@ -68,6 +68,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bulk-link"
+version = "0.1.0"
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -235,6 +239,7 @@ source = "git+https://git.halogenos.org/halogenOS/android_build_dist-package?rev
 name = "fastboot"
 version = "0.1.0"
 dependencies = [
+ "bulk-link",
  "byte-io",
  "release",
  "sparse-image",
@@ -858,6 +863,7 @@ dependencies = [
 name = "wasm"
 version = "0.1.0"
 dependencies = [
+ "bulk-link",
  "byte-io",
  "failure-text",
  "fastboot",

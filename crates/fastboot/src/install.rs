@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::rc::Rc;
 
+use bulk_link::Link;
 use byte_io::{ByteSource, SourceError};
 use release::{PartitionName, Release, Step};
 use sparse_image::SparseImageError;
@@ -12,7 +13,7 @@ use crate::checked_image::CheckedImage;
 use crate::flash_plan::{InstallSteps, RunStep, flash_target};
 use crate::protocol::{Command, download_limit};
 use crate::variable::YesNo;
-use crate::{CheckedPhone, Fastboot, FastbootError, Link, PrepareError, Variable};
+use crate::{CheckedPhone, Fastboot, FastbootError, PrepareError, Variable};
 
 const NO_SNAPSHOT_UPDATE: &str = "none";
 

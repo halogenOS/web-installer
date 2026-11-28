@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use bulk_link::Link;
 use release::{Release, RequiredVariable};
 
 use sparse_image::{BLOCK_LEN, min_split_len};
@@ -8,7 +9,7 @@ use sparse_image::{BLOCK_LEN, min_split_len};
 use crate::flash_plan::flash_target;
 use crate::protocol::download_limit;
 use crate::variable::YesNo;
-use crate::{Fastboot, FastbootError, Link, PreparedInstall, Unreported, Variable};
+use crate::{Fastboot, FastbootError, PreparedInstall, Unreported, Variable};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PassedCheck {

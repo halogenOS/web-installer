@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use bulk_link::Link;
 use byte_io::{ByteSource, clamp_len, to_len};
 
 use crate::checked_image::ImageDownloads;
-use crate::{FastbootError, Link, Variable};
+use crate::{FastbootError, Variable};
 
 const REPLY_LEN: u32 = 256;
 const REPLY_CODE_LEN: usize = 4;
@@ -110,6 +111,10 @@ impl<L: Link> Fastboot<L> {
                 });
             }
         }
+        // Every piece but the last is SEND_LIMIT long, a whole number of USB packets, because
+        // fastbootd ends its read of a body at the first packet shorter than the packet size
+        // (`ClientUsbTransport::Read` in `system/core/fastboot/device/usb_client.cpp` of
+        // android-17.0.0_r1, checked 2026-11-19).
         let mut buffer = vec![0; clamp_len(total, L::SEND_LIMIT)];
         for offset in (0..total).step_by(L::SEND_LIMIT) {
             let piece = &mut buffer[..clamp_len(total - offset, L::SEND_LIMIT)];

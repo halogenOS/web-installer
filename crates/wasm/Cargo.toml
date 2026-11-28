@@ -10,6 +10,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+bulk-link.workspace = true
 byte-io.workspace = true
 failure-text.workspace = true
 fastboot.workspace = true
