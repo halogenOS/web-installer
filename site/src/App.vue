@@ -122,9 +122,8 @@ onBeforeUnmount(flow.endSession);
     >
       <div
         :key="screenKey"
-        class="rounded-2xl border border-border bg-surface p-(--panel-pad) text-on-surface rail:max-h-full
-               rail:overflow-y-auto rail:overscroll-contain rail:scroll-shadows
-               [scrollbar-color:var(--color-border)_transparent]"
+        class="rounded-2xl border border-border bg-surface p-(--panel-pad) text-on-surface rail:flex rail:max-h-full
+               rail:flex-col rail:overflow-hidden"
       >
         <ChooseRelease
           v-if="phase === Phase.Choosing"

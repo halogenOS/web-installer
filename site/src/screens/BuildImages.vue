@@ -12,7 +12,13 @@ import type {
 } from "../install/run_reports.ts";
 import { formatMegabytes, formatPercent, megabytesOf, shareOf } from "../ui/amounts.ts";
 import { BarEdge } from "../ui/bar_edge.ts";
-import { RowDetail, RowProgress, type BarRow, type BarRowDetail } from "../ui/bar_row.ts";
+import {
+  LABELLED_BAR_LIST_CLASS,
+  RowDetail,
+  RowProgress,
+  type BarRow,
+  type BarRowDetail,
+} from "../ui/bar_row.ts";
 import { BarTone } from "../ui/bar_tone.ts";
 import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
@@ -179,7 +185,7 @@ function shortCommit(commit: string): string {
           From the stock firmware
           <span class="font-mono text-code">{{ plan.stockFiles.map((file) => file.file_name).join(" · ") }}</span>
         </p>
-        <ol class="mt-[0.6rem] grid gap-[0.15rem]">
+        <ol :class="LABELLED_BAR_LIST_CLASS" class="mt-[0.6rem] grid gap-[0.15rem]">
           <BarRowItem
             v-if="stockFirmwareImages !== undefined"
             :row="stockFirmwareImages"

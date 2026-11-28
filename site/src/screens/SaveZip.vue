@@ -5,7 +5,7 @@ import { computed } from "vue";
 import type { Amount } from "../install/run_reports.ts";
 import { formatMegabytes, shareOf } from "../ui/amounts.ts";
 import { BarEdge } from "../ui/bar_edge.ts";
-import { RowProgress, type BarRow } from "../ui/bar_row.ts";
+import { LABELLED_BAR_LIST_CLASS, RowProgress, type BarRow } from "../ui/bar_row.ts";
 import { BarTone } from "../ui/bar_tone.ts";
 import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
@@ -42,7 +42,7 @@ const row = computed((): BarRow => {
       <p v-if="fileName !== undefined" class="font-mono text-[0.8125rem] text-on-surface-secondary wrap-anywhere">
         {{ fileName }}
       </p>
-      <ol class="mt-[0.6rem] grid gap-[0.15rem]">
+      <ol :class="LABELLED_BAR_LIST_CLASS" class="mt-[0.6rem] grid gap-[0.15rem]">
         <BarRowItem :row="row" :label="LABEL">{{ LABEL }}</BarRowItem>
       </ol>
     </section>

@@ -69,8 +69,7 @@ const riskAccepted = defineModel<boolean>("riskAccepted", { required: true });
         v-for="need in NEEDS"
         :key="need.label"
         class="grid grid-cols-[auto_minmax(0,1fr)] content-start items-center gap-[0.9rem] rounded-xl border
-               border-border bg-surface-raised px-4 py-[0.8rem] leading-[1.35] font-medium row:grid-cols-1
-               row:items-stretch row:px-[1.15rem] row:pt-[1.1rem] row:pb-[1.2rem]"
+               border-border bg-surface-raised px-4 py-[0.8rem] leading-[1.35] font-medium"
       >
         <span class="grid size-10 place-items-center rounded-[10px] bg-accent/12 text-accent [--icon-size:22px]">
           <AppIcon :name="need.icon" />

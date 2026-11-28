@@ -70,7 +70,7 @@ function pick(event: Event): void {
       </li>
       <li
         class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-[1.1rem] rounded-xl border border-border
-               bg-surface-raised px-[1.15rem] py-[1.1rem] row:grid-cols-[auto_minmax(0,1fr)_auto]"
+               bg-surface-raised px-[1.15rem] py-[1.1rem]"
       >
         <span
           class="grid size-7 place-items-center rounded-cell bg-accent font-display font-bold text-on-accent"
@@ -97,22 +97,22 @@ function pick(event: Event): void {
           </p>
           <PickedFileList v-if="picks.length > 0" :picks="picks" :checked="checked" />
         </div>
-        <label :class="BUTTON_CLASS[ButtonLook.Primary]" class="col-span-full row:col-auto">
-          <input
-            class="sr-only"
-            type="file"
-            :accept="endings"
-            :multiple="count.total > 1"
-            @change="pick"
-          >
-          {{ count.total === 1 ? "Choose a file" : "Choose files" }}
-          <AppIcon :name="Icon.ArrowRight" />
-        </label>
       </li>
     </ol>
 
     <template #actions>
       <button type="button" :class="BUTTON_CLASS[ButtonLook.Plain]" @click="emit('cancel')">Cancel</button>
+      <label :class="BUTTON_CLASS[ButtonLook.Primary]">
+        <input
+          class="sr-only"
+          type="file"
+          :accept="endings"
+          :multiple="count.total > 1"
+          @change="pick"
+        >
+        {{ count.total === 1 ? "Choose a file" : "Choose files" }}
+        <AppIcon :name="Icon.ArrowRight" />
+      </label>
     </template>
   </ScreenFrame>
 </template>

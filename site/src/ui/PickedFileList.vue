@@ -6,7 +6,7 @@ import { PickStateKind } from "../wasm/contract_constants.ts";
 import type { PickId, ShownPick } from "../wasm/contract.ts";
 import { formatPercent, shareOf } from "./amounts.ts";
 import { BarEdge } from "./bar_edge.ts";
-import { RowDetail, RowProgress, type BarRow } from "./bar_row.ts";
+import { LABELLED_BAR_LIST_CLASS, RowDetail, RowProgress, type BarRow } from "./bar_row.ts";
 import { BarTone } from "./bar_tone.ts";
 import BarRowItem from "./BarRowItem.vue";
 
@@ -28,12 +28,12 @@ function checkingRow(pick: PickId): BarRow {
 </script>
 
 <template>
-  <ol class="mt-[0.4rem] grid gap-[0.6rem]" aria-label="Files selected in the file dialog">
+  <ol :class="LABELLED_BAR_LIST_CLASS" class="mt-[0.4rem] grid gap-[0.6rem]" aria-label="Files selected in the file dialog">
     <template v-for="pick in picks" :key="pick.pick">
       <BarRowItem v-if="pick.state.kind === PickStateKind.Checking" :row="checkingRow(pick.pick)" :label="pick.name">
         <span class="font-mono text-code">{{ pick.name }}</span>
       </BarRowItem>
-      <li v-else class="grid gap-[0.2rem]">
+      <li v-else class="grid gap-[0.2rem] row:col-span-full">
         <span class="font-mono text-code wrap-anywhere">{{ pick.name }}</span>
         <div class="grid gap-[0.2rem] text-sm text-error" role="alert">
           <p>{{ pick.state.refusal.cause }}</p>

@@ -34,11 +34,11 @@ const checked = computed(() => props.row.progress === RowProgress.Checked);
 <template>
   <li
     :class="$slots.default
-      ? 'row:grid-cols-[7.5rem_minmax(0,1fr)_10.5rem]'
+      ? 'row:col-span-full row:grid-cols-subgrid'
       : 'row:grid-cols-[minmax(0,1fr)_10.5rem]'"
     class="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[1.1rem] gap-y-[0.4rem] row:gap-y-0"
   >
-    <span v-if="$slots.default" class="overflow-hidden text-sm text-ellipsis"><slot /></span>
+    <span v-if="$slots.default" class="overflow-hidden text-sm text-ellipsis whitespace-nowrap"><slot /></span>
     <BlockBar
       class="col-span-full row-start-2 row:col-auto row:row-auto"
       :share="row.share"

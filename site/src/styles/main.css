@@ -49,17 +49,59 @@
   outline-offset: var(--spacing-focus);
 }
 
+/* Shadows at the edges of a scroll container, drawn above its content. The one child of the container holds the
+   content and covers a shadow with the surface while the content rests at that edge, so it needs at least the shadow
+   height as padding at its top and bottom. */
 @utility scroll-shadows {
-  --scroll-shadow: light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 60%));
-  background-image:
-    linear-gradient(var(--color-surface) 30%, transparent),
-    linear-gradient(transparent, var(--color-surface) 70%),
-    radial-gradient(farthest-side at 50% 0, var(--scroll-shadow), transparent),
-    radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow), transparent);
-  background-position: top, bottom, top, bottom;
-  background-size: 100% 2.5rem, 100% 2.5rem, 100% 1rem, 100% 1rem;
-  background-repeat: no-repeat;
-  background-attachment: local, local, scroll, scroll;
+  --scroll-shadow: light-dark(rgb(0 0 0 / 16%), rgb(0 0 0 / 85%));
+
+  &::before,
+  &::after,
+  & > *::before,
+  & > *::after {
+    content: "";
+    height: 1rem;
+    pointer-events: none;
+  }
+
+  &::before,
+  &::after {
+    position: sticky;
+    z-index: 1;
+    display: block;
+  }
+
+  &::before {
+    top: 0;
+    margin-bottom: -1rem;
+    background: radial-gradient(farthest-side at 50% 0, var(--scroll-shadow), transparent);
+  }
+
+  &::after {
+    bottom: 0;
+    margin-top: -1rem;
+    background: radial-gradient(farthest-side at 50% 100%, var(--scroll-shadow), transparent);
+  }
+
+  & > * {
+    position: relative;
+  }
+
+  & > *::before,
+  & > *::after {
+    position: absolute;
+    z-index: 2;
+    inset-inline: 0;
+    background: var(--color-surface);
+  }
+
+  & > *::before {
+    top: 0;
+  }
+
+  & > *::after {
+    bottom: 0;
+  }
 }
 
 @layer base {

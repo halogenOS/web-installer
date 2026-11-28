@@ -20,6 +20,8 @@ export type BarRowDetail =
   | { kind: typeof RowDetail.Amount; amount: string }
   | { kind: typeof RowDetail.WaitingFor; awaitedRow: string };
 
+export const LABELLED_BAR_LIST_CLASS = "row:grid-cols-[minmax(7.5rem,max-content)_minmax(0,1fr)_10.5rem] row:gap-x-[1.1rem]";
+
 export interface BarRow {
   share: number;
   tone: BarTone;
