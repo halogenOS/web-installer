@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::io::BufWriter;
+use std::io::{self, BufWriter, IntoInnerError, Write};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use crate::host::{HostFailure, page_number};
 use crate::host_sink::HostSink;
 use crate::host_source::HostSource;
 use crate::progress::Progress;
+use crate::stock_file_sink::StockFileSink;
 use crate::stored_files::StoredName;
 
 /// Each request that writes a stored file carries up to this many bytes, so that a 3 GiB image
@@ -80,19 +81,42 @@ impl CpuStorage {
         &self,
         name: &str,
         offset: u64,
-    ) -> Result<BufWriter<HostSink>, HostFailure> {
+    ) -> Result<BatchedFileWriter, HostFailure> {
         let file = HostSink::open(self.0.file_from(name, page_number(offset)?)?)?;
-        Ok(BufWriter::with_capacity(STORED_WRITE_BATCH, file))
+        Ok(BatchedFileWriter(BufWriter::with_capacity(
+            STORED_WRITE_BATCH,
+            file,
+        )))
     }
 
     pub(crate) fn image_writer(
         &self,
         partition: &PartitionName,
-    ) -> Result<BufWriter<HostSink>, HostFailure> {
+    ) -> Result<BatchedFileWriter, HostFailure> {
         self.file_writer_from(&StoredName::Image(partition).to_string(), 0)
     }
 
     pub(crate) fn report(&self, progress: &Progress<'_>) {
         self.0.report(progress.to_page_value());
+    }
+}
+
+pub(crate) struct BatchedFileWriter(BufWriter<HostSink>);
+
+impl Write for BatchedFileWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl StockFileSink for BatchedFileWriter {
+    fn write_out_held_bytes(self) -> io::Result<()> {
+        let _stored_file_flushed_when_the_page_closes_it: HostSink =
+            self.0.into_inner().map_err(IntoInnerError::into_error)?;
+        Ok(())
     }
 }

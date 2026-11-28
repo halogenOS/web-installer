@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::io::{BufWriter, Write};
 use std::mem;
 use std::ops::Range;
 use std::rc::Rc;
@@ -24,6 +23,7 @@ use crate::page::Storage;
 use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::reset_decode::{ArchiveDecode, DecodeStart};
+use crate::stock_file_sink::StockFileSink;
 use crate::stock_firmware_picks::PickedParts;
 use crate::stored_files::{StoredName, create_stored_file};
 use crate::stored_parts::{JobPart, StockPart, drop_part_records_on_difference, fill_parts};
@@ -226,12 +226,12 @@ impl CpuWork for PackageFilesRead {
     }
 }
 
-async fn copy_package_files<S: Write>(
+async fn copy_package_files<S: StockFileSink>(
     part: Rc<PartiallyStoredPart>,
     missed: &MissedBytes,
     reading: PackageReading,
     files: Vec<StockFile>,
-    sink_at: impl AsyncFn(&str, u64) -> Result<BufWriter<S>, ReleaseFilesError>,
+    sink_at: impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
     copied: &dyn Fn(u64),
 ) -> Result<PackageFilesCopy, ReleaseFilesError> {
     let source: Rc<dyn ByteSource> = part.clone();
@@ -271,13 +271,13 @@ async fn copy_package_files<S: Write>(
     })
 }
 
-async fn copy_package_file<S: Write>(
+async fn copy_package_file<S: StockFileSink>(
     package: &mut PackageFiles,
     part: &PartiallyStoredPart,
     missed: &MissedBytes,
     file: &StockFile,
     reading: PackageReading,
-    sink_at: &impl AsyncFn(&str, u64) -> Result<BufWriter<S>, ReleaseFilesError>,
+    sink_at: &impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
 ) -> Result<StoredRead<u64>, ReleaseFilesError> {
     let found = missed
         .resolve_read(package.find_file(file.partition.as_str(), file.path.as_str()))
@@ -298,8 +298,7 @@ async fn copy_package_file<S: Write>(
         Err(CopyFileError::Sink(source)) => return Err(ReleaseFilesError::store_write(to, source)),
         Err(CopyFileError::Package(error)) => return Err(reading.failure(*error)),
     };
-    let _written_out: S = sink
-        .into_inner()
+    sink.write_out_held_bytes()
         .map_err(|error| ReleaseFilesError::store_write(to, error))?;
     Ok(copied)
 }
@@ -370,7 +369,7 @@ impl ArchiveDecode for StockImageUnpack {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::io;
+    use std::io::{self, Write};
 
     use byte_io::{MemorySource, to_len};
     use futures_util::FutureExt;
@@ -391,6 +390,12 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl StockFileSink for CopiedBytes {
+        fn write_out_held_bytes(self) -> io::Result<()> {
             Ok(())
         }
     }
@@ -418,7 +423,7 @@ mod tests {
             &missed,
             package.package_reading(),
             files,
-            async |_name, _offset| Ok(BufWriter::new(copied.clone())),
+            async |_name, _offset| Ok(copied.clone()),
             &|_done| (),
         )
         .now_or_never()

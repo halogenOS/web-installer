@@ -55,7 +55,7 @@ impl ByteSource for PackedImage {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, BufWriter, Cursor, Write};
+    use std::io::{self, Cursor, Write};
     use std::rc::Rc;
 
     use byte_io::MemorySource;
@@ -72,6 +72,7 @@ mod tests {
 
     use super::*;
     use crate::image_archive_files::copy_partition_files;
+    use crate::stock_file_sink::StockFileSink;
     use crate::stock_files::StockFile;
     use crate::stored_files::{StoreFile, StoredName};
 
@@ -163,6 +164,12 @@ mod tests {
         }
     }
 
+    impl StockFileSink for StoreSink<'_> {
+        fn write_out_held_bytes(self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn copies_a_stock_file_from_the_packed_image_to_its_place_in_the_store() {
         let content = image_bytes(3, 3 * BLOCK + 100);
@@ -184,10 +191,10 @@ mod tests {
             &"vendor".parse().unwrap(),
             &stock_files.iter().collect::<Vec<_>>(),
             async |_, at| {
-                Ok(BufWriter::new(StoreSink {
+                Ok(StoreSink {
                     store: &store,
                     at: usize::try_from(at).unwrap(),
-                }))
+                })
             },
             &|done| reports.borrow_mut().push(done),
         )
@@ -313,10 +320,10 @@ mod tests {
             &stock_files.iter().collect::<Vec<_>>(),
             async |to: &str, at| {
                 copied_to.borrow_mut().push(to.to_owned());
-                Ok(BufWriter::new(StoreSink {
+                Ok(StoreSink {
                     store: &store,
                     at: usize::try_from(at).unwrap(),
-                }))
+                })
             },
             &|_| {},
         )

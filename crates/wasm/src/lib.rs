@@ -73,6 +73,7 @@ mod shown_size;
 mod sideload;
 mod sideload_failure;
 mod step_graph;
+mod stock_file_sink;
 mod stock_files;
 mod stock_firmware_picks;
 #[cfg(test)]

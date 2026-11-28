@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::BTreeMap;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::rc::Rc;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, SourceCursor, to_len};
@@ -19,6 +19,7 @@ use crate::packed_image::PackedImage;
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::reset_decode::DecodeStart;
+use crate::stock_file_sink::StockFileSink;
 use crate::stock_files::StockFile;
 use crate::stored_files::StoredName;
 use crate::stored_parts::StockPart;
@@ -132,11 +133,11 @@ pub(crate) fn files_by_partition(
 /// Copies each of `files` from the filesystem of `image` right after finding it, so the first file
 /// is copied before the last one is found. The files go in the order of their paths, which keeps
 /// the files of one directory together.
-pub(crate) async fn copy_partition_files<S: Write>(
+pub(crate) async fn copy_partition_files<S: StockFileSink>(
     image: PackedImage,
     partition: &PartitionName,
     files: &[&StockFile],
-    sink_at: impl AsyncFn(&str, u64) -> Result<BufWriter<S>, ReleaseFilesError>,
+    sink_at: impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
     copied: &dyn Fn(u64),
 ) -> Result<u64, ReleaseFilesError> {
     let image_file_failure = |error| ReleaseFilesError::StockImageFile(Box::new(error));
@@ -157,8 +158,7 @@ pub(crate) async fn copy_partition_files<S: Write>(
                 CopyFileError::Sink(source) => ReleaseFilesError::store_write(to, source),
                 CopyFileError::Package(error) => ReleaseFilesError::StockImageFile(error),
             })?;
-        let _written_out: S = sink
-            .into_inner()
+        sink.write_out_held_bytes()
             .map_err(|error| ReleaseFilesError::store_write(to, error))?;
         copied(done);
     }
