@@ -23,6 +23,7 @@ wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "=0.4.80"
 zip = { version = "=9.2.0", default-features = false, features = ["deflate"] }
 
+adb-sideload = { path = "crates/adb-sideload" }
 bulk-link = { path = "crates/bulk-link" }
 byte-io = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
 failure-text = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
