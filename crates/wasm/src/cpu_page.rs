@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io::BufWriter;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, SourceError};
@@ -20,6 +21,11 @@ use crate::stored_files::StoredName;
 /// takes 768 requests to the worker that holds the stored files instead of one for each piece of
 /// the image, and a stock file takes one request instead of one for each piece of its body.
 const STORED_WRITE_BATCH: usize = 4 << 20;
+
+/// Each decoder of a stock archive asks the page for this many packed bytes at a time, so that
+/// a decoder takes one request to the worker that holds the stored files, or one read of a picked
+/// file, for each 4 MiB of the archive.
+pub(crate) const STORED_READ_BATCH: NonZeroUsize = NonZeroUsize::new(4 << 20).unwrap();
 
 #[wasm_bindgen]
 extern "C" {

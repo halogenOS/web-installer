@@ -14,7 +14,7 @@ use stock_package::{CopyFileError, PartitionFiles};
 use tsify::Tsify;
 
 use crate::cpu_job::JobFile;
-use crate::cpu_page::CpuStorage;
+use crate::cpu_page::{CpuStorage, STORED_READ_BATCH};
 use crate::packed_image::PackedImage;
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
@@ -75,7 +75,8 @@ impl JobArchive {
             DecodeStart::BlockStart => self.archive.image_reader(readers, partition_name),
             DecodeStart::Walked(starts) => self.archive.image_reader_from_walk(readers, &starts),
             DecodeStart::Reset(start) => self.archive.image_reader_from(readers, &start),
-        }?;
+        }?
+        .with_packed_piece_len(STORED_READ_BATCH);
         let image = PackedImage::of(&self.archive, partition_name, reader)?;
         let files: Vec<&StockFile> = stock_files.iter().collect();
         let _copied: u64 = copy_partition_files(
