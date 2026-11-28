@@ -7,14 +7,16 @@ import type { KeptFile } from "../wasm/contract.ts";
 export const StoredFileCallKind = {
   Keep: "keep",
   Create: "create",
+  CreateSessionFile: "create_session_file",
   Seal: "seal",
   Remove: "remove",
 } as const;
 type StoredFileCallKind = (typeof StoredFileCallKind)[keyof typeof StoredFileCallKind];
+type CreateKind = typeof StoredFileCallKind.Create | typeof StoredFileCallKind.CreateSessionFile;
 
 export type StoredFileCall =
   | { kind: typeof StoredFileCallKind.Keep; names: string[] }
-  | { kind: typeof StoredFileCallKind.Create; name: string; size: number }
+  | { kind: CreateKind; name: string; size: number }
   | { kind: typeof StoredFileCallKind.Seal; name: string }
   | { kind: typeof StoredFileCallKind.Remove; name: string };
 
@@ -41,15 +43,20 @@ export interface CallAnswerMessage {
   outcome: CallOutcome;
 }
 
+function readCreate(kind: CreateKind): (fields: Record<string, unknown>) => StoredFileCall | undefined {
+  return ({ name, size }) =>
+    typeof name === "string" && typeof size === "number" && Number.isSafeInteger(size) && size >= 0
+      ? { kind, name, size }
+      : undefined;
+}
+
 const READ_CALL: Record<StoredFileCallKind, (fields: Record<string, unknown>) => StoredFileCall | undefined> = {
   [StoredFileCallKind.Keep]: ({ names }) =>
     Array.isArray(names) && names.every((name) => typeof name === "string")
       ? { kind: StoredFileCallKind.Keep, names }
       : undefined,
-  [StoredFileCallKind.Create]: ({ name, size }) =>
-    typeof name === "string" && typeof size === "number" && Number.isSafeInteger(size) && size >= 0
-      ? { kind: StoredFileCallKind.Create, name, size }
-      : undefined,
+  [StoredFileCallKind.Create]: readCreate(StoredFileCallKind.Create),
+  [StoredFileCallKind.CreateSessionFile]: readCreate(StoredFileCallKind.CreateSessionFile),
   [StoredFileCallKind.Seal]: ({ name }) =>
     typeof name === "string" ? { kind: StoredFileCallKind.Seal, name } : undefined,
   [StoredFileCallKind.Remove]: ({ name }) =>

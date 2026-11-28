@@ -37,11 +37,11 @@ const row = computed((): BarRow => {
 
 <template>
   <ScreenFrame title="Writing the zip" :release="build">
-    <section class="grid gap-[0.35rem]" aria-labelledby="zip-file">
-      <h2 id="zip-file" class="font-display font-bold">Saving to</h2>
-      <p v-if="fileName !== undefined" class="font-mono text-[0.8125rem] text-on-surface-secondary wrap-anywhere">
-        {{ fileName }}
-      </p>
+    <section class="grid gap-[0.35rem]" :aria-labelledby="fileName === undefined ? undefined : 'zip-file'">
+      <template v-if="fileName !== undefined">
+        <h2 id="zip-file" class="font-display font-bold">Saving to</h2>
+        <p class="font-mono text-[0.8125rem] text-on-surface-secondary wrap-anywhere">{{ fileName }}</p>
+      </template>
       <ol :class="LABELLED_BAR_LIST_CLASS" class="mt-[0.6rem] grid gap-[0.15rem]">
         <BarRowItem :row="row" :label="LABEL">{{ LABEL }}</BarRowItem>
       </ol>

@@ -36,7 +36,7 @@ function pageOnUsb(usb: UsbSystem): PageOnUsb {
   phonesChosen.deliver(PHONE_ID);
   const choiceSignals: AbortSignal[] = [];
   const page = new WorkerInstallPage({
-    usb,
+    usbSystem: usb,
     phoneChosen: (choiceGivenUp) => {
       choiceSignals.push(choiceGivenUp);
       return phonesChosen.next(choiceGivenUp);

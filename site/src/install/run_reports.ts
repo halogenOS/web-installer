@@ -91,6 +91,7 @@ export interface RunReports {
   packageWritten: Amount | undefined;
   end: InstallEnd | undefined;
   filesKept: InstallFailure | undefined;
+  packageSent: Amount | undefined;
   failedAttempts: number | undefined;
   phoneMessages: string[];
 }
@@ -109,6 +110,7 @@ export function emptyReports(): RunReports {
     packageWritten: undefined,
     end: undefined,
     filesKept: undefined,
+    packageSent: undefined,
     failedAttempts: undefined,
     phoneMessages: [],
   };
@@ -169,6 +171,7 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
     case Stage.ReadingRelease:
       break;
     case Stage.PackageSaved:
+    case Stage.SideloadEnded:
       reports.filesKept = progress.filesKept;
       break;
     case Stage.ReleaseRead: {
@@ -224,6 +227,9 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       break;
     case Stage.WritingPackage:
       reports.packageWritten = { done: progress.done, total: progress.total };
+      break;
+    case Stage.SendingPackage:
+      reports.packageSent = { done: progress.done, total: progress.total };
       break;
   }
 }

@@ -46,6 +46,7 @@ export type {
   saveDialogFailure,
   savePackage,
   ShownPick,
+  sideloadPackage,
   Step,
   TransferFailure,
 } from "./web_installer_wasm.js";
@@ -95,6 +96,8 @@ export interface ReleaseSite {
 export interface StoragePage extends ReleaseSite {
   keepFiles(names: string[]): Promise<KeptFile[]>;
   createFile(name: string, size: number): Promise<void>;
+  // Page storage removes a session file when the install session ends.
+  createSessionFile(name: string, size: number): Promise<void>;
   // Writes each byte that the host sends at the place of the target that the digest has received up to, hands it to
   // the digest, and asks the host only for the bytes past that place. A digest that already covers the first bytes of
   // the target makes the download continue them.
@@ -129,4 +132,9 @@ export interface PackagePage extends CompressionPage {
   writePackage(bytes: Uint8Array<ArrayBuffer>): Promise<void>;
   closePackage(): Promise<void>;
   storedPackageName(): string | undefined;
+}
+
+// Each opening waits for the next phone that the person chooses and opens its adb interface.
+export interface SideloadPage extends CompressionPage {
+  openPhone(): Promise<PhoneOpening>;
 }

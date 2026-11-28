@@ -39,3 +39,14 @@ test("the zip being written shows on the build step until every image is checked
   recordProgress(reports, { stage: Stage.WritingPackage, done: 2, total: 4 });
   assert.equal(stepOfReports(reports), InstallStep.Save);
 });
+
+test("the zip sent to the phone shows on the install step, and a refused phone goes back to the phone step", () => {
+  const reports = emptyReports();
+  const failure = { cause: "The phone left.", nextStep: "Plug the phone in again." };
+  recordProgress(reports, { stage: Stage.ReleaseRead, ...PLAN });
+  recordProgress(reports, { stage: Stage.Connecting });
+  recordProgress(reports, { stage: Stage.SendingPackage, done: 3, total: 4 });
+  assert.deepEqual([stepOfReports(reports), reports.packageSent], [InstallStep.Write, { done: 3, total: 4 }]);
+  recordProgress(reports, { stage: Stage.PhoneRefused, failure });
+  assert.equal(stepOfReports(reports), InstallStep.Phone);
+});

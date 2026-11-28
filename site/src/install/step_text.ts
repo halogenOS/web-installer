@@ -29,3 +29,6 @@ export function nameStep(step: Step): { name: string; icon: Icon | undefined } {
       return { name: step.partition, icon: Icon.Erase };
   }
 }
+
+export const RESULT_ON_PHONE =
+  "The phone screen shows the result of the install once the page has sent the zip and the install has ended.";

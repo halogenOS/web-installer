@@ -871,6 +871,7 @@ dependencies = [
 name = "wasm"
 version = "0.1.0"
 dependencies = [
+ "adb-sideload",
  "bulk-link",
  "byte-io",
  "failure-text",

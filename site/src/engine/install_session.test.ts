@@ -69,14 +69,25 @@ test("an install starts the engine worker with the release, the compiled engine 
   assert.equal(workers.cpu().length, 2);
 });
 
+test("a sideload starts the engine worker with the release, the compiled engine and one processor worker for each hardware thread", async (context) => {
+  isolatedPageWithThreads(context, 2);
+  const workers = provideWorkers(context);
+  endedWithTest(context, InstallSession.sideload(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  const start = await workers.engine().firstPageMessage();
+  assert.ok(start.kind === PageMessageKind.Sideload);
+  assert.equal(start.engine, COMPILED_ENGINE);
+  assert.deepEqual([start.releaseTag, start.cpuPorts.length], [RELEASE_TAG, 2]);
+});
+
 test("a page without shared memory starts no worker and the session ends as a failure that says so", (context) => {
   provideGlobal(context, globalThis, "crossOriginIsolated", false);
   const workers = provideWorkers(context);
   const started = [
     InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
     InstallSession.savePackage(STORED_PACKAGE, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
+    InstallSession.sideload(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
   ];
-  assert.deepEqual(started, [sharedMemoryUnavailable(), sharedMemoryUnavailable()]);
+  assert.deepEqual(started, [sharedMemoryUnavailable(), sharedMemoryUnavailable(), sharedMemoryUnavailable()]);
   assert.deepEqual(workers.all, []);
 });
 

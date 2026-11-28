@@ -9,12 +9,13 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::host::{HostFailure, host_function};
-use crate::page::PhoneProblem;
+use crate::phone_problem::{InstallWay, PhoneProblem};
 
 #[derive(Debug)]
 pub(crate) enum LinkFailure {
     Transfer(HostFailure),
     Contract(HostFailure),
+    /// The phone that the flash way reopened after its restart is not available.
     Unavailable(PhoneProblem),
 }
 
@@ -28,7 +29,7 @@ impl Display for LinkFailure {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transfer(source) | Self::Contract(source) => Display::fmt(source, f),
-            Self::Unavailable(problem) => Display::fmt(problem, f),
+            Self::Unavailable(problem) => f.write_str(problem.cause(InstallWay::Flash)),
         }
     }
 }

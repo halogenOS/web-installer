@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use crate::build_step::BuildStep;
 use crate::host_source::HostSource;
 use crate::images_for::ImagesFor;
-use crate::package_failure::PackageFailure;
+use crate::package_failure::{PackageDifference, PackageFailure};
 use crate::page::{ChunkCompressors, PackageFile, PackagePage, Storage};
 use crate::page_failure::InstallFailure;
 use crate::progress::{InstallPlan, Progress, ShownPercent};
@@ -213,12 +213,12 @@ impl<T: PackageTarget> PackageOutput<'_, T> {
     async fn close(self) -> Result<(), PackageFailure> {
         let found = self.digest.finish();
         if found != self.package.sha256 || self.written != self.package.size {
-            return Err(PackageFailure::Differs {
+            return Err(PackageFailure::Differs(PackageDifference {
                 listed: self.package.sha256,
                 listed_size: self.package.size,
                 found,
                 found_size: self.written,
-            });
+            }));
         }
         self.target.close().await
     }

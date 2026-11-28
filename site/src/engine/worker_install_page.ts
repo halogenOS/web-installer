@@ -13,7 +13,7 @@ import { openingOf, openPhoneLink } from "./phone_opening.ts";
 import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 
 export interface WorkerPorts extends StoragePorts {
-  usb: UsbSystem;
+  usbSystem: UsbSystem;
   phoneChosen: (choiceGivenUp: AbortSignal) => Promise<PhoneId>;
 }
 
@@ -47,9 +47,9 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
   }
 
   async #openChosen(phone: PhoneId): Promise<PhoneOpening> {
-    const { usb } = this.#ports;
-    const opened = await openPhoneLink(usb, phone, FASTBOOT_INTERFACE);
-    if (opened instanceof PhoneLink) this.#open = { phone, link: opened, watch: PhoneWatch.start(usb, phone) };
+    const { usbSystem } = this.#ports;
+    const opened = await openPhoneLink(usbSystem, phone, FASTBOOT_INTERFACE);
+    if (opened instanceof PhoneLink) this.#open = { phone, link: opened, watch: PhoneWatch.start(usbSystem, phone) };
     return openingOf(opened);
   }
 

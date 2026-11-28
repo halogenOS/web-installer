@@ -13,9 +13,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
 use crate::host_link::LinkFailure;
-use crate::page::PhoneProblem;
 use crate::page_failure::{InstallFailure, REPORT_DEFECT, page_failure};
-use crate::phone_check_failure::RESTART_INTO_FASTBOOT;
+use crate::phone_problem::InstallWay;
 use crate::phone_refusal::PhoneRefusal;
 use crate::release_files_failure::{FREE_STORAGE, ReleaseFilesError};
 
@@ -60,7 +59,7 @@ impl InstallError {
                  text to us."
             }
             Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => {
-                problem.next_step()
+                problem.next_step(InstallWay::Flash)
             }
             Self::Phone(FastbootError::Link(LinkFailure::Contract(_)))
             | Self::Prepare(
@@ -94,32 +93,14 @@ impl fmt::Display for FilesKept {
     }
 }
 
-impl PhoneProblem {
-    pub(crate) fn next_step(self) -> &'static str {
-        match self {
-            Self::NoWebUsb => "Open this page in a browser with WebUSB, such as Chromium.",
-            Self::NotFound | Self::Several => {
-                "Plug in only the phone and restart it into fastboot mode."
-            }
-            Self::NotAccessible => {
-                "Let the browser use the phone: on Linux, add a udev rule for it, on Windows, \
-                 install the WinUSB driver for it."
-            }
-            Self::NoInterface => RESTART_INTO_FASTBOOT,
-            Self::InterfaceBusy => {
-                "Close every other program and tab that uses the phone, such as fastboot or adb."
-            }
-        }
-    }
-}
-
 impl fmt::Display for InstallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Page(failure) => write!(f, "The browser failed: {failure}"),
             Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => write!(
                 f,
-                "The phone cannot be used after its restart into fastbootd: {problem}"
+                "The phone cannot be used after its restart into fastbootd: {}",
+                problem.cause(InstallWay::Flash)
             ),
             Self::Phone(source) => write!(f, "The install stopped, because {source}"),
             Self::Prepare(source) => {

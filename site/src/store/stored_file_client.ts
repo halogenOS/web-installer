@@ -85,6 +85,10 @@ export class StoredFileClient {
     await this.#call({ kind: StoredFileCallKind.Create, name, size }, CallOutcomeKind.Done);
   }
 
+  async createSessionFile(name: string, size: number): Promise<void> {
+    await this.#call({ kind: StoredFileCallKind.CreateSessionFile, name, size }, CallOutcomeKind.Done);
+  }
+
   async seal(name: string): Promise<File> {
     return (await this.#call({ kind: StoredFileCallKind.Seal, name }, CallOutcomeKind.Sealed)).file;
   }

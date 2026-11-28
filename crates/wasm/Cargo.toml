@@ -10,6 +10,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+adb-sideload.workspace = true
 bulk-link.workspace = true
 byte-io.workspace = true
 failure-text.workspace = true

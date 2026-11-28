@@ -114,6 +114,7 @@ export class InstallStore {
   #directory: Promise<FileSystemDirectoryHandle> | undefined;
   readonly #files = new Map<string, SyncFile>();
   readonly #opening = new Map<string, Promise<SyncFile>>();
+  readonly #sessionFiles = new Set<string>();
 
   #installDirectory(): Promise<FileSystemDirectoryHandle> {
     this.#directory ??= navigator.storage
@@ -160,6 +161,11 @@ export class InstallStore {
     (await this.#open(name)).resize(size);
   }
 
+  async createSessionFile(name: string, size: number): Promise<void> {
+    this.#sessionFiles.add(name);
+    await this.create(name, size);
+  }
+
   file(name: string): SyncFile {
     const file = this.#files.get(name);
     if (file === undefined) throw new Error(`The install has no stored file ${name}.`);
@@ -174,6 +180,13 @@ export class InstallStore {
   async remove(name: string): Promise<void> {
     await this.#close(name);
     await (await this.#installDirectory()).removeEntry(name);
+  }
+
+  // A session file that stays goes at the next run, which keeps only the files it names.
+  async removeSessionFiles(): Promise<void> {
+    const names = [...this.#sessionFiles];
+    this.#sessionFiles.clear();
+    await Promise.allSettled(names.map((name) => this.remove(name)));
   }
 
   async #close(name: string): Promise<void> {

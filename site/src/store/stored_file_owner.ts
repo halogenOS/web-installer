@@ -48,6 +48,9 @@ async function performStoredFileCall(store: InstallStore, call: StoredFileCall):
     case StoredFileCallKind.Create:
       await store.create(call.name, call.size);
       return { kind: CallOutcomeKind.Done };
+    case StoredFileCallKind.CreateSessionFile:
+      await store.createSessionFile(call.name, call.size);
+      return { kind: CallOutcomeKind.Done };
     case StoredFileCallKind.Seal:
       return { kind: CallOutcomeKind.Sealed, file: await store.seal(call.name) };
     case StoredFileCallKind.Remove:

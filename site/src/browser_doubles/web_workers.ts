@@ -160,6 +160,7 @@ function runPorts(message: PageMessage): MessagePort[] {
   switch (message.kind) {
     case PageMessageKind.Install:
     case PageMessageKind.SavePackage:
+    case PageMessageKind.Sideload:
       return [...message.cpuPorts, message.storedFiles];
     case PageMessageKind.PhoneChosen:
     case PageMessageKind.FilesPicked:

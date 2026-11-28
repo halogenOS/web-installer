@@ -9,9 +9,9 @@ use tsify::Ts;
 
 use crate::host_link::LinkFailure;
 use crate::install_failure::{InstallError, PHONE_UNCHANGED};
-use crate::page::PhoneProblem;
 use crate::page_failure::{InstallFailure, page_failure};
 use crate::phone_check_failure::{PhoneUnfit, RESTART_INTO_FASTBOOT};
+use crate::phone_problem::{InstallWay, PhoneProblem};
 
 /// Why the run does not install on the phone that the person connected. The run waits for the
 /// next phone.
@@ -35,7 +35,7 @@ impl PhoneRefusal {
         match self {
             Self::Unavailable(problem)
             | Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => {
-                problem.next_step()
+                problem.next_step(InstallWay::Flash)
             }
             Self::Phone(_) => RESTART_INTO_FASTBOOT,
             Self::Unfit(unfit) => unfit.next_step(),
@@ -46,7 +46,11 @@ impl PhoneRefusal {
 impl fmt::Display for PhoneRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unavailable(problem) => write!(f, "The phone cannot be used: {problem}"),
+            Self::Unavailable(problem) => write!(
+                f,
+                "The phone cannot be used: {}",
+                problem.cause(InstallWay::Flash)
+            ),
             Self::Phone(source) => {
                 write!(
                     f,
@@ -124,7 +128,7 @@ mod tests {
     fn an_unavailable_phone_is_refused_with_the_next_step_of_its_problem() {
         let problem = PhoneProblem::InterfaceBusy;
         let refused = refusal(link_failed(LinkFailure::Unavailable(problem)));
-        assert_eq!(refused.next_step(), problem.next_step());
+        assert_eq!(refused.next_step(), problem.next_step(InstallWay::Flash));
     }
 
     #[test]
@@ -160,7 +164,10 @@ mod tests {
         let problem = PhoneProblem::NotFound;
         assert_eq!(
             PhoneRefusal::Unavailable(problem).to_string(),
-            format!("The phone cannot be used: {problem}")
+            format!(
+                "The phone cannot be used: {}",
+                problem.cause(InstallWay::Flash)
+            )
         );
     }
 }

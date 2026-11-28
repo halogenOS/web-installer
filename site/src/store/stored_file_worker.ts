@@ -45,7 +45,9 @@ export function runStoredFileWorker(scope: StoredFileWorkerScope): void {
         for (const port of message.ports) answerStoredFilesOn(port, store);
         break;
       case StoredFileWorkerMessageKind.Stop:
-        endWorkerOnceItsFilesAreClosed(scope);
+        void store.removeSessionFiles().then(() => {
+          endWorkerOnceItsFilesAreClosed(scope);
+        });
         break;
     }
   };

@@ -52,6 +52,7 @@ mod page;
 mod page_failure;
 mod phone_check_failure;
 mod phone_check_report;
+mod phone_problem;
 mod phone_refusal;
 mod pick_refusal;
 mod pick_screen;
@@ -69,6 +70,8 @@ mod remote_file;
 mod reset_decode;
 mod retry;
 mod shown_size;
+mod sideload;
+mod sideload_failure;
 mod step_graph;
 mod stock_files;
 mod stock_firmware_picks;
@@ -76,6 +79,7 @@ mod stock_firmware_picks;
 mod stock_part_doubles;
 mod stored_copies;
 mod stored_files;
+mod stored_package;
 mod stored_parts;
 mod stored_pieces;
 mod stored_reads;
@@ -88,13 +92,14 @@ pub use install::install;
 pub use install_failure::phone_problem_failure;
 pub use package::save_package;
 pub use package_failure::save_dialog_failure;
-pub use page::{CompressionPage, InstallPage, PackagePage, ReleaseSite, StoragePage};
+pub use page::{CompressionPage, InstallPage, PackagePage, ReleaseSite, SideloadPage, StoragePage};
 pub use range_arrival::RangeArrival;
 pub use releases::list_releases;
 pub use retry::pause_before_retry_ms;
+pub use sideload::sideload_package;
 
 #[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
-const PAGE_INTERFACES_DECLARATION: &str = r#"import type { CompressionPage, CpuPage, InstallPage, PackagePage, PageLink, ReleaseSite } from "./contract.ts";"#;
+const PAGE_INTERFACES_DECLARATION: &str = r#"import type { CompressionPage, CpuPage, InstallPage, PackagePage, PageLink, ReleaseSite, SideloadPage } from "./contract.ts";"#;
 
 #[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
 const KEY_OF_EACH_MEMBER_DECLARATION: &str =

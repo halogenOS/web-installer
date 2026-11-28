@@ -67,6 +67,14 @@ export class InstallSession {
     }));
   }
 
+  static sideload(releaseTag: string, engine: WebAssembly.Module, events: InstallEvents): InstallSession | InstallFailure {
+    return InstallSession.#start(events, engine, (inputs) => ({
+      kind: PageMessageKind.Sideload,
+      releaseTag,
+      ...inputs,
+    }));
+  }
+
   static #start(events: InstallEvents, engine: WebAssembly.Module, start: RunStart): InstallSession | InstallFailure {
     if (globalThis.crossOriginIsolated !== true) return sharedMemoryUnavailable();
     return new InstallSession(events, engine, start);

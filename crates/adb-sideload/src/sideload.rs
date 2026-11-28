@@ -44,6 +44,13 @@ pub struct SideloadProgress {
     pub size: u64,
 }
 
+impl SideloadProgress {
+    #[must_use]
+    pub fn every_block_sent(self) -> bool {
+        self.sent == self.size
+    }
+}
+
 /// How the device ended the sideload, and whether the host's OKAY to the end and its CLSE of the
 /// stream went out after it. The device decided `end` before, so a failure of `closing` leaves it
 /// standing.

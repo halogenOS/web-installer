@@ -16,6 +16,7 @@ export const Icon = {
   Monitor: "monitor",
   Sun: "sun",
   Moon: "moon",
+  IntoPhone: "into_phone",
 } as const;
 export type Icon = (typeof Icon)[keyof typeof Icon];
 
@@ -45,4 +46,5 @@ export const ICON_STROKES: Record<Icon, readonly string[]> = {
     "M17.3 6.7l1.4-1.4",
   ],
   [Icon.Moon]: ["M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"],
+  [Icon.IntoPhone]: ["M7 2.5h10v19H7z", "M12 6.5v7", "M9 10.5l3 3 3-3", "M11 18h2"],
 };

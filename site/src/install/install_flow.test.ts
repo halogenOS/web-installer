@@ -5,37 +5,32 @@ import { test, type TestContext } from "node:test";
 import { watch } from "vue";
 import { failWhenIdle } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
-import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
-import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
-import { provideWorkers, type StartedWorkers, type WorkerDouble } from "../browser_doubles/web_workers.ts";
+import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, fastbootPhone } from "../browser_doubles/web_usb.ts";
+import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { UsbErrorName } from "../device/usb.ts";
 import { sharedMemoryUnavailable } from "../engine/install_failure.ts";
 import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
-import { ListingEnd, type Listing } from "../engine/page_engine.ts";
-import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
+import { ListingEnd } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
-import type { ReportRetry } from "../remote/transfer.ts";
 import { createPackageFile } from "../store/install_store.ts";
 import { FileChoice } from "../store/package_file.ts";
 import { AskedFiles, BuildStepKind, PhoneProblem, PickStateKind, Stage, StepKind } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
-import { Phase, useInstallFlow, type InstallFlowEngine } from "./install_flow.ts";
-
-type InstallFlow = ReturnType<typeof useInstallFlow>;
+import {
+  askForThePhone,
+  flowOnPage,
+  listed,
+  NAMED_FAILURE,
+  phoneProblemFailure,
+  SAVE_DIALOG_FAILURE,
+  type FlowOnPage,
+  type InstallFlow,
+} from "./flow_on_page.ts";
+import { Phase } from "./install_flow.ts";
 
 const OTHER_RELEASE: ListedRelease = { ...RELEASE, tag: "xos-17.0-20261119-pong", device: "pong" };
 const UNLISTED_TAG = "xos-16.2-20260101";
-const NAMED_FAILURE: InstallFailure = { cause: "The phone stopped answering.", nextStep: "Connect the phone again." };
-const SAVE_DIALOG_FAILURE: InstallFailure = { cause: "The save dialog failed.", nextStep: "Save the zip again." };
-
-function phoneProblemFailure(problem: PhoneProblem): InstallFailure {
-  return { cause: `The phone cannot be used: ${problem}.`, nextStep: "Connect the phone again." };
-}
-
-function listed(...releases: ListedRelease[]): Listing {
-  return { kind: ListingEnd.Listed, releases, unlistedTag: undefined };
-}
 
 function blockedUsb(): Promise<never> {
   return Promise.reject(new DOMException("USB is blocked by the permissions policy.", UsbErrorName.Security));
@@ -48,69 +43,6 @@ function assertStoppedBy(failure: InstallFailure | undefined, thrown: string): v
   assert.ok(failure.cause.includes(thrown), failure.cause);
 }
 
-class FlowEngineDouble implements InstallFlowEngine {
-  readonly linkedTags: (string | undefined)[] = [];
-  answerListing: (reportRetry: ReportRetry) => Promise<Listing> = () => Promise.resolve(listed(RELEASE));
-
-  listPublishedReleases(linkedTag: string | undefined, reportRetry: ReportRetry): Promise<Listing> {
-    this.linkedTags.push(linkedTag);
-    return this.answerListing(reportRetry);
-  }
-
-  failureOfPhoneProblem(problem: PhoneProblem): Promise<InstallFailure> {
-    return Promise.resolve(phoneProblemFailure(problem));
-  }
-
-  failureOfSaveDialog(): Promise<InstallFailure> {
-    return Promise.resolve(SAVE_DIALOG_FAILURE);
-  }
-
-  compiledEngine(): Promise<WebAssembly.Module> {
-    return Promise.resolve(COMPILED_ENGINE);
-  }
-}
-
-class PageWindowDouble extends EventTarget {
-  readonly location = { search: "" };
-  readonly navigator: object;
-  showSaveFilePicker: ((options?: SaveFilePickerOptions) => Promise<FileSystemFileHandle>) | undefined = undefined;
-
-  constructor(navigator: object) {
-    super();
-    this.navigator = navigator;
-  }
-
-  asksBeforeLeaving(): boolean {
-    const leaving = new Event("beforeunload", { cancelable: true });
-    this.dispatchEvent(leaving);
-    return leaving.defaultPrevented;
-  }
-}
-
-interface FlowOnPage {
-  flow: InstallFlow;
-  engine: FlowEngineDouble;
-  usbSystem: UsbSystemDouble;
-  page: PageWindowDouble;
-  workers: StartedWorkers;
-  files: OriginPrivateFiles;
-}
-
-function flowOnPage(context: TestContext, navigator?: object): FlowOnPage {
-  const engine = new FlowEngineDouble();
-  const flow = useInstallFlow(engine);
-  // A session shares its locks with every later test of the file, so it ends with its test, while the page is there.
-  context.after(flow.endSession);
-  const usbSystem = new UsbSystemDouble([]);
-  const page = new PageWindowDouble(navigator ?? { usb: usbSystem });
-  provideGlobal(context, globalThis, "window", page);
-  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  provideGlobal(context, globalThis.navigator, "hardwareConcurrency", 1);
-  provideGlobal(context, globalThis, "crossOriginIsolated", true);
-  const workers = provideWorkers(context);
-  return { flow, engine, usbSystem, page, workers, files };
-}
-
 async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWorker: WorkerDouble }> {
   const onPage = flowOnPage(context);
   onPage.usbSystem.choose = () => Promise.resolve(fastbootPhone());
@@ -118,10 +50,6 @@ async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWork
   await onPage.flow.flash();
   await onPage.workers.engine().firstPageMessage();
   return { ...onPage, engineWorker: onPage.workers.engine() };
-}
-
-function askForThePhone(engineWorker: WorkerDouble): void {
-  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Connecting } });
 }
 
 function reachedPhase(flow: InstallFlow, phase: Phase): Promise<void> {
@@ -353,7 +281,7 @@ test("connecting needs the accepted risk, then sends the phone chosen in the bro
   assert.equal(usbSystem.requestedFilters.length, 0);
   flow.riskAccepted.value = true;
   await flow.connect();
-  assert.equal(flow.phoneChosen.value, true);
+  assert.equal(flow.connectScreen.value?.connecting, true);
   assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID }]);
 });
 
@@ -364,7 +292,7 @@ test("a phone the browser blocks shows the problem on the connect screen only an
   await flow.connect();
   assert.deepEqual(flow.connectFailure.value, phoneProblemFailure(PhoneProblem.NoWebUsb));
   assert.equal(flow.usbProblem.value, undefined);
-  assert.equal(flow.phoneChosen.value, false);
+  assert.equal(flow.connectScreen.value?.connecting, false);
   assert.equal(engineWorker.pageMessages.length, 1);
 });
 
@@ -381,10 +309,10 @@ test("a phone that the run refuses shows the refusal and lets the person connect
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.step.value, InstallStep.Phone);
   assert.deepEqual(flow.connectFailure.value, NAMED_FAILURE);
-  assert.equal(flow.phoneChosen.value, false);
+  assert.equal(flow.connectScreen.value?.connecting, false);
   await flow.connect();
   assert.equal(flow.connectFailure.value, undefined);
-  assert.equal(flow.phoneChosen.value, true);
+  assert.equal(flow.connectScreen.value?.connecting, true);
   assert.deepEqual(engineWorker.pageMessages.slice(1), [
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
@@ -397,7 +325,7 @@ test("a closed phone chooser sends no phone", async (context) => {
   usbSystem.choose = () => Promise.reject(new DOMException("No device was chosen.", UsbErrorName.NotFound));
   await flow.connect();
   assert.equal(flow.connectFailure.value, undefined);
-  assert.equal(flow.phoneChosen.value, false);
+  assert.equal(flow.connectScreen.value?.connecting, false);
   assert.equal(engineWorker.pageMessages.length, 1);
 });
 

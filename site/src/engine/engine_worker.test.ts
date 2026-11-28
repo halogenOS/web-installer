@@ -11,14 +11,21 @@ import {
   readStoredFile,
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
-import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, UsbSystemDouble, fastbootPhone } from "../browser_doubles/web_usb.ts";
+import {
+  OTHER_PHONE,
+  OTHER_PHONE_ID,
+  PHONE_ID,
+  UsbSystemDouble,
+  adbPhone,
+  fastbootPhone,
+} from "../browser_doubles/web_usb.ts";
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf } from "../engine_doubles/contract_fixtures.ts";
 import { createPackageFile, readStoredPackage } from "../store/install_store.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
-import type { InstallFailure, InstallPage, PackagePage, Progress } from "../wasm/contract.ts";
+import type { InstallFailure, InstallPage, PackagePage, Progress, SideloadPage } from "../wasm/contract.ts";
 import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
 import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
 import type { InitEngine } from "./load_once.ts";
@@ -61,6 +68,7 @@ interface EngineStandIns {
   init?: InitEngine;
   install?: (page: InstallPage, releaseTag: string) => Promise<void>;
   savePackage?: (page: PackagePage, releaseTag: string) => Promise<void>;
+  sideloadPackage?: (page: SideloadPage, releaseTag: string) => Promise<void>;
 }
 
 function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): EngineWorkerScopeDouble {
@@ -69,6 +77,8 @@ function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): EngineWork
     init: standIns.init ?? (() => Promise.resolve()),
     install: standIns.install ?? (() => Promise.reject(new Error("The test does not run an install."))),
     savePackage: standIns.savePackage ?? (() => Promise.reject(new Error("The test does not save a package."))),
+    sideloadPackage:
+      standIns.sideloadPackage ?? (() => Promise.reject(new Error("The test does not sideload a package."))),
     pauseBeforeRetry: () => undefined,
   };
   runEngineWorker(scope, engine);
@@ -116,6 +126,48 @@ test("an install loads the engine compiled on the page, then runs it on the rele
   scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID });
   assert.deepEqual(await scope.nextPosted(), progress(INSTALLED));
   assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[1]]);
+});
+
+function sideload(context: TestContext): PageMessage {
+  return {
+    kind: PageMessageKind.Sideload,
+    releaseTag: RELEASE_TAG,
+    engine: COMPILED_ENGINE,
+    cpuPorts: [],
+    storedFiles: storedFilesPort(context),
+  };
+}
+
+test("a sideload opens the adb interface of each phone chosen on the page once the run asks for a phone, and closes the last one when the run ends", async (context) => {
+  const phone = adbPhone();
+  const other = adbPhone(OTHER_PHONE);
+  const ran: string[] = [];
+  const scope = workerOnUsb(new UsbSystemDouble([phone, other]), {
+    sideloadPackage: async (page, releaseTag) => {
+      ran.push(releaseTag);
+      await linkOf(await page.openPhone()).send(new Uint8Array([1]));
+      await linkOf(await page.openPhone()).send(new Uint8Array([2]));
+      page.report({ stage: Stage.SideloadEnded, filesKept: undefined });
+    },
+  });
+  scope.receive(sideload(context));
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID });
+  await waitForEventLoopTurn();
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID });
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.SideloadEnded, filesKept: undefined }));
+  assert.deepEqual(ran, [RELEASE_TAG]);
+  assert.deepEqual(
+    [phone.sent.map(({ bytes }) => [...bytes]), other.sent.map(({ bytes }) => [...bytes])],
+    [[[1]], [[2]]],
+  );
+  assert.equal(phone.opened, false);
+  await other.closed();
+});
+
+test("a sideload failure from the engine goes to the page as it is", async (context) => {
+  const scope = workerOnUsb(new UsbSystemDouble([]), { sideloadPackage: () => Promise.reject(NAMED_FAILURE) });
+  scope.receive(sideload(context));
+  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
 });
 
 test("a page message that the worker cannot read makes the worker throw, and no run starts", async () => {

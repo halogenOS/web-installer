@@ -7,7 +7,7 @@ import { pageEngine } from "./engine/page_engine_main.ts";
 import { Phase, useInstallFlow } from "./install/install_flow.ts";
 import { InstallStep } from "./install/install_steps.ts";
 import { chosenOfAsked, phoneChecksOfStop } from "./install/run_reports.ts";
-import { describeStep } from "./install/step_text.ts";
+import { describeStep, RESULT_ON_PHONE } from "./install/step_text.ts";
 import BuildImages from "./screens/BuildImages.vue";
 import CheckPhone from "./screens/CheckPhone.vue";
 import ChooseRelease from "./screens/ChooseRelease.vue";
@@ -16,9 +16,11 @@ import InstallDone from "./screens/InstallDone.vue";
 import InstallStopped from "./screens/InstallStopped.vue";
 import PickFiles from "./screens/PickFiles.vue";
 import SaveZip from "./screens/SaveZip.vue";
+import SendZip from "./screens/SendZip.vue";
+import SideloadDone from "./screens/SideloadDone.vue";
 import WriteImages from "./screens/WriteImages.vue";
 import ZipSaved from "./screens/ZipSaved.vue";
-import { formatPercent } from "./ui/amounts.ts";
+import { formatMegabytes, formatPercent } from "./ui/amounts.ts";
 import PageBackdrop from "./ui/PageBackdrop.vue";
 import StepRail from "./ui/StepRail.vue";
 import PrivacyPolicy from "./ui/PrivacyPolicy.vue";
@@ -54,6 +56,10 @@ const activity = computed((): string => {
       (partition) => reports.images[partition]?.stage === Stage.ImageChecked,
     ).length;
     return `${checked} of ${plan.built.length} images built and checked`;
+  }
+  if (step.value === InstallStep.Write && reports.packageSent !== undefined) {
+    const sent = reports.packageSent;
+    return sent.done === sent.total ? RESULT_ON_PHONE : `${formatMegabytes(sent)} sent to the phone`;
   }
   if (step.value === InstallStep.Write && reports.step !== undefined) {
     return `Step ${reports.step.index + 1} of ${reports.step.count}: ${describeStep(reports.step.step)}`;
@@ -134,6 +140,7 @@ onBeforeUnmount(flow.endSession);
           :usb-problem="flow.usbProblem.value"
           @save-zip="flow.saveZip"
           @flash="flow.flash"
+          @sideload="flow.sideload"
           @reload="flow.start"
         />
         <InstallStopped
@@ -153,11 +160,10 @@ onBeforeUnmount(flow.endSession);
           @cancel="flow.cancel"
         />
         <ConnectPhone
-          v-else-if="step === InstallStep.Phone && flow.chosen.value !== undefined"
+          v-else-if="step === InstallStep.Phone && flow.chosen.value !== undefined && flow.connectScreen.value !== undefined"
           v-model:risk-accepted="flow.riskAccepted.value"
           :release="flow.chosen.value"
-          :connecting="flow.phoneChosen.value"
-          :failure="flow.connectFailure.value"
+          :screen="flow.connectScreen.value"
           @connect="flow.connect"
           @cancel="flow.cancel"
         />
@@ -188,6 +194,11 @@ onBeforeUnmount(flow.endSession);
           :package-written="reports.packageWritten"
           @cancel="flow.cancel"
         />
+        <SendZip
+          v-else-if="step === InstallStep.Write && reports.plan !== undefined && reports.packageSent !== undefined"
+          :build="reports.plan.build"
+          :sent="reports.packageSent"
+        />
         <WriteImages
           v-else-if="step === InstallStep.Write && reports.plan !== undefined && reports.step !== undefined"
           :plan="reports.plan"
@@ -202,6 +213,12 @@ onBeforeUnmount(flow.endSession);
           :build="reports.plan.build"
           :end="reports.end"
           :phone-messages="reports.phoneMessages"
+          @again="flow.goToRelease"
+        />
+        <SideloadDone
+          v-else-if="phase === Phase.HandedOver && reports.plan !== undefined"
+          :build="reports.plan.build"
+          :files-kept="reports.filesKept"
           @again="flow.goToRelease"
         />
         <ZipSaved

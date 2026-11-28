@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { ListingEnd, type Listing } from "../engine/page_engine.ts";
+import { InstallMethod, METHODS } from "../install/install_steps.ts";
 import AppIcon from "../ui/AppIcon.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import FailureNotice from "../ui/FailureNotice.vue";
@@ -18,7 +19,7 @@ defineProps<{
   usbProblem: InstallFailure | undefined;
 }>();
 const chosen = defineModel<ListedRelease | undefined>("chosen", { required: true });
-const emit = defineEmits<{ saveZip: []; flash: []; reload: [] }>();
+const emit = defineEmits<{ saveZip: []; flash: []; sideload: []; reload: [] }>();
 
 const unlistedReleaseNotice = (tag: string): string =>
   `No release to install matches ${tag}. Choose a release from the list below.`;
@@ -104,7 +105,16 @@ const unlistedReleaseNotice = (tag: string): string =>
           :disabled="chosen === undefined"
           @click="emit('flash')"
         >
-          Flash over USB
+          {{ METHODS[InstallMethod.Flash].label }}
+        </button>
+        <button
+          v-if="usbProblem === undefined"
+          type="button"
+          :class="BUTTON_CLASS[ButtonLook.Quiet]"
+          :disabled="chosen === undefined"
+          @click="emit('sideload')"
+        >
+          {{ METHODS[InstallMethod.Sideload].label }}
         </button>
         <button
           type="button"
@@ -113,7 +123,7 @@ const unlistedReleaseNotice = (tag: string): string =>
           @click="emit('saveZip')"
         >
           <AppIcon :name="Icon.Download" />
-          Download the installable zip
+          {{ METHODS[InstallMethod.Zip].label }}
         </button>
       </template>
     </template>

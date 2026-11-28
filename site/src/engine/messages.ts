@@ -20,6 +20,7 @@ export const PageMessageKind = {
   PhoneChosen: "phone_chosen",
   FilesPicked: "files_picked",
   SavePackage: "save_package",
+  Sideload: "sideload",
   Stop: "stop",
 } as const;
 
@@ -36,6 +37,13 @@ export type PageMessage =
   | {
       kind: typeof PageMessageKind.SavePackage;
       target: PackageFile;
+      releaseTag: string;
+      engine: WebAssembly.Module;
+      cpuPorts: MessagePort[];
+      storedFiles: MessagePort;
+    }
+  | {
+      kind: typeof PageMessageKind.Sideload;
       releaseTag: string;
       engine: WebAssembly.Module;
       cpuPorts: MessagePort[];
@@ -236,6 +244,8 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.ReleaseRead]: hasPlan,
   [Stage.WritingPackage]: (value) => hasNumbers(value, "done", "total"),
   [Stage.PackageSaved]: (value) => isOptionalFailure(value.filesKept),
+  [Stage.SendingPackage]: (value) => hasNumbers(value, "done", "total"),
+  [Stage.SideloadEnded]: (value) => isOptionalFailure(value.filesKept),
 };
 
 const STAGES: readonly unknown[] = Object.values(Stage);
@@ -273,6 +283,9 @@ export function readPageMessage(data: unknown): PageMessage | undefined {
     const packageFile = readPackageFile(target);
     if (packageFile === undefined || typeof releaseTag !== "string" || runInputs === undefined) return undefined;
     return { kind, target: packageFile, releaseTag, ...runInputs };
+  }
+  if (kind === PageMessageKind.Sideload && typeof releaseTag === "string" && runInputs !== undefined) {
+    return { kind, releaseTag, ...runInputs };
   }
   if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runInputs !== undefined) {
     return { kind, releaseTag, ...runInputs };

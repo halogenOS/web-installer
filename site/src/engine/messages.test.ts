@@ -71,6 +71,9 @@ test("a progress message is read when it has the fields of its stage", () => {
     { stage: Stage.PackageSaved, filesKept: undefined },
     { stage: Stage.PackageSaved, filesKept: FAILURE },
     { stage: Stage.ReleaseRead, ...PLAN },
+    { stage: Stage.SendingPackage, done: 1, total: 4 },
+    { stage: Stage.SideloadEnded, filesKept: undefined },
+    { stage: Stage.SideloadEnded, filesKept: FAILURE },
   ];
   for (const progress of progresses) {
     assert.deepEqual(readWorkerMessage({ kind: WorkerMessageKind.Progress, progress }), {
@@ -97,6 +100,7 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
     { stage: Stage.CheckingPickedFile, done: 1, total: 4 },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Image }, awaited: { kind: BuildStepKind.StockFirmware } },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: { kind: "nap" } },
+    { stage: Stage.SendingPackage, done: 1 },
     { stage: "flying" },
   ];
   for (const progress of progresses) {
@@ -185,4 +189,13 @@ test("a package to save is read with a chosen file or a name in page storage, a 
   assert.equal(readPageMessage({ ...message, storedFiles: file }), undefined);
   assert.equal(readPageMessage({ ...message, target: { kind: FileChoice.Chosen, file: new OriginPrivateFiles(0).root } }), undefined);
   assert.equal(readPageMessage({ ...message, target: { kind: FileChoice.Stored, file } }), undefined);
+});
+
+test("a sideload is read with a release tag, the compiled engine and its ports", (context) => {
+  const storedFiles = storedFilesPort(context);
+  const message = { kind: PageMessageKind.Sideload, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles };
+  assert.deepEqual(readPageMessage(message), message);
+  assert.equal(readPageMessage({ ...message, releaseTag: undefined }), undefined);
+  assert.equal(readPageMessage({ ...message, engine: new Uint8Array([0]) }), undefined);
+  assert.equal(readPageMessage({ ...message, storedFiles: undefined }), undefined);
 });

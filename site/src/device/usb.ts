@@ -8,6 +8,7 @@ export const UsbErrorName = {
   NotFound: "NotFoundError",
   Security: "SecurityError",
   Network: "NetworkError",
+  InvalidState: "InvalidStateError",
 } as const;
 export type UsbErrorName = (typeof UsbErrorName)[keyof typeof UsbErrorName];
 
@@ -321,7 +322,7 @@ async function releasing(release: () => Promise<void>, options?: ErrorOptions): 
     await release();
   } catch (cause) {
     if (!(cause instanceof DOMException)) throw cause;
-    if (cause.name === UsbErrorName.NotFound) return;
+    if (cause.name === UsbErrorName.NotFound || cause.name === UsbErrorName.InvalidState) return;
     if (cause.name === UsbErrorName.Network) throw new PhoneNotReleased(cause, options);
     throw cause;
   }

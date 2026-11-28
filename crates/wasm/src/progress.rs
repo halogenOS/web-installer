@@ -96,6 +96,14 @@ pub(crate) enum Progress<'a> {
         /// The failure to delete stored files of an earlier run that the release does not use.
         files_kept: Option<InstallFailure>,
     },
+    SendingPackage {
+        done: u64,
+        total: u64,
+    },
+    SideloadEnded {
+        /// The failure to delete stored files of an earlier run that the release does not use.
+        files_kept: Option<InstallFailure>,
+    },
 }
 
 #[wasm_bindgen(typescript_custom_section)]

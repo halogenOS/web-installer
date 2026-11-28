@@ -5,6 +5,7 @@ import { Stage } from "../wasm/contract_constants.ts";
 export const InstallMethod = {
   Zip: "zip",
   Flash: "flash",
+  Sideload: "sideload",
 } as const;
 export type InstallMethod = (typeof InstallMethod)[keyof typeof InstallMethod];
 
@@ -18,8 +19,11 @@ export const InstallStep = {
 } as const;
 export type InstallStep = (typeof InstallStep)[keyof typeof InstallStep];
 
+export type PhoneMethod = typeof InstallMethod.Flash | typeof InstallMethod.Sideload;
+
 export interface MethodRun {
   steps: readonly InstallStep[];
+  label: string;
   buildNote: string | undefined;
   stoppedTitle: string;
   againLabel: string;
@@ -28,6 +32,7 @@ export interface MethodRun {
 export const METHODS: Record<InstallMethod, MethodRun> = {
   [InstallMethod.Zip]: {
     steps: [InstallStep.Release, InstallStep.Build, InstallStep.Save, InstallStep.Done],
+    label: "Download the installable zip",
     buildNote: undefined,
     stoppedTitle: "Zip stopped",
     againLabel: "Back to the releases",
@@ -40,9 +45,24 @@ export const METHODS: Record<InstallMethod, MethodRun> = {
       InstallStep.Write,
       InstallStep.Done,
     ],
+    label: "Flash over USB",
     buildNote: "The phone is not needed until every image is built and checked.",
     stoppedTitle: "Install stopped",
     againLabel: "Run the install again",
+  },
+  [InstallMethod.Sideload]: {
+    steps: [
+      InstallStep.Release,
+      InstallStep.Build,
+      InstallStep.Save,
+      InstallStep.Phone,
+      InstallStep.Write,
+      InstallStep.Done,
+    ],
+    label: "Sideload over USB",
+    buildNote: undefined,
+    stoppedTitle: "Sideload stopped",
+    againLabel: "Run the sideload again",
   },
 };
 
@@ -81,4 +101,6 @@ export const STEP_OF_STAGE: Record<Stage, InstallStep> = {
   [Stage.ReleaseRead]: InstallStep.Build,
   [Stage.WritingPackage]: InstallStep.Save,
   [Stage.PackageSaved]: InstallStep.Done,
+  [Stage.SendingPackage]: InstallStep.Write,
+  [Stage.SideloadEnded]: InstallStep.Done,
 };

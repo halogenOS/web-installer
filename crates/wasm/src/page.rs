@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::ops::Deref;
@@ -24,6 +23,7 @@ use crate::host_link::PageLink;
 use crate::host_sink::HostSink;
 use crate::host_source::HostSource;
 use crate::number::integer_of;
+use crate::phone_problem::{OpenFailure, link_of};
 use crate::progress::Progress;
 use crate::range_arrival::RangeArrival;
 use crate::retry::TransferFailure;
@@ -50,6 +50,13 @@ extern "C" {
 
     #[wasm_bindgen(method, catch, js_name = createFile)]
     fn create_file(this: &StoragePage, name: &str, size: JsValue) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(method, catch, js_name = createSessionFile)]
+    fn create_session_file(
+        this: &StoragePage,
+        name: &str,
+        size: JsValue,
+    ) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch)]
     fn download(
@@ -145,46 +152,19 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = storedPackageName)]
     fn stored_package_name(this: &PackagePage) -> JsValue;
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Tsify)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum PhoneProblem {
-    NoWebUsb,
-    NotFound,
-    Several,
-    NotAccessible,
-    NoInterface,
-    InterfaceBusy,
-}
+    #[wasm_bindgen(
+        extends = CompressionPage,
+        extends = StoragePage,
+        extends = ReleaseSite,
+        typescript_type = "SideloadPage"
+    )]
+    #[derive(Clone)]
+    pub type SideloadPage;
 
-impl fmt::Display for PhoneProblem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NoWebUsb => "this browser does not let the page use USB",
-            Self::NotFound => "the phone is not connected",
-            Self::Several => "several connected devices look like the chosen phone",
-            Self::NotAccessible => "the system does not let the browser open the phone",
-            Self::NoInterface => "the chosen device is not a phone in fastboot mode",
-            Self::InterfaceBusy => "another program uses the fastboot interface of the phone",
-        })
-    }
+    #[wasm_bindgen(method, catch, js_name = openPhone)]
+    pub(crate) fn open_phone(this: &SideloadPage) -> Result<Promise, JsValue>;
 }
-
-#[derive(Deserialize, Tsify)]
-#[serde(rename_all = "snake_case")]
-enum PhoneOpening {
-    Opened(
-        #[serde(with = "serde_wasm_bindgen::preserve")]
-        #[tsify(type = "PageLink")]
-        JsValue,
-    ),
-    Unavailable(PhoneProblem),
-}
-
-#[wasm_bindgen(typescript_custom_section)]
-const OPENING_KIND_DECLARATION: &str =
-    r#"export type OpeningKind = KeyOfEachMember<PhoneOpening>;"#;
 
 #[derive(Deserialize, Tsify)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -229,12 +209,6 @@ pub(crate) struct KeptFile {
     pub(crate) size: u64,
 }
 
-#[derive(Debug)]
-pub(crate) enum OpenFailure {
-    Unavailable(PhoneProblem),
-    Page(HostFailure),
-}
-
 #[derive(Clone)]
 pub(crate) struct Page {
     page: InstallPage,
@@ -250,18 +224,11 @@ impl Page {
     }
 
     pub(crate) async fn open_phone(&self) -> Result<PageLink, OpenFailure> {
-        Self::link_of(self.page.open_phone()).await
+        link_of(self.page.open_phone()).await
     }
 
     pub(crate) async fn reopen_phone(&self) -> Result<PageLink, OpenFailure> {
-        Self::link_of(self.page.reopen_phone()).await
-    }
-
-    async fn link_of(called: Result<Promise, JsValue>) -> Result<PageLink, OpenFailure> {
-        match settle(called).await.map_err(OpenFailure::Page)? {
-            PhoneOpening::Opened(link) => PageLink::open(link).map_err(OpenFailure::Page),
-            PhoneOpening::Unavailable(problem) => Err(OpenFailure::Unavailable(problem)),
-        }
+        link_of(self.page.reopen_phone()).await
     }
 
     pub(crate) fn show_phone_message(&self, text: &str) {
@@ -298,6 +265,17 @@ impl Storage {
 
     pub(crate) async fn create_file(&self, name: &str, size: u64) -> Result<(), HostFailure> {
         let _created: JsValue = settle_value(self.0.create_file(name, page_number(size)?)).await?;
+        Ok(())
+    }
+
+    /// Creates a stored file that page storage removes when the install session ends.
+    pub(crate) async fn create_session_file(
+        &self,
+        name: &str,
+        size: u64,
+    ) -> Result<(), HostFailure> {
+        let _created: JsValue =
+            settle_value(self.0.create_session_file(name, page_number(size)?)).await?;
         Ok(())
     }
 
@@ -492,7 +470,9 @@ async fn settle_value(called: Result<Promise, JsValue>) -> Result<JsValue, HostF
     Ok(JsFuture::from(called?).await?)
 }
 
-async fn settle<T: DeserializeOwned>(called: Result<Promise, JsValue>) -> Result<T, HostFailure> {
+pub(crate) async fn settle<T: DeserializeOwned>(
+    called: Result<Promise, JsValue>,
+) -> Result<T, HostFailure> {
     read_value(settle_value(called).await?)
 }
 

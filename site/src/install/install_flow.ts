@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { computed, reactive, ref, shallowRef } from "vue";
 import {
+  ADB_INTERFACE,
   FASTBOOT_INTERFACE,
   PhoneUnavailable,
   requestPhone,
   usbAvailable,
   windowUsb,
   type ChosenPhone,
+  type PhoneInterface,
 } from "../device/usb.ts";
 import { pageStopped } from "../engine/install_failure.ts";
 import { InstallSession } from "../engine/install_session.ts";
@@ -17,13 +19,14 @@ import { readStoredPackage, requestPersistentStorage } from "../store/install_st
 import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } from "../store/package_file.ts";
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
-import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
+import { InstallMethod, InstallStep, METHODS, type PhoneMethod } from "./install_steps.ts";
 import { emptyReports, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
   Choosing: "choosing",
   Running: "running",
   Installed: "installed",
+  HandedOver: "handed_over",
   Saved: "saved",
   Stopped: "stopped",
 } as const;
@@ -40,6 +43,17 @@ export type InstallFlowEngine = Pick<
   PageEngine,
   "listPublishedReleases" | "failureOfPhoneProblem" | "failureOfSaveDialog" | "compiledEngine"
 >;
+
+const SPOKEN_INTERFACE: Record<PhoneMethod, PhoneInterface> = {
+  [InstallMethod.Flash]: FASTBOOT_INTERFACE,
+  [InstallMethod.Sideload]: ADB_INTERFACE,
+};
+
+export interface ConnectScreen {
+  method: PhoneMethod;
+  connecting: boolean;
+  failure: InstallFailure | undefined;
+}
 
 function preventUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
@@ -76,9 +90,16 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       case Phase.Stopped:
         return stepOfReports(reports);
       case Phase.Installed:
+      case Phase.HandedOver:
       case Phase.Saved:
         return InstallStep.Done;
     }
+  });
+
+  const connectScreen = computed((): ConnectScreen | undefined => {
+    const phoneMethod = method.value;
+    if (phoneMethod === InstallMethod.Zip) return undefined;
+    return { method: phoneMethod, connecting: phoneChosen.value, failure: connectFailure.value };
   });
 
   const writesToPhone = computed(
@@ -118,8 +139,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   function followRun(progress: Progress): void {
     if (progress.stage === Stage.PhoneRefused) refusePhone(progress.failure);
-    else if (progress.stage === Stage.Installing) connectFailure.value = undefined;
-    else if (progress.stage === Stage.Done) end(Phase.Installed);
+    else if (progress.stage === Stage.Installing || progress.stage === Stage.SendingPackage) {
+      connectFailure.value = undefined;
+    } else if (progress.stage === Stage.Done) end(Phase.Installed);
+    else if (progress.stage === Stage.SideloadEnded) end(Phase.HandedOver);
     else if (progress.stage === Stage.PackageSaved) void endSave();
   }
 
@@ -157,9 +180,9 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     end(Phase.Stopped);
   }
 
-  async function choosePhone(): Promise<ChosenPhone | undefined> {
+  async function choosePhone(spoken: PhoneInterface): Promise<ChosenPhone | undefined> {
     try {
-      return await requestPhone(windowUsb(window), FASTBOOT_INTERFACE);
+      return await requestPhone(windowUsb(window), spoken);
     } catch (cause) {
       if (!(cause instanceof PhoneUnavailable)) throw cause;
       connectFailure.value = await engine.failureOfPhoneProblem(cause.problem);
@@ -174,8 +197,13 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     },
   };
 
-  function begin(next: InstallMethod, start: () => InstallSession | InstallFailure): void {
+  function begin(
+    next: InstallMethod,
+    target: PackageFile | undefined,
+    start: () => InstallSession | InstallFailure,
+  ): void {
     method.value = next;
+    packageFile.value = target;
     Object.assign(reports, emptyReports());
     failure.value = undefined;
     connectFailure.value = undefined;
@@ -187,10 +215,15 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     else stop(started);
   }
 
-  async function saveZip(): Promise<void> {
+  function releaseToRun(): ListedRelease | undefined {
     const release = chosen.value;
+    if (release !== undefined) void requestPersistentStorage();
+    return release;
+  }
+
+  async function saveZip(): Promise<void> {
+    const release = releaseToRun();
     if (release === undefined) return;
-    void requestPersistentStorage();
     const choice = await choosePackageFile(window, release.build);
     switch (choice.kind) {
       case FileChoice.Cancelled:
@@ -201,23 +234,30 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       case FileChoice.Chosen:
       case FileChoice.Stored: {
         zipProblem.value = undefined;
-        packageFile.value = choice;
         const compiled = await engine.compiledEngine();
-        begin(InstallMethod.Zip, () => InstallSession.savePackage(choice, release.tag, compiled, events));
+        begin(InstallMethod.Zip, choice, () => InstallSession.savePackage(choice, release.tag, compiled, events));
       }
     }
   }
 
   async function flash(): Promise<void> {
-    const release = chosen.value;
+    const release = releaseToRun();
     if (release === undefined) return;
-    void requestPersistentStorage();
     const compiled = await engine.compiledEngine();
-    begin(InstallMethod.Flash, () => InstallSession.install(release.tag, compiled, events));
+    begin(InstallMethod.Flash, undefined, () => InstallSession.install(release.tag, compiled, events));
+  }
+
+  async function sideload(): Promise<void> {
+    const release = releaseToRun();
+    if (release === undefined) return;
+    const compiled = await engine.compiledEngine();
+    begin(InstallMethod.Sideload, undefined, () => InstallSession.sideload(release.tag, compiled, events));
   }
 
   async function handPhoneToRun(): Promise<void> {
-    const phone = await choosePhone();
+    const screen = connectScreen.value;
+    if (screen === undefined) return;
+    const phone = await choosePhone(SPOKEN_INTERFACE[screen.method]);
     if (phone === undefined) return;
     connectFailure.value = undefined;
     phoneChosen.value = true;
@@ -242,6 +282,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const START_AGAIN: Record<InstallMethod, () => void> = {
     [InstallMethod.Zip]: goToRelease,
     [InstallMethod.Flash]: () => void flash(),
+    [InstallMethod.Sideload]: () => void sideload(),
   };
 
   return {
@@ -257,7 +298,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     usbProblem,
     zipProblem,
     connectFailure,
-    phoneChosen,
+    connectScreen,
     riskAccepted,
     reports,
     failure,
@@ -268,6 +309,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     choosePhoneAgain: handPhoneToRun,
     pickFiles,
     flash,
+    sideload,
     goToRelease,
     startAgain: () => {
       START_AGAIN[method.value]();

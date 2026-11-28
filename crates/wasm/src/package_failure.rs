@@ -40,12 +40,16 @@ pub(crate) enum PackageFailure {
     },
     FileWrite(io::Error),
     FileClose(HostFailure),
-    Differs {
-        listed: Sha256Digest,
-        listed_size: u64,
-        found: Sha256Digest,
-        found_size: u64,
-    },
+    Differs(PackageDifference),
+}
+
+/// A built zip whose size or SHA-256 is not the one that the release lists.
+#[derive(Debug)]
+pub(crate) struct PackageDifference {
+    pub(crate) listed: Sha256Digest,
+    pub(crate) listed_size: u64,
+    pub(crate) found: Sha256Digest,
+    pub(crate) found_size: u64,
 }
 
 impl PackageFailure {
@@ -67,7 +71,7 @@ impl PackageFailure {
         page_failure(self, self.next_step())
     }
 
-    fn next_step(&self) -> Cow<'static, str> {
+    pub(crate) fn next_step(&self) -> Cow<'static, str> {
         Cow::Borrowed(match self {
             Self::Files(failure) => return failure.next_step(),
             Self::SaveDialogFailed => "Download the zip again.",
@@ -81,7 +85,7 @@ impl PackageFailure {
                  then completes or replaces each image of the wrong size."
             }
             Self::FileWrite(_) | Self::FileClose(_) => CHOOSE_OTHER_PLACE,
-            Self::Differs { .. } => "Report this text to us.",
+            Self::Differs(_) => "Report this text to us.",
         })
     }
 }
@@ -121,18 +125,26 @@ impl fmt::Display for PackageFailure {
                 f,
                 "The browser did not save the zip into the chosen file: {failure}"
             ),
-            Self::Differs {
-                listed,
-                listed_size,
-                found,
-                found_size,
-            } => write!(
-                f,
-                "The zip differs from the release: the release lists {listed_size} bytes with \
-                 SHA-256 {listed}, and the zip has {found_size} bytes with SHA-256 {found}. The \
-                 chosen file is unchanged."
-            ),
+            Self::Differs(difference) => {
+                write!(f, "{difference}. The chosen file is unchanged.")
+            }
         }
+    }
+}
+
+impl fmt::Display for PackageDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            listed,
+            listed_size,
+            found,
+            found_size,
+        } = self;
+        write!(
+            f,
+            "The zip differs from the release: the release lists {listed_size} bytes with SHA-256 \
+             {listed}, and the zip has {found_size} bytes with SHA-256 {found}"
+        )
     }
 }
 
@@ -146,9 +158,7 @@ impl Error for PackageFailure {
                 Some(source)
             }
             Self::Files(source) => Some(source),
-            Self::SaveDialogFailed | Self::StoredImageSizeDiffers { .. } | Self::Differs { .. } => {
-                None
-            }
+            Self::SaveDialogFailed | Self::StoredImageSizeDiffers { .. } | Self::Differs(_) => None,
         }
     }
 }

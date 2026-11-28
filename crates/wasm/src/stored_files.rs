@@ -21,6 +21,8 @@ pub(crate) enum StoredName<'a> {
     OwnStore(&'a PartitionName, StoreFile),
     SharedStore(StoreFile),
     SuperEmpty,
+    /// The OTA package that a sideload sends to the phone.
+    Package,
     StockPart {
         source: SourceIndex,
         part: usize,
@@ -39,6 +41,7 @@ impl Display for StoredName<'_> {
             Self::OwnStore(partition, file) => write!(f, "{partition}-{}.store", file.number()),
             Self::SharedStore(file) => write!(f, "shared-files-{}.store", file.number()),
             Self::SuperEmpty => f.write_str("super_empty.img"),
+            Self::Package => f.write_str("package.zip"),
             Self::StockPart {
                 source,
                 part,
