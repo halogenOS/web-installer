@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { watch } from "vue";
+import { isDeepStrictEqual } from "node:util";
+import { watch, type Ref } from "vue";
 import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
+import { writeStoredFile } from "../browser_doubles/origin_private_files.ts";
 import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, fastbootPhone, type UsbDeviceDouble } from "../browser_doubles/web_usb.ts";
 import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { UsbErrorName } from "../device/usb.ts";
@@ -39,6 +41,7 @@ import {
   type InstallFlow,
 } from "./flow_on_page.ts";
 import { Phase } from "./install_flow.ts";
+import { KeptDownloadsStateKind, type KeptDownloadsState } from "./kept_downloads_state.ts";
 
 const OTHER_RELEASE: ListedRelease = { ...RELEASE, tag: "xos-17.0-20261119-pong", device: "pong" };
 const UNLISTED_TAG = "xos-16.2-20260101";
@@ -64,14 +67,14 @@ async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWork
   return { ...onPage, engineWorker: onPage.workers.engine() };
 }
 
-function reachedPhase(flow: InstallFlow, phase: Phase): Promise<void> {
-  if (flow.phase.value === phase) return Promise.resolve();
+function reached<T>(source: Ref<T>, matches: (value: T) => boolean): Promise<void> {
+  if (matches(source.value)) return Promise.resolve();
   return failWhenIdle(
     new Promise((resolve) => {
       const stop = watch(
-        flow.phase,
+        source,
         (now) => {
-          if (now !== phase) return;
+          if (!matches(now)) return;
           stop();
           resolve();
         },
@@ -79,6 +82,14 @@ function reachedPhase(flow: InstallFlow, phase: Phase): Promise<void> {
       );
     }),
   );
+}
+
+function reachedPhase(flow: InstallFlow, phase: Phase): Promise<void> {
+  return reached(flow.phase, (now) => now === phase);
+}
+
+function keptDownloadsShown(flow: InstallFlow, expected: KeptDownloadsState): Promise<void> {
+  return reached(flow.keptDownloads, (now) => isDeepStrictEqual(now, expected));
 }
 
 test("starting lists the releases for the release linked in the address and chooses the only one listed", async (context) => {
@@ -230,7 +241,7 @@ test("saving the zip without a chosen release requests no persistent storage and
   await flow.saveZip();
   assert.equal(files.persistRequests, 0);
   assert.equal(flow.phase.value, Phase.Choosing);
-  assert.deepEqual(workers.all, []);
+  assert.deepEqual(workers.engines(), []);
 });
 
 test("a zip saved into a file chosen in the save dialog ends the run without a stored zip to hand over", async (context) => {
@@ -238,6 +249,7 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   const chosen = await files.root.getFileHandle("chosen.zip", { create: true });
   page.showSaveFilePicker = () => Promise.resolve(chosen);
   await flow.start();
+  await keptDownloadsShown(flow, { kind: KeptDownloadsStateKind.Kept, size: 0 });
   await flow.saveZip();
   workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
@@ -255,7 +267,7 @@ test("a closed save dialog starts nothing, and a failed one shows the failure th
   await flow.saveZip();
   assert.deepEqual(flow.zipProblem.value, SAVE_DIALOG_FAILURE);
   assert.equal(flow.phase.value, Phase.Choosing);
-  assert.deepEqual(workers.all, []);
+  assert.deepEqual(workers.engines(), []);
 });
 
 test("a zip kept in page storage is handed over once the run saved it, and the run ends", async (context) => {
@@ -282,7 +294,7 @@ test("on a page without shared memory, saving the zip stops at once with the fai
   await flow.saveZip();
   assert.equal(flow.phase.value, Phase.Stopped);
   assert.deepEqual(flow.failure.value, sharedMemoryUnavailable());
-  assert.deepEqual(workers.all, []);
+  assert.deepEqual(workers.engines(), []);
 });
 
 test("a crash of a processor worker stops the zip as a stopped page with the crash message", async (context) => {
@@ -637,6 +649,7 @@ test("cancelling an install ends it and goes back to the releases with the risk 
 test("cancelling a zip ends it and goes back to the releases with the risk no longer accepted", async (context) => {
   const { flow, workers } = flowOnPage(context);
   await flow.start();
+  await keptDownloadsShown(flow, { kind: KeptDownloadsStateKind.None });
   flow.riskAccepted.value = true;
   await flow.saveZip();
   flow.cancel();
@@ -678,4 +691,14 @@ test("ending the session ends the run and removes the leave prompt, and the phas
   assert.equal(engineWorker.stopped, true);
   assert.equal(page.asksBeforeLeaving(), false);
   assert.equal(flow.phase.value, Phase.Running);
+});
+
+test("the release list reads the kept size on page start and again each time the flow comes back to it", async (context) => {
+  const { flow } = flowOnPage(context);
+  await flow.start();
+  await keptDownloadsShown(flow, { kind: KeptDownloadsStateKind.None });
+  await flow.saveZip();
+  await writeStoredFile(await createPackageFile(`${RELEASE.build}.zip`), new Uint8Array(300));
+  flow.cancel();
+  await keptDownloadsShown(flow, { kind: KeptDownloadsStateKind.Kept, size: 300 });
 });

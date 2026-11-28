@@ -3,13 +3,15 @@
 import type { TestContext } from "node:test";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { provideWorkersRunningStoredFilesInThread } from "../browser_doubles/stored_file_worker_in_thread.ts";
 import { UsbSystemDouble } from "../browser_doubles/web_usb.ts";
-import { provideWorkers, type StartedWorkers, type WorkerDouble } from "../browser_doubles/web_workers.ts";
+import type { StartedWorkers, WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { WorkerMessageKind } from "../engine/messages.ts";
 import { ListingEnd, type Listing } from "../engine/page_engine.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
+import { runWithoutSession } from "../store/stored_file_locks.ts";
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease } from "../wasm/contract.ts";
 import { useInstallFlow, type InstallFlowEngine } from "./install_flow.ts";
@@ -75,18 +77,27 @@ export interface FlowOnPage {
   files: OriginPrivateFiles;
 }
 
+function waitForStoredFileWorkToEnd(): Promise<void> {
+  return runWithoutSession(() => Promise.resolve());
+}
+
 export function flowOnPage(context: TestContext, navigator?: object): FlowOnPage {
   const engine = new FlowEngineDouble();
-  const flow = useInstallFlow(engine);
+  let endSession = (): void => undefined;
   // A session shares its locks with every later test of the file, so it ends with its test, while the page is there.
-  context.after(flow.endSession);
+  context.after(() => {
+    endSession();
+  });
+  context.after(waitForStoredFileWorkToEnd);
   const usbSystem = new UsbSystemDouble([]);
   const page = new PageWindowDouble(navigator ?? { usb: usbSystem });
   provideGlobal(context, globalThis, "window", page);
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   provideGlobal(context, globalThis.navigator, "hardwareConcurrency", 1);
   provideGlobal(context, globalThis, "crossOriginIsolated", true);
-  const workers = provideWorkers(context);
+  const workers = provideWorkersRunningStoredFilesInThread(context);
+  const flow = useInstallFlow(engine);
+  endSession = flow.endSession;
   return { flow, engine, usbSystem, page, workers, files };
 }
 

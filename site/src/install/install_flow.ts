@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { computed, reactive, ref, shallowRef } from "vue";
+import { computed, reactive, ref, shallowRef, watch } from "vue";
 import {
   ADB_INTERFACE,
   FASTBOOT_INTERFACE,
@@ -20,6 +20,7 @@ import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } fr
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS, type PhoneMethod } from "./install_steps.ts";
+import { useKeptDownloads } from "./kept_downloads_state.ts";
 import { emptyReports, recordProgress, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
@@ -87,9 +88,18 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const riskAccepted = ref(false);
   const reports = reactive<RunReports>(emptyReports());
   const failure = shallowRef<InstallFailure | undefined>();
+  const kept = useKeptDownloads();
   let session: InstallSession | undefined;
 
   const run = computed(() => METHODS[method.value]);
+
+  watch(
+    phase,
+    (entered) => {
+      if (entered === Phase.Choosing) void kept.read();
+    },
+    { immediate: true },
+  );
 
   const savedZip = computed((): SavedZip | undefined =>
     phase.value === Phase.Saved ? { storedZip: storedPackage.value } : undefined,
@@ -324,6 +334,8 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     reports,
     failure,
     writesToPhone,
+    keptDownloads: kept.state,
+    deletingKept: kept.deleting,
     start,
     saveZip,
     connect,
@@ -332,6 +344,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     flash,
     sideload,
     goToRelease,
+    deleteKept: kept.remove,
     startAgain: () => {
       START_AGAIN[method.value]();
     },

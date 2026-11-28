@@ -8,6 +8,8 @@ const WHOLE_MEGABYTES_FROM = 10;
 
 const LANGUAGE = "en";
 
+const NO_BREAK_SPACE = "\u00a0";
+
 const PERCENT = new Intl.NumberFormat(LANGUAGE, { style: "percent", maximumFractionDigits: 0 });
 
 export function shareOf({ done, total }: Amount): number {
@@ -42,5 +44,5 @@ export function formatMegabytes(amount: Amount): string {
 }
 
 export function formatSize(bytes: number): string {
-  return `${new Intl.NumberFormat(LANGUAGE).format(Math.ceil(bytes / BYTES_PER_MEGABYTE))} MB`;
+  return `${new Intl.NumberFormat(LANGUAGE).format(Math.ceil(bytes / BYTES_PER_MEGABYTE))}${NO_BREAK_SPACE}MB`;
 }

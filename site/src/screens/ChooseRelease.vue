@@ -3,9 +3,11 @@
 <script setup lang="ts">
 import { ListingEnd, type Listing } from "../engine/page_engine.ts";
 import { InstallMethod, METHODS } from "../install/install_steps.ts";
+import type { KeptDownloadsState } from "../install/kept_downloads_state.ts";
 import AppIcon from "../ui/AppIcon.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import FailureNotice from "../ui/FailureNotice.vue";
+import KeptDownloadsLine from "../ui/KeptDownloadsLine.vue";
 import ReleaseHosts from "../ui/ReleaseHosts.vue";
 import { Icon } from "../ui/icons.ts";
 import ScreenFrame from "../ui/ScreenFrame.vue";
@@ -17,9 +19,11 @@ defineProps<{
   retries: number | undefined;
   zipProblem: InstallFailure | undefined;
   usbProblem: InstallFailure | undefined;
+  keptDownloads: KeptDownloadsState;
+  deletingKept: boolean;
 }>();
 const chosen = defineModel<ListedRelease | undefined>("chosen", { required: true });
-const emit = defineEmits<{ saveZip: []; flash: []; sideload: []; reload: [] }>();
+const emit = defineEmits<{ saveZip: []; flash: []; sideload: []; reload: []; deleteKept: [] }>();
 
 const unlistedReleaseNotice = (tag: string): string =>
   `No release to install matches ${tag}. Choose a release from the list below.`;
@@ -88,6 +92,10 @@ const unlistedReleaseNotice = (tag: string): string =>
 
     <FailureNotice v-if="zipProblem !== undefined" :failure="zipProblem" />
 
+    <template #note>
+      <KeptDownloadsLine :state="keptDownloads" @delete="emit('deleteKept')" />
+    </template>
+
     <template #actions>
       <button
         v-if="listing?.kind === ListingEnd.Failed"
@@ -102,7 +110,7 @@ const unlistedReleaseNotice = (tag: string): string =>
           v-if="usbProblem === undefined"
           type="button"
           :class="BUTTON_CLASS[ButtonLook.Quiet]"
-          :disabled="chosen === undefined"
+          :disabled="chosen === undefined || deletingKept"
           @click="emit('flash')"
         >
           {{ METHODS[InstallMethod.Flash].label }}
@@ -111,7 +119,7 @@ const unlistedReleaseNotice = (tag: string): string =>
           v-if="usbProblem === undefined"
           type="button"
           :class="BUTTON_CLASS[ButtonLook.Quiet]"
-          :disabled="chosen === undefined"
+          :disabled="chosen === undefined || deletingKept"
           @click="emit('sideload')"
         >
           {{ METHODS[InstallMethod.Sideload].label }}
@@ -119,7 +127,7 @@ const unlistedReleaseNotice = (tag: string): string =>
         <button
           type="button"
           :class="BUTTON_CLASS[ButtonLook.Primary]"
-          :disabled="chosen === undefined"
+          :disabled="chosen === undefined || deletingKept"
           @click="emit('saveZip')"
         >
           <AppIcon :name="Icon.Download" />

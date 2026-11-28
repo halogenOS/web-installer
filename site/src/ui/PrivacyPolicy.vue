@@ -134,13 +134,17 @@ onBeforeUnmount(() => {
 
     <h3>Storage in your browser</h3>
     <p>
-      The page stores the files that it downloads, the images that it builds and, in a browser without a save dialog,
-      the installable zip in the storage of your browser for this page, the origin private file system. This storage
-      is strictly necessary to provide the installation that you asked for, under § 25(2) No. 2 TDDDG. An
-      installation keeps the files that it downloaded and the images that it built after it ends, so that a later
-      installation does not download them again. When an installation starts, the page deletes every kept file that
-      the chosen release does not use. The page deletes a stored zip when the next zip replaces it. Clearing the
-      data of this site in your browser deletes them at any time. The page sets no cookies and stores nothing else on your device.
+      The page stores downloaded files and built images in the origin private file system, the storage of your browser
+      for this page. In a browser without a save dialog, the page also stores the installable zip there. During an adb
+      sideload, the page stores the zip in the same storage before sending it to the phone. It deletes that zip when the
+      run ends. This storage is strictly necessary to provide the run that you asked for, under § 25(2) No. 2 TDDDG. The
+      page does not delete downloaded files or built images when a run ends. When a new run starts, the page deletes
+      downloaded files and built images that the chosen release does not use. A new zip replaces the stored one when the
+      page writes it. During a run, the page stores a record: how many parts of the stock firmware archive it unpacks at
+      once. The record does not contain data about you, your phone or the release. The page deletes the record when the
+      run ends, unless the tab closes, reloads or crashes. The next run deletes the record when it ends. Clearing the
+      data of this site in your browser deletes all stored files at any time. The trash button on the release list also
+      deletes them all. The page does not set cookies or store anything else on your device.
     </p>
 
     <h3>What we do not do</h3>

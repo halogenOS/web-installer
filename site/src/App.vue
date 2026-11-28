@@ -141,10 +141,13 @@ onBeforeUnmount(flow.endSession);
           :retries="flow.listingRetries.value"
           :zip-problem="flow.zipProblem.value"
           :usb-problem="flow.usbProblem.value"
+          :kept-downloads="flow.keptDownloads.value"
+          :deleting-kept="flow.deletingKept.value"
           @save-zip="flow.saveZip"
           @flash="flow.flash"
           @sideload="flow.sideload"
           @reload="flow.start"
+          @delete-kept="flow.deleteKept"
         />
         <InstallStopped
           v-else-if="phase === Phase.Stopped && flow.failure.value !== undefined"
