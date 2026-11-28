@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::mem;
 use std::ops::Range;
 use std::rc::Rc;
@@ -187,7 +187,7 @@ impl CpuWork for PackageFilesRead {
             &missed,
             reading,
             files,
-            async |name, offset| Ok(page.file_from(name, offset)?),
+            async |name, offset| Ok(page.file_writer_from(name, offset)?),
             &|done| page.report(&progress(copied_before + done)),
         )
         .await
@@ -199,7 +199,7 @@ async fn copy_package_files<S: Write>(
     missed: &MissedBytes,
     reading: PackageReading,
     files: Vec<StockFile>,
-    sink_at: impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
+    sink_at: impl AsyncFn(&str, u64) -> Result<BufWriter<S>, ReleaseFilesError>,
     copied: &dyn Fn(u64),
 ) -> Result<PackageFilesCopy, ReleaseFilesError> {
     let source: Rc<dyn ByteSource> = part.clone();
@@ -245,7 +245,7 @@ async fn copy_package_file<S: Write>(
     missed: &MissedBytes,
     file: &StockFile,
     reading: PackageReading,
-    sink_at: &impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
+    sink_at: &impl AsyncFn(&str, u64) -> Result<BufWriter<S>, ReleaseFilesError>,
 ) -> Result<StoredRead<u64>, ReleaseFilesError> {
     let found = missed
         .resolve_read(package.find_file(file.partition.as_str(), file.path.as_str()))
@@ -260,11 +260,18 @@ async fn copy_package_file<S: Write>(
     }
     let to = file.to.stored_name().to_string();
     let mut sink = sink_at(&to, file.offset).await?;
-    match missed.resolve_read(package.copy_found_file(&found, file.sha256, &mut sink)) {
-        Ok(copied) => Ok(copied),
-        Err(CopyFileError::Sink(source)) => Err(ReleaseFilesError::store_write(&to, source)),
-        Err(CopyFileError::Package(error)) => Err(reading.failure(*error)),
-    }
+    let copied = match missed.resolve_read(package.copy_found_file(&found, file.sha256, &mut sink))
+    {
+        Ok(copied) => copied,
+        Err(CopyFileError::Sink(source)) => {
+            return Err(ReleaseFilesError::store_write(&to, source));
+        }
+        Err(CopyFileError::Package(error)) => return Err(reading.failure(*error)),
+    };
+    let _written_out: S = sink
+        .into_inner()
+        .map_err(|error| ReleaseFilesError::store_write(&to, error))?;
+    Ok(copied)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, Tsify)]
@@ -379,7 +386,7 @@ mod tests {
             &missed,
             package.package_reading(),
             files,
-            async |_name, _offset| Ok(copied.clone()),
+            async |_name, _offset| Ok(BufWriter::new(copied.clone())),
             &|_done| (),
         )
         .now_or_never()

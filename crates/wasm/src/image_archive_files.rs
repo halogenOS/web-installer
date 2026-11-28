@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::rc::Rc;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, SourceCursor, to_len};
@@ -82,7 +82,7 @@ impl JobArchive {
             image,
             partition,
             &files,
-            async |name, offset| Ok(page.file_from(name, offset)?),
+            async |name, offset| Ok(page.file_writer_from(name, offset)?),
             copied,
         )
         .await?;
@@ -135,7 +135,7 @@ pub(crate) async fn copy_partition_files<S: Write>(
     image: PackedImage,
     partition: &PartitionName,
     files: &[&StockFile],
-    sink_at: impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
+    sink_at: impl AsyncFn(&str, u64) -> Result<BufWriter<S>, ReleaseFilesError>,
     copied: &dyn Fn(u64),
 ) -> Result<u64, ReleaseFilesError> {
     let image_file_failure = |error| ReleaseFilesError::StockImageFile(Box::new(error));
@@ -156,6 +156,9 @@ pub(crate) async fn copy_partition_files<S: Write>(
                 CopyFileError::Sink(source) => ReleaseFilesError::store_write(&to, source),
                 CopyFileError::Package(error) => ReleaseFilesError::StockImageFile(error),
             })?;
+        let _written_out: S = sink
+            .into_inner()
+            .map_err(|error| ReleaseFilesError::store_write(&to, error))?;
         copied(done);
     }
     Ok(done)

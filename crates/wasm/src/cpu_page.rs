@@ -16,9 +16,10 @@ use crate::host_source::HostSource;
 use crate::progress::Progress;
 use crate::stored_files::StoredName;
 
-/// Each request that writes an image carries this many bytes, so that a 3 GiB image takes 768
-/// requests to the worker that holds the stored files instead of one for each piece of the image.
-const IMAGE_WRITE_BATCH: usize = 4 << 20;
+/// Each request that writes a stored file carries up to this many bytes, so that a 3 GiB image
+/// takes 768 requests to the worker that holds the stored files instead of one for each piece of
+/// the image, and a stock file takes one request instead of one for each piece of its body.
+const STORED_WRITE_BATCH: usize = 4 << 20;
 
 #[wasm_bindgen]
 extern "C" {
@@ -69,16 +70,20 @@ impl CpuStorage {
         })
     }
 
-    pub(crate) fn file_from(&self, name: &str, offset: u64) -> Result<HostSink, HostFailure> {
-        HostSink::open(self.0.file_from(name, page_number(offset)?)?)
+    pub(crate) fn file_writer_from(
+        &self,
+        name: &str,
+        offset: u64,
+    ) -> Result<BufWriter<HostSink>, HostFailure> {
+        let file = HostSink::open(self.0.file_from(name, page_number(offset)?)?)?;
+        Ok(BufWriter::with_capacity(STORED_WRITE_BATCH, file))
     }
 
     pub(crate) fn image_writer(
         &self,
         partition: &PartitionName,
     ) -> Result<BufWriter<HostSink>, HostFailure> {
-        let image = self.file_from(&StoredName::Image(partition).to_string(), 0)?;
-        Ok(BufWriter::with_capacity(IMAGE_WRITE_BATCH, image))
+        self.file_writer_from(&StoredName::Image(partition).to_string(), 0)
     }
 
     pub(crate) fn report(&self, progress: &Progress<'_>) {

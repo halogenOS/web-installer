@@ -55,7 +55,7 @@ impl ByteSource for PackedImage {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Cursor, Write};
+    use std::io::{self, BufWriter, Cursor, Write};
     use std::rc::Rc;
 
     use byte_io::MemorySource;
@@ -184,10 +184,10 @@ mod tests {
             &"vendor".parse().unwrap(),
             &stock_files.iter().collect::<Vec<_>>(),
             async |_, at| {
-                Ok(StoreSink {
+                Ok(BufWriter::new(StoreSink {
                     store: &store,
                     at: usize::try_from(at).unwrap(),
-                })
+                }))
             },
             &|done| reports.borrow_mut().push(done),
         )
@@ -308,10 +308,10 @@ mod tests {
             &stock_files.iter().collect::<Vec<_>>(),
             async |to: &str, at| {
                 copied_to.borrow_mut().push(to.to_owned());
-                Ok(StoreSink {
+                Ok(BufWriter::new(StoreSink {
                     store: &store,
                     at: usize::try_from(at).unwrap(),
-                })
+                }))
             },
             &|_| {},
         )
