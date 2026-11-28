@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ChunkOperationKind, JobOutcomeKind, NextStepKind, Stage } from "../wasm/contract_constants.ts";
+import { ChunkOperationKind, JobOutcomeKind, NextStepKind, ReadFault, Stage } from "../wasm/contract_constants.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, readCpuTask } from "./cpu_messages.ts";
 
 test("a chunk to compress is read with a kind of chunk operation and its bytes", () => {
@@ -38,7 +38,7 @@ test("a reply of a processor worker is read with the fields of its kind", () => 
     { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null } },
     {
       kind: CpuReplyKind.JobDone,
-      reply: { kind: JobOutcomeKind.Refused, failure: { cause: "The disk is full.", next_step: { kind: NextStepKind.FreeStorage } } },
+      reply: { kind: JobOutcomeKind.Refused, failure: { cause: "The disk is full.", next_step: { kind: NextStepKind.FreeStorage }, read_fault: ReadFault.Other } },
     },
     { kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is too large." },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, partition: "vendor", done: 1, total: 4 } },

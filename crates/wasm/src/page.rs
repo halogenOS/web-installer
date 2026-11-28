@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::fmt;
-use std::io;
+use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::ops::Deref;
 
@@ -21,6 +21,7 @@ use crate::cpu_job_run::{AbortController, CpuJobRun};
 use crate::file_digest::FileDigest;
 use crate::host::{HostFailure, page_number};
 use crate::host_link::PageLink;
+use crate::host_sink::HostSink;
 use crate::host_source::HostSource;
 use crate::number::integer_of;
 use crate::progress::Progress;
@@ -335,6 +336,11 @@ impl Storage {
 
     pub(crate) fn file_from(&self, name: &str, offset: u64) -> Result<JsValue, HostFailure> {
         Ok(self.0.file_from(name, page_number(offset)?)?)
+    }
+
+    /// Writes the bytes that the page took for the stored file `name` to storage.
+    pub(crate) fn flush_file(&self, name: &str) -> io::Result<()> {
+        HostSink::open(self.file_from(name, 0)?)?.flush()
     }
 
     pub(crate) async fn sealed_file(&self, name: &str) -> Result<JsValue, HostFailure> {

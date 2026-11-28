@@ -222,7 +222,7 @@ impl<W: Write> Write for WrittenDigest<W> {
 mod tests {
     use super::*;
     use crate::filled_ranges::StoredLayout;
-    use crate::stock_part_doubles::{STORED, archive_bytes, ranged_part};
+    use crate::stock_part_doubles::{STORED_PART, archive_bytes, ranged_part};
 
     #[test]
     fn a_job_reads_a_ranged_part_by_its_stored_name_while_the_engine_worker_still_fills_it() {
@@ -235,7 +235,7 @@ mod tests {
         let parts = archive.job_parts();
 
         assert!(
-            matches!(&parts[..], [JobFile::Filling { name }] if name == STORED),
+            matches!(&parts[..], [JobFile::Filling { name }] if *name == STORED_PART.to_string()),
             "{:?}",
             parts.iter().map(JobFile::name).collect::<Vec<_>>()
         );

@@ -84,12 +84,33 @@ pub(crate) enum ReleaseFilesError {
         sha256: Sha256Digest,
     },
     OnCpu(CpuFailure),
+    /// A failure that found differing bytes in stores that held bytes of an earlier run, whose
+    /// records the run dropped.
+    HeldBytesDiffer(Box<ReleaseFilesError>),
+    /// A failure that found differing bytes in stores, one of whose records cannot be removed.
+    RecordNotDropped {
+        failure: Box<ReleaseFilesError>,
+        record: String,
+        removal: HostFailure,
+    },
+}
+
+/// What a failure tells of the stored bytes that it read.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Tsify)]
+pub(crate) enum ReadFault {
+    /// The bytes cannot be read, and may be read on another try.
+    Unreadable,
+    /// The bytes differ from those that the release lists, and read the same on another try.
+    BytesDiffer,
+    /// The failure did not come from the bytes read.
+    Other,
 }
 
 #[derive(Debug, Deserialize, Serialize, Tsify)]
 pub(crate) struct CpuFailure {
     cause: String,
     next_step: NextStep,
+    read_fault: ReadFault,
 }
 
 impl CpuFailure {
@@ -97,6 +118,7 @@ impl CpuFailure {
         Self {
             cause: cause_sentence(failure),
             next_step: failure.next(),
+            read_fault: failure.read_fault(),
         }
     }
 }
@@ -179,8 +201,8 @@ impl PackageReading {
         }
     }
 
-    fn next_step(self, error: &PackageError) -> NextStep {
-        match (self, is_unreadable(error)) {
+    fn next_step(self, fault: ReadFault) -> NextStep {
+        match (self, fault == ReadFault::Unreadable) {
             (Self::Address, true) => NextStep::Reload,
             (Self::Address, false) => NextStep::ReportText,
             (Self::PickedFile, true) => NextStep::ChooseSamePackage,
@@ -219,6 +241,33 @@ impl ReleaseFilesError {
         self.next().text()
     }
 
+    pub(crate) fn read_fault(&self) -> ReadFault {
+        match self {
+            Self::OnCpu(failure) => failure.read_fault,
+            Self::ImageArchive(source) => archive_fault(source),
+            Self::StockPackage { source, .. } | Self::StockImageFile(source) => {
+                content_fault(&**source)
+            }
+            Self::Build { source, .. } => build_fault(source),
+            Self::Stored(_) => ReadFault::Unreadable,
+            Self::FileDiffers(_) | Self::ImageDiffers { .. } | Self::HeldBytesDiffer(_) => {
+                ReadFault::BytesDiffer
+            }
+            Self::RecordNotDropped { failure, .. } => failure.read_fault(),
+            Self::Page(_)
+            | Self::ReleasesFetch { .. }
+            | Self::ReleasesUnreadable { .. }
+            | Self::ReleaseMissing
+            | Self::AssetMissing { .. }
+            | Self::Release { .. }
+            | Self::Fetch { .. }
+            | Self::PickedRead { .. }
+            | Self::RangeEndedEarly(_)
+            | Self::StoreWrite { .. }
+            | Self::FileNotInStore { .. } => ReadFault::Other,
+        }
+    }
+
     fn next(&self) -> NextStep {
         match self {
             Self::OnCpu(failure) => failure.next_step.clone(),
@@ -230,16 +279,19 @@ impl ReleaseFilesError {
             | Self::Stored(_)
             | Self::StoreWrite { .. }
             | Self::ReleasesFetch { .. }
-            | Self::RangeEndedEarly(_) => NextStep::Reload,
+            | Self::RangeEndedEarly(_)
+            | Self::HeldBytesDiffer(_)
+            | Self::RecordNotDropped { .. } => NextStep::Reload,
             Self::ReleaseMissing => NextStep::ChooseReleaseAgain,
-            Self::StockPackage { reading, source } => reading.next_step(source),
+            Self::StockPackage { reading, .. } => reading.next_step(self.read_fault()),
             Self::PickedRead { source, .. } if PickReadFault::of_fixable(source).is_some() => {
                 NextStep::ChooseSameFile
             }
-            Self::ImageArchive(source) if matches!(**source, ArchiveError::Read(_)) => {
+            Self::ImageArchive(_) | Self::StockImageFile(_)
+                if self.read_fault() == ReadFault::Unreadable =>
+            {
                 NextStep::Reload
             }
-            Self::StockImageFile(source) if is_unreadable(&**source) => NextStep::Reload,
             Self::PickedRead { .. } | Self::Build { .. } | Self::FileNotInStore { .. } => {
                 NextStep::ReportDefect
             }
@@ -336,7 +388,71 @@ impl fmt::Display for ReleaseFilesError {
                  the stored files of the image lack"
             ),
             Self::OnCpu(failure) => f.write_str(&failure.cause),
+            Self::HeldBytesDiffer(failure) => write!(
+                f,
+                "{} The installer dropped the pieces that it stored on an earlier try",
+                cause_sentence(failure)
+            ),
+            Self::RecordNotDropped {
+                failure,
+                record,
+                removal,
+            } => write!(
+                f,
+                "{} The stored file {record} that lists the stored pieces cannot be removed: \
+                 {removal}",
+                cause_sentence(failure)
+            ),
         }
+    }
+}
+
+/// What a failure to read a stock package or a stock file tells of the bytes: a failure that
+/// came from a read finds them unreadable, any other one finds them differing.
+fn content_fault(error: &(dyn Error + 'static)) -> ReadFault {
+    if is_unreadable(error) {
+        ReadFault::Unreadable
+    } else {
+        ReadFault::BytesDiffer
+    }
+}
+
+fn archive_fault(error: &ArchiveError) -> ReadFault {
+    match error {
+        ArchiveError::Read(_)
+        | ArchiveError::Open(sevenz_rust2::Error::Io(..) | sevenz_rust2::Error::FileOpen(..)) => {
+            ReadFault::Unreadable
+        }
+        ArchiveError::Write(_) => ReadFault::Other,
+        ArchiveError::Open(_)
+        | ArchiveError::CoderUndecodable { .. }
+        | ArchiveError::ImageMissing { .. }
+        | ArchiveError::Data(_)
+        | ArchiveError::ChunkHeader { .. }
+        | ArchiveError::ImageDiffers { .. }
+        | ArchiveError::NoDecoderStart { .. } => ReadFault::BytesDiffer,
+    }
+}
+
+fn build_fault(error: &ImageBuildError) -> ReadFault {
+    match error {
+        ImageBuildError::StockFixup { .. }
+        | ImageBuildError::DexImport { .. }
+        | ImageBuildError::AppImport { .. }
+        | ImageBuildError::SignatureCut { .. }
+        | ImageBuildError::Edit { .. }
+        | ImageBuildError::SparseHeaders(_)
+        | ImageBuildError::SizeDiffers { .. }
+        | ImageBuildError::Recompressed { .. }
+        | ImageBuildError::PlaceTaken { .. }
+        | ImageBuildError::RunNotAtQueueHead { .. } => content_fault(error),
+        ImageBuildError::OpenImage(_)
+        | ImageBuildError::StoredFile { .. }
+        | ImageBuildError::Content { .. }
+        | ImageBuildError::ReadFreeBytes(_) => ReadFault::Unreadable,
+        ImageBuildError::NotRegularFile { .. }
+        | ImageBuildError::Compress { .. }
+        | ImageBuildError::Output(_) => ReadFault::Other,
     }
 }
 
@@ -352,6 +468,8 @@ impl Error for ReleaseFilesError {
             Self::StockPackage { source, .. } | Self::StockImageFile(source) => Some(source),
             Self::ImageArchive(source) => Some(source),
             Self::Build { source, .. } => Some(source),
+            Self::HeldBytesDiffer(failure) => Some(&**failure),
+            Self::RecordNotDropped { removal, .. } => Some(removal),
             Self::Fetch { .. }
             | Self::RangeEndedEarly(_)
             | Self::ReleasesFetch { .. }
@@ -440,5 +558,72 @@ mod tests {
 
         assert_eq!(broken.next_step(), REPORT_DEFECT);
         assert_eq!(unreadable.next_step(), NextStep::ChooseSameFile.text());
+    }
+
+    #[test]
+    fn an_image_built_from_differing_bytes_finds_them_also_once_it_crossed_from_a_cpu_job() {
+        let differs = ReleaseFilesError::ImageDiffers {
+            partition: "vendor".parse().unwrap(),
+            listed: Sha256Digest::of(b"listed"),
+            found: Sha256Digest::of(b"found"),
+        };
+
+        assert_eq!(differs.read_fault(), ReadFault::BytesDiffer);
+        assert_eq!(
+            ReleaseFilesError::OnCpu(CpuFailure::of(&differs)).read_fault(),
+            ReadFault::BytesDiffer
+        );
+    }
+
+    #[test]
+    fn a_lost_connection_or_a_full_storage_finds_no_differing_bytes() {
+        let lost = ReleaseFilesError::Fetch {
+            file: RemoteFile::Stock("https://stock.example/firmware.7z".parse().unwrap()),
+            failure: TransferFailure::Connection,
+        };
+        let full = ReleaseFilesError::store_write(
+            "stock-0-part-0.7z",
+            HostFailure::storage_full("No space available for this operation."),
+        );
+
+        assert_eq!(lost.read_fault(), ReadFault::Other);
+        assert_eq!(full.read_fault(), ReadFault::Other);
+        assert_eq!(
+            ReleaseFilesError::OnCpu(CpuFailure::of(&full)).read_fault(),
+            ReadFault::Other
+        );
+    }
+
+    #[test]
+    fn an_image_build_that_cannot_write_or_read_its_bytes_finds_no_differing_bytes() {
+        let build = |source| ReleaseFilesError::Build {
+            partition: "vendor".parse().unwrap(),
+            source,
+        };
+        let full = build(ImageBuildError::Output(
+            HostFailure::storage_full("No space available for this operation.").into(),
+        ));
+        let unreadable = build(ImageBuildError::ReadFreeBytes(SourceError::BodyChanged));
+
+        assert_eq!(
+            ReleaseFilesError::OnCpu(CpuFailure::of(&full)).read_fault(),
+            ReadFault::Other
+        );
+        assert_eq!(
+            ReleaseFilesError::OnCpu(CpuFailure::of(&unreadable)).read_fault(),
+            ReadFault::Unreadable
+        );
+    }
+
+    #[test]
+    fn an_archive_whose_parts_cannot_be_read_finds_no_differing_bytes() {
+        let open = ReleaseFilesError::from(ArchiveError::Open(sevenz_rust2::Error::Io(
+            io::Error::other("the stored part cannot be read"),
+            "".into(),
+        )));
+        let damaged = ReleaseFilesError::from(ArchiveError::ChunkHeader { offset: 32 });
+
+        assert_eq!(open.read_fault(), ReadFault::Unreadable);
+        assert_eq!(damaged.read_fault(), ReadFault::BytesDiffer);
     }
 }

@@ -9,16 +9,19 @@ use std::rc::Rc;
 use byte_io::{ByteSource, READ_PIECE_LEN, clamp_len, to_len};
 use futures_util::future::try_join_all;
 use image_archive::ForwardWalk;
-use release::{SourceIndex, StockPackageAddress};
+use release::{SourceIndex, StockPackage, StockPackageAddress};
 use serde::{Deserialize, Serialize};
+use sha256::Sha256Digest;
 use tsify::Tsify;
 
 use crate::arrived_bytes::ArrivedBytes;
+use crate::claim_record::ClaimRecord;
 use crate::cpu_job::JobFile;
 use crate::cpu_page::CpuStorage;
-use crate::filled_ranges::{FillAt, FillClaim, FilledRanges};
+use crate::filled_ranges::{FillAt, FillClaim, FilledRanges, StoredLayout};
 use crate::firmware_source::FirmwareSource;
 use crate::host::HostFailure;
+use crate::kept_stores::{KeptStores, StoreRecord, drop_records_on_difference};
 use crate::page::{RangeDownloadTarget, Storage, Transfer};
 use crate::picked_files::Picked;
 use crate::progress::{BlockDownload, BlockEdge, Progress};
@@ -26,7 +29,7 @@ use crate::range_arrival::{RangeArrival, RangeEnd};
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::remote_file::RemoteFile;
 use crate::stored_files::{StoredName, create_stored_file};
-use crate::stored_pieces::StoredPieces;
+use crate::stored_pieces::{StoredPiece, StoredPieces};
 use crate::stored_reads::{MissedBytes, PartiallyStoredPart, merge_ranges};
 
 pub(crate) enum StockPart {
@@ -43,6 +46,23 @@ pub(crate) struct PartDownload {
     pub(crate) stored_name: String,
     pub(crate) stored: Rc<dyn ByteSource>,
     pub(crate) filled: FilledRanges,
+    pub(crate) record: Rc<StoreRecord<StoredPiece>>,
+}
+
+/// The listed part whose bytes a stored part holds, which names the content of its record.
+#[derive(Deserialize, PartialEq, Serialize)]
+struct ListedPart {
+    sha256: Sha256Digest,
+    size: u64,
+}
+
+impl ListedPart {
+    fn of(package: &StockPackage) -> Self {
+        Self {
+            sha256: package.sha256,
+            size: package.size,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Tsify)]
@@ -78,32 +98,42 @@ impl fmt::Display for RangeEndedEarly {
 impl StockPart {
     pub(crate) async fn open(
         storage: &Storage,
+        kept: &KeptStores,
         picked: Option<&Picked>,
         firmware: FirmwareSource<'_>,
         source: SourceIndex,
         part: usize,
     ) -> Result<Self, ReleaseFilesError> {
+        let name = StoredName::StockPart {
+            source,
+            part,
+            firmware,
+        };
         if let Some(picked) = picked {
+            kept.remove(storage, name).await?;
             return Ok(Self::Picked {
                 bytes: Rc::clone(&picked.bytes),
                 file: picked.job_file(),
             });
         }
-        let stored_name = StoredName::StockPart {
-            source,
-            part,
-            firmware,
-        }
-        .to_string();
+        let stored_name = name.to_string();
         let package = &firmware.parts()[part];
-        let layout = firmware.stored_layout();
+        let recorded = kept.record_of(storage, name, ListedPart::of(package));
+        let (layout, held) = kept_part(
+            recorded.recorded_slices().to_vec(),
+            firmware.stored_layout(),
+            recorded.stored_len(),
+            package.size,
+        );
         create_stored_file(storage, &stored_name, layout.created_len(package.size)).await?;
+        let record = recorded.restart(storage, held.pieces()).await?;
         Ok(Self::Ranged(PartDownload {
             address: package.address.clone(),
             len: package.size,
             stored: Rc::new(storage.open_stored(&stored_name)?),
             stored_name,
-            filled: FilledRanges::new(layout),
+            filled: FilledRanges::new(layout, held),
+            record: Rc::new(record),
         }))
     }
 
@@ -143,6 +173,13 @@ impl StockPart {
                 Self::Picked { bytes, .. } => StoredPieces::whole(bytes.len()),
                 Self::Ranged(download) => download.filled.held(),
             },
+        }
+    }
+
+    fn record(&self) -> Option<&StoreRecord<StoredPiece>> {
+        match self {
+            Self::Picked { .. } => None,
+            Self::Ranged(download) => Some(&download.record),
         }
     }
 
@@ -228,12 +265,14 @@ impl PartDownload {
             length: range.end - range.start,
             stored_at: claim.stored_at(),
         };
-        let arrival = RangeArrival::new(claim, arrived.file(range.end - range.start), walk);
+        let record = ClaimRecord::new(Rc::clone(&self.record), &claim, self.len);
+        let arrival = RangeArrival::new(claim, arrived.file(range.end - range.start), walk, record);
         let file = RemoteFile::Stock(self.address.clone());
         let transfer = storage
             .start_range_download(self.address.as_str(), &target, &arrival)?
             .end()
             .await?;
+        arrival.record_taken()?;
         match transfer {
             Transfer::Failed { failure } => Err(ReleaseFilesError::Fetch { file, failure }),
             Transfer::Received { value: stored } => match arrival.end()? {
@@ -266,6 +305,30 @@ impl JobPart {
             missed,
         ))
     }
+}
+
+/// The layout of a stored part of `part_len` bytes and the bytes that it keeps: those that its
+/// record lists, when the kept stored file of `stored_len` bytes holds them. Otherwise the part
+/// starts over in a new stored file.
+fn kept_part(
+    recorded: Vec<StoredPiece>,
+    new: StoredLayout,
+    stored_len: Option<u64>,
+    part_len: u64,
+) -> (StoredLayout, StoredPieces) {
+    StoredPieces::joined_from_record(recorded)
+        .ok()
+        .and_then(|held| Some((new.kept(stored_len?, part_len, &held)?, held)))
+        .unwrap_or((new, StoredPieces::default()))
+}
+
+/// Passes on `result`, after dropping the records of `parts` when it finds that their stored bytes
+/// differ from the release.
+pub(crate) async fn drop_part_records_on_difference<T>(
+    parts: &[StockPart],
+    result: Result<T, ReleaseFilesError>,
+) -> Result<T, ReleaseFilesError> {
+    drop_records_on_difference(parts.iter().filter_map(StockPart::record), result).await
 }
 
 pub(crate) async fn fill_parts(
@@ -349,4 +412,88 @@ pub(crate) fn part_starts(parts: &[StockPart]) -> impl Iterator<Item = (&StockPa
         *part_start += part.len();
         Some((part, start))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PART_LEN: u64 = 1000;
+
+    fn piece(part: Range<u64>, stored_at: u64) -> StoredPiece {
+        StoredPiece { part, stored_at }
+    }
+
+    #[test]
+    fn a_stored_part_of_the_listed_length_keeps_the_pieces_its_record_lists() {
+        let recorded = vec![piece(600..900, 600), piece(0..100, 0)];
+
+        let (layout, held) = kept_part(
+            recorded,
+            StoredLayout::AtPartOffsets,
+            Some(PART_LEN),
+            PART_LEN,
+        );
+
+        assert!(matches!(layout, StoredLayout::AtPartOffsets));
+        assert_eq!(held.missing_from(0..PART_LEN), [100..600, 900..PART_LEN]);
+    }
+
+    #[test]
+    fn a_part_stored_in_arrival_order_places_new_ranges_after_its_stored_file() {
+        let recorded = vec![piece(500..600, 0), piece(0..50, 100)];
+
+        let (layout, _) = kept_part(
+            recorded,
+            StoredLayout::InArrivalOrder { end: 0 },
+            Some(200),
+            PART_LEN,
+        );
+
+        assert_eq!(layout.created_len(PART_LEN), 200);
+    }
+
+    #[test]
+    fn a_stored_part_that_is_gone_starts_over_with_its_record_dropped() {
+        for new in [
+            StoredLayout::AtPartOffsets,
+            StoredLayout::InArrivalOrder { end: 0 },
+        ] {
+            let (layout, held) = kept_part(vec![piece(0..100, 0)], new, None, PART_LEN);
+
+            let whole = 0..PART_LEN;
+            assert_eq!(layout.created_len(PART_LEN), new.created_len(PART_LEN));
+            assert_eq!(held.missing_from(0..PART_LEN), [whole]);
+        }
+    }
+
+    #[test]
+    fn a_record_of_pieces_that_overlap_starts_the_part_over() {
+        let recorded = vec![piece(0..100, 0), piece(50..150, 50)];
+
+        let (_, held) = kept_part(
+            recorded,
+            StoredLayout::AtPartOffsets,
+            Some(PART_LEN),
+            PART_LEN,
+        );
+
+        let whole = 0..PART_LEN;
+        assert_eq!(held.missing_from(0..PART_LEN), [whole]);
+    }
+
+    #[test]
+    fn a_part_stored_at_its_offsets_starts_over_when_its_record_places_a_piece_elsewhere() {
+        let recorded = vec![piece(0..100, 0), piece(200..300, 100)];
+
+        let (_, held) = kept_part(
+            recorded,
+            StoredLayout::AtPartOffsets,
+            Some(PART_LEN),
+            PART_LEN,
+        );
+
+        let whole = 0..PART_LEN;
+        assert_eq!(held.missing_from(0..PART_LEN), [whole]);
+    }
 }

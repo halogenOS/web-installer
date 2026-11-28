@@ -22,6 +22,7 @@ release = { workspace = true, features = ["tsify"] }
 serde.workspace = true
 serde-wasm-bindgen.workspace = true
 serde_json.workspace = true
+sevenz-rust2.workspace = true
 sha256.workspace = true
 stock-package.workspace = true
 transfer-retry = { workspace = true, features = ["tsify"] }

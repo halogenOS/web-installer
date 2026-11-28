@@ -36,6 +36,18 @@ impl StoredLayout {
         }
     }
 
+    /// The layout of a kept stored file of `stored_len` bytes that holds `held` of a part of
+    /// `part_len` bytes, unless the file cannot hold them.
+    pub(crate) fn kept(self, stored_len: u64, part_len: u64, held: &StoredPieces) -> Option<Self> {
+        let fits = held.part_end() <= part_len && held.stored_end() <= stored_len;
+        match self {
+            Self::AtPartOffsets => {
+                (fits && stored_len == part_len && held.lie_at_part_offsets()).then_some(self)
+            }
+            Self::InArrivalOrder { .. } => fits.then_some(Self::InArrivalOrder { end: stored_len }),
+        }
+    }
+
     fn place(&mut self, claim: &Range<u64>) -> u64 {
         match self {
             Self::AtPartOffsets => claim.start,
@@ -64,9 +76,9 @@ pub(crate) struct FillClaim {
 }
 
 impl FilledRanges {
-    pub(crate) fn new(layout: StoredLayout) -> Self {
+    pub(crate) fn new(layout: StoredLayout, held: StoredPieces) -> Self {
         Self(Rc::new(RefCell::new(PartFill {
-            held: StoredPieces::default(),
+            held,
             claimed: Vec::new(),
             layout,
             waiting: Vec::new(),
@@ -165,6 +177,10 @@ mod tests {
 
     use super::*;
 
+    fn ranges(layout: StoredLayout) -> FilledRanges {
+        FilledRanges::new(layout, StoredPieces::default())
+    }
+
     fn claim(ranges: &FilledRanges, at: u64, end: u64) -> FillClaim {
         match ranges.at(at, end).now_or_never() {
             Some(FillAt::Unclaimed(claim)) => claim,
@@ -174,7 +190,7 @@ mod tests {
 
     #[test]
     fn a_read_takes_filled_bytes_waits_for_claimed_ones_and_claims_the_rest() {
-        let ranges = FilledRanges::new(StoredLayout::AtPartOffsets);
+        let ranges = ranges(StoredLayout::AtPartOffsets);
         let first = claim(&ranges, 0, 100);
         first.fill(0, 40);
 
@@ -191,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_claim_ends_where_bytes_that_others_fill_or_filled_start() {
-        let ranges = FilledRanges::new(StoredLayout::AtPartOffsets);
+        let ranges = ranges(StoredLayout::AtPartOffsets);
         let later = claim(&ranges, 60, 100);
         later.fill(0, 10);
         assert_eq!(claim(&ranges, 0, 100).range(), 0..60);
@@ -201,7 +217,7 @@ mod tests {
 
     #[test]
     fn filled_bytes_that_meet_join_into_one_range() {
-        let ranges = FilledRanges::new(StoredLayout::AtPartOffsets);
+        let ranges = ranges(StoredLayout::AtPartOffsets);
         let whole = claim(&ranges, 0, 30);
         whole.fill(20, 10);
         whole.fill(0, 10);
@@ -214,7 +230,7 @@ mod tests {
 
     #[test]
     fn claims_in_arrival_order_are_stored_one_after_another() {
-        let ranges = FilledRanges::new(StoredLayout::InArrivalOrder { end: 0 });
+        let ranges = ranges(StoredLayout::InArrivalOrder { end: 0 });
         let late = claim(&ranges, 900, 1000);
         let early = claim(&ranges, 100, 150);
         early.fill(0, 50);

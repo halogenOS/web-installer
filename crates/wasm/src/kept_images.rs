@@ -3,16 +3,15 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::iter;
 use std::rc::Rc;
 
-use byte_io::{ByteSource, READ_PIECE_LEN, Scratch, SourceBody};
+use byte_io::{READ_PIECE_LEN, Scratch, SourceBody};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 
-use crate::host_sink::HostSink;
-use crate::page::{KeptFile, Storage};
+use crate::kept_stores::{KeptStores, start_record_name, write_record_anew};
+use crate::page::Storage;
 use crate::release_files_failure::ReleaseFilesError;
 use crate::remote_file::RemoteFile;
 use crate::stored_files::{Destination, StoredFileUnreadable, StoredName, create_stored_file};
@@ -64,31 +63,23 @@ struct ImageStartRecord {
     address: String,
 }
 
-/// Removes every stored file of an earlier run except the images this run asks for and their start
-/// records, and checks the bytes of each kept image, since a run may store bytes before it finds
-/// that they differ.
-pub(crate) async fn keep_stored_images(
+/// Removes every stored file of an earlier run except the images and the stores this run asks
+/// for, with their records, and checks the bytes of each kept image, since a run may store bytes
+/// before it finds that they differ.
+pub(crate) async fn keep_stored_files(
     storage: &Storage,
     images: &[Destination<'_>],
-) -> Result<KeptImages, ReleaseFilesError> {
-    let names = images
-        .iter()
-        .flat_map(|image| {
-            [
-                image.name.to_string(),
-                StoredName::StartRecord(&image.name).to_string(),
-            ]
-        })
-        .collect();
-    let kept = storage.keep_files(names).await?;
+    stores: &[StoredName<'_>],
+) -> Result<(KeptImages, KeptStores), ReleaseFilesError> {
+    let kept = KeptStores::keep(storage, images, stores).await?;
     let mut kept_images = BTreeMap::new();
     for image in images {
-        let name = image.name.to_string();
-        let Some(file) = kept.iter().find(|file| file.name == name) else {
+        let Some(file) = kept.get(image.name) else {
             continue;
         };
-        let state = match stored_image_use(file.size, image.size) {
-            StoredImageUse::Continue(len) => recorded_address(storage, &kept, image)?
+        let name = image.name.to_string();
+        let state = match stored_image_use(file.len, image.size) {
+            StoredImageUse::Continue(len) => recorded_address(file.read_record(storage), image)
                 .map(|address| KeptImage::Started { len, address }),
             StoredImageUse::CheckDigest => {
                 (stored_digest(storage, &name)? == image.sha256).then_some(KeptImage::Complete)
@@ -97,7 +88,7 @@ pub(crate) async fn keep_stored_images(
         };
         kept_images.extend(state.map(|state| (name, state)));
     }
-    Ok(KeptImages(kept_images))
+    Ok((KeptImages(kept_images), kept))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -117,25 +108,13 @@ fn stored_image_use(stored_len: u64, listed_len: u64) -> StoredImageUse {
     }
 }
 
-/// The address that the start record of `image` names, when the record belongs to the listed
-/// image. A record of another image, or one that this version cannot read, names none.
-fn recorded_address(
-    storage: &Storage,
-    kept: &[KeptFile],
-    image: &Destination<'_>,
-) -> Result<Option<String>, ReleaseFilesError> {
-    let name = StoredName::StartRecord(&image.name).to_string();
-    if !kept.iter().any(|file| file.name == name) {
-        return Ok(None);
-    }
-    let record = storage.open_stored(&name)?;
-    let bytes = record
-        .read_up_to(0, record.len())
-        .map_err(|source| StoredFileUnreadable { name, source })?;
-    Ok(serde_json::from_slice::<ImageStartRecord>(&bytes)
+/// The address that the start record `record` of `image` names, when the record belongs to the
+/// listed image. A record of another image, or one that this version cannot read, names none.
+fn recorded_address(record: Option<Vec<u8>>, image: &Destination<'_>) -> Option<String> {
+    serde_json::from_slice::<ImageStartRecord>(&record?)
         .ok()
         .filter(|record| record.sha256 == image.sha256)
-        .map(|record| record.address))
+        .map(|record| record.address)
 }
 
 /// Gives the stored image of `to` the first `len` bytes that it keeps, and records `file` as the
@@ -147,17 +126,12 @@ pub(crate) async fn prepare_stored_image(
     file: &RemoteFile,
 ) -> Result<(), ReleaseFilesError> {
     create_stored_file(storage, &to.name.to_string(), len).await?;
-    let name = StoredName::StartRecord(&to.name).to_string();
     let record = serde_json::to_vec(&ImageStartRecord {
         sha256: to.sha256,
         address: file.address(),
     })
     .expect("serde_json writes a digest and a text");
-    create_stored_file(storage, &name, 0).await?;
-    let mut sink = HostSink::open(storage.file_from(&name, 0)?)?;
-    sink.write_all(&record)
-        .and_then(|()| sink.flush())
-        .map_err(|source| ReleaseFilesError::store_write(&name, source))
+    write_record_anew(storage, &start_record_name(to.name), &record).await
 }
 
 fn stored_digest(storage: &Storage, name: &str) -> Result<Sha256Digest, ReleaseFilesError> {

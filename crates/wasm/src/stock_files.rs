@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::slice;
 
 use byte_io::ByteSource;
-use release::{ImagePath, PartitionName, SourceIndex};
+use release::{Image, ImagePath, PartitionName, SourceIndex};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use stock_package::{CopyFileError, PackageFiles};
@@ -19,13 +19,14 @@ use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
 use crate::firmware_source::FirmwareSource;
 use crate::image_archive_files::{JobArchive, StockArchive, WrittenBytes};
+use crate::kept_stores::KeptStores;
 use crate::page::Storage;
 use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::reset_decode::{ArchiveDecode, DecodeStart};
 use crate::stock_firmware_picks::PickedParts;
 use crate::stored_files::{StockFileStore, StoredName, create_stored_file};
-use crate::stored_parts::{JobPart, StockPart, fill_parts};
+use crate::stored_parts::{JobPart, StockPart, drop_part_records_on_difference, fill_parts};
 use crate::stored_reads::{
     MissedBytes, PartiallyStoredPart, StoredRead, merge_ranges, read_in_rounds,
 };
@@ -37,16 +38,17 @@ pub(crate) enum OpenedFirmware {
 
 pub(crate) async fn open_stock_firmware(
     storage: &Storage,
+    kept: &KeptStores,
     index: SourceIndex,
     source: FirmwareSource<'_>,
     picked: &PickedParts,
 ) -> Result<OpenedFirmware, ReleaseFilesError> {
     Ok(match source {
         FirmwareSource::OtaPackage(_) => OpenedFirmware::OtaPackage(
-            StockPart::open(storage, picked.part(0), source, index, 0).await?,
+            StockPart::open(storage, kept, picked.part(0), source, index, 0).await?,
         ),
         FirmwareSource::ImageArchive(_) => OpenedFirmware::ImageArchive(Box::new(
-            open_image_archive(storage, index, source, picked).await?,
+            open_image_archive(storage, kept, index, source, picked).await?,
         )),
     })
 }
@@ -58,30 +60,60 @@ impl OpenedFirmware {
         built: &PartitionName,
         stock_files: &[StockFile],
     ) -> Result<(), ReleaseFilesError> {
-        match self {
+        let read = match self {
             Self::OtaPackage(package) => {
                 read_package_files(storage, package, built, stock_files).await
             }
             Self::ImageArchive(archive) => {
                 read_archive_files(storage, archive, built, stock_files).await
             }
-        }
+        };
+        drop_part_records_on_difference(self.parts(), read).await
     }
 
+    /// Unpacks the stock image of `stock_partition` into the stored image of `partition`, which
+    /// the release lists as `image`.
     pub(crate) async fn unpack_image(
         &self,
         storage: &Storage,
         partition: &PartitionName,
         stock_partition: &PartitionName,
-    ) -> Result<WrittenBytes, ReleaseFilesError> {
+        image: &Image,
+    ) -> Result<(), ReleaseFilesError> {
         let Self::ImageArchive(archive) = self else {
             unreachable!("Release::new accepts whole images only from image archives")
         };
-        let name = StoredName::Image(partition).to_string();
-        let len = archive.archive.image_len(stock_partition.as_str())?;
-        create_stored_file(storage, &name, len).await?;
-        unpack_from_ranges(storage, archive, stock_partition, partition).await
+        let unpacked = unpack_listed_image(storage, archive, partition, stock_partition, image);
+        drop_part_records_on_difference(&archive.parts, unpacked.await).await
     }
+
+    fn parts(&self) -> &[StockPart] {
+        match self {
+            Self::OtaPackage(package) => slice::from_ref(package),
+            Self::ImageArchive(archive) => &archive.parts,
+        }
+    }
+}
+
+async fn unpack_listed_image(
+    storage: &Storage,
+    archive: &StockArchive,
+    partition: &PartitionName,
+    stock_partition: &PartitionName,
+    image: &Image,
+) -> Result<(), ReleaseFilesError> {
+    let name = StoredName::Image(partition).to_string();
+    let len = archive.archive.image_len(stock_partition.as_str())?;
+    create_stored_file(storage, &name, len).await?;
+    let written = unpack_from_ranges(storage, archive, stock_partition, partition).await?;
+    if written.len != image.size() || written.sha256 != image.sha256() {
+        return Err(ReleaseFilesError::ImageDiffers {
+            partition: partition.clone(),
+            listed: image.sha256(),
+            found: written.sha256,
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn total_size(stock_files: &[StockFile]) -> u64 {

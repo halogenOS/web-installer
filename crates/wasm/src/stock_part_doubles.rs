@@ -7,12 +7,21 @@ use std::rc::Rc;
 
 use byte_io::{ByteSource, MemorySource};
 use futures_util::FutureExt;
+use release::SourceIndex;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
 
 use crate::filled_ranges::{FillAt, FilledRanges, StoredLayout};
+use crate::firmware_source::FirmwareSource;
+use crate::record_doubles::RecordInMemory;
+use crate::stored_files::StoredName;
 use crate::stored_parts::{PartDownload, StockPart};
+use crate::stored_pieces::{StoredPiece, StoredPieces};
 
-pub(crate) const STORED: &str = "stock-0-part-0.7z";
+pub(crate) const STORED_PART: StoredName<'static> = StoredName::StockPart {
+    source: SourceIndex(0),
+    part: 0,
+    firmware: FirmwareSource::ImageArchive(&[]),
+};
 
 pub(crate) fn archive_bytes() -> Rc<dyn ByteSource> {
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
@@ -26,12 +35,14 @@ pub(crate) fn archive_bytes() -> Rc<dyn ByteSource> {
 }
 
 pub(crate) fn ranged_part(stored: Rc<dyn ByteSource>, layout: StoredLayout) -> StockPart {
+    let len = stored.len();
     StockPart::Ranged(PartDownload {
         address: "https://stock.example/firmware.7z".parse().unwrap(),
-        len: stored.len(),
-        stored_name: STORED.to_owned(),
+        len,
+        stored_name: STORED_PART.to_string(),
         stored,
-        filled: FilledRanges::new(layout),
+        filled: FilledRanges::new(layout, StoredPieces::default()),
+        record: Rc::new(RecordInMemory::default().start::<_, StoredPiece>(&len, &[])),
     })
 }
 

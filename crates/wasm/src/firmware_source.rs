@@ -3,9 +3,10 @@
 
 use std::slice;
 
-use release::{Source, StockPackage};
+use release::{Source, SourceIndex, StockPackage};
 
 use crate::filled_ranges::StoredLayout;
+use crate::stored_files::StoredName;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FirmwareSource<'r> {
@@ -31,6 +32,15 @@ impl<'r> FirmwareSource<'r> {
             Self::OtaPackage(package) => slice::from_ref(package),
             Self::ImageArchive(parts) => parts,
         }
+    }
+
+    /// The stored files of the parts of this firmware, the firmware of `source`.
+    pub(crate) fn stored_parts(self, source: SourceIndex) -> impl Iterator<Item = StoredName<'r>> {
+        (0..self.parts().len()).map(move |part| StoredName::StockPart {
+            source,
+            part,
+            firmware: self,
+        })
     }
 
     pub(crate) fn stored_extension(self) -> &'static str {

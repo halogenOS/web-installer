@@ -15,10 +15,12 @@ use crate::built_images::{
     ImageFetches, build_checked_image, built_image_fetches, fetch_image_files, uses_shared_store,
 };
 use crate::file_fetches::{Fetch, fetch_all};
+use crate::file_store_records::{FileStoreRecords, file_store_names};
 use crate::files_to_pick::pick_files_the_page_cannot_download;
 use crate::firmware_source::FirmwareSource;
 use crate::images_for::ImagesFor;
-use crate::kept_images::{KeptImages, keep_stored_images, prepare_stored_image};
+use crate::kept_images::{KeptImages, keep_stored_files, prepare_stored_image};
+use crate::kept_stores::{KeptStores, remove_store};
 use crate::page::Storage;
 use crate::picked_release_files::PickedReleaseFiles;
 use crate::progress::Progress;
@@ -38,6 +40,7 @@ pub(crate) struct ImagePlan<'r> {
     built: Vec<ImageFetches<'r>>,
     whole: Vec<Fetch<'r>>,
     kept_whole_bytes: u64,
+    kept_stores: KeptStores,
 }
 
 pub(crate) struct StoredImages<'a>(BTreeMap<&'a PartitionName, StepResult<BuildStep<'a>, ()>>);
@@ -68,7 +71,14 @@ impl<'r> ImagePlan<'r> {
             .map(|&(partition, image)| image_destination(partition, image))
             .chain(super_layouts.iter().map(|&(_, to)| to))
             .collect();
-        let kept = keep_stored_images(storage, &destinations).await?;
+        let firmware_parts = firmware_sources(release, &images)
+            .into_iter()
+            .flat_map(|(source, firmware)| firmware.stored_parts(source));
+        let every_file_store = planned_file_stores(&images);
+        let store_names: Vec<StoredName<'_>> = firmware_parts
+            .chain(file_store_names(&every_file_store))
+            .collect();
+        let (kept, kept_stores) = keep_stored_files(storage, &destinations, &store_names).await?;
         let (kept_whole, whole): (Vec<_>, Vec<_>) =
             whole_image_fetches(release, &images, super_layouts, published, &kept)?
                 .into_iter()
@@ -84,12 +94,16 @@ impl<'r> ImagePlan<'r> {
                 partition: partition.as_str(),
             });
         }
-        let stores = BuiltImageStores::of(
-            images
-                .iter()
-                .filter_map(|&(partition, image)| Some((partition, image.built()?))),
-        );
-        let built = built_image_fetches(release, published, &stores)?;
+        for files in &every_file_store.images {
+            if kept.has(StoredName::Image(files.partition)) {
+                kept_stores
+                    .remove(storage, StoredName::OwnStore(files.partition))
+                    .await?;
+            }
+        }
+        let stores = planned_file_stores(&images);
+        let file_records = FileStoreRecords::start(storage, &kept_stores, &stores).await?;
+        let built = built_image_fetches(release, published, &stores, file_records)?;
         let shared_name = StoredName::SharedStore.to_string();
         create_stored_file(storage, &shared_name, stores.shared.len()).await?;
         Ok(Self {
@@ -104,6 +118,7 @@ impl<'r> ImagePlan<'r> {
             built,
             whole,
             kept_whole_bytes: kept_whole.iter().map(|fetch| fetch.to.size).sum(),
+            kept_stores,
         })
     }
 
@@ -122,7 +137,8 @@ impl<'r> ImagePlan<'r> {
         graph: &mut StepGraph<'g, BuildStep<'g>, E>,
     ) -> StoredImages<'g> {
         let storage = self.storage;
-        let firmware_sources = self.firmware_sources();
+        let kept = &self.kept_stores;
+        let firmware_sources = firmware_sources(self.release, &self.images);
         let mut fills = Fills::default();
         let (picked, release_files) = fills.one(BuildStep::ReleaseFiles);
         let (picked_parts, firmware_parts) =
@@ -152,7 +168,7 @@ impl<'r> ImagePlan<'r> {
                     let firmware = firmware_sources[&source];
                     let opened = graph.add(BuildStep::StockFirmware, |needs| async move {
                         let picked = needs.of(&picked).await;
-                        Ok(open_stock_firmware(storage, source, firmware, picked).await?)
+                        Ok(open_stock_firmware(storage, kept, source, firmware, picked).await?)
                     });
                     (source, opened)
                 })
@@ -163,29 +179,23 @@ impl<'r> ImagePlan<'r> {
         });
         let mut stored = self.add_built_image_steps(graph, &picked, &firmwares);
         for &(partition, image) in &self.images {
-            let step =
-                match image {
-                    Image::Shipped { .. } | Image::Fetched { .. } => whole_images.clone(),
-                    Image::Stock {
-                        source,
-                        partition: stock_partition,
-                        ..
-                    } => {
-                        let firmware = firmwares[source].clone();
-                        graph.add(image_step(partition), |needs| async move {
-                            let firmware = needs.of(&firmware).await;
-                            Ok(unpack_stock_image(
-                                storage,
-                                firmware,
-                                partition,
-                                stock_partition,
-                                image,
-                            )
+            let step = match image {
+                Image::Shipped { .. } | Image::Fetched { .. } => whole_images.clone(),
+                Image::Stock {
+                    source,
+                    partition: stock_partition,
+                    ..
+                } => {
+                    let firmware = firmwares[source].clone();
+                    graph.add(image_step(partition), |needs| async move {
+                        let firmware = needs.of(&firmware).await;
+                        Ok(firmware
+                            .unpack_image(storage, partition, stock_partition, image)
                             .await?)
-                        })
-                    }
-                    Image::Built(_) => continue,
-                };
+                    })
+                }
+                Image::Built(_) => continue,
+            };
             let _first_step_of_partition = stored.insert(partition, step);
         }
         for &partition in &self.kept {
@@ -221,12 +231,13 @@ impl<'r> ImagePlan<'r> {
             .stores
             .images
             .iter()
+            .zip(&self.built)
             .zip(&own_stores)
             .zip(awaited_by_builds(&inputs))
-            .map(|((files, own), awaited)| {
+            .map(|(((files, fetches), own), awaited)| {
                 (
                     files.partition,
-                    self.add_build_step(graph, files, own, awaited),
+                    self.add_build_step(graph, files, fetches, own, awaited),
                 )
             })
             .collect();
@@ -296,6 +307,7 @@ impl<'r> ImagePlan<'r> {
         &'g self,
         graph: &mut StepGraph<'g, BuildStep<'g>, E>,
         files: &'g BuiltImageFiles<'g>,
+        fetches: &'g ImageFetches<'g>,
         own_store: &StepResult<BuildStep<'g>, ()>,
         awaited: Vec<StepResult<BuildStep<'g>, ()>>,
     ) -> StepResult<BuildStep<'g>, ()> {
@@ -306,7 +318,7 @@ impl<'r> ImagePlan<'r> {
             for input in &awaited {
                 needs.wait_for(input).await;
             }
-            Ok(build_checked_image(storage, files).await?)
+            Ok(build_checked_image(storage, files, fetches).await?)
         })
     }
 
@@ -320,20 +332,8 @@ impl<'r> ImagePlan<'r> {
             for user in &shared_users {
                 needs.wait_for(user).await;
             }
-            Ok(storage
-                .remove_file(&StoredName::SharedStore.to_string())
-                .await
-                .map_err(ReleaseFilesError::from)?)
+            Ok(remove_store(storage, StoredName::SharedStore).await?)
         });
-    }
-
-    fn firmware_sources(&self) -> BTreeMap<SourceIndex, FirmwareSource<'r>> {
-        self.images
-            .iter()
-            .flat_map(|(_, image)| image.source_uses())
-            .filter(|&(_, used)| used != SourceUse::GitBlob)
-            .map(|(source, _)| (source, FirmwareSource::of(self.release.source(source))))
-            .collect()
     }
 
     async fn fetch_whole_images(
@@ -425,30 +425,31 @@ fn awaited_by_builds<S: Clone>(inputs: &[InputSteps<S>]) -> Vec<Vec<S>> {
         .collect()
 }
 
+fn firmware_sources<'r>(
+    release: &'r Release,
+    images: &[(&PartitionName, &Image)],
+) -> BTreeMap<SourceIndex, FirmwareSource<'r>> {
+    images
+        .iter()
+        .flat_map(|(_, image)| image.source_uses())
+        .filter(|&(_, used)| used != SourceUse::GitBlob)
+        .map(|(source, _)| (source, FirmwareSource::of(release.source(source))))
+        .collect()
+}
+
+/// The stores of the files of the images of `images` that the run builds.
+fn planned_file_stores<'r>(images: &[(&'r PartitionName, &'r Image)]) -> BuiltImageStores<'r> {
+    BuiltImageStores::of(
+        images
+            .iter()
+            .filter_map(|&(partition, image)| Some((partition, image.built()?))),
+    )
+}
+
 fn image_step(partition: &PartitionName) -> BuildStep<'_> {
     BuildStep::Image {
         partition: partition.as_str(),
     }
-}
-
-async fn unpack_stock_image(
-    storage: &Storage,
-    firmware: &OpenedFirmware,
-    partition: &PartitionName,
-    stock_partition: &PartitionName,
-    image: &Image,
-) -> Result<(), ReleaseFilesError> {
-    let written = firmware
-        .unpack_image(storage, partition, stock_partition)
-        .await?;
-    if written.len != image.size() || written.sha256 != image.sha256() {
-        return Err(ReleaseFilesError::ImageDiffers {
-            partition: partition.clone(),
-            listed: image.sha256(),
-            found: written.sha256,
-        });
-    }
-    Ok(())
 }
 
 fn whole_image_fetches<'a>(

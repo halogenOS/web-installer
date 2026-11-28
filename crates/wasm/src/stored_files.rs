@@ -28,6 +28,8 @@ pub(crate) enum StoredName<'a> {
     },
     /// The start record of a whole stored image: the listed image, with the address fetched for it.
     StartRecord(&'a StoredName<'a>),
+    /// The record of the slices that a store holds, appended as each slice is finished.
+    FinishedSlices(&'a StoredName<'a>),
 }
 
 impl Display for StoredName<'_> {
@@ -48,6 +50,7 @@ impl Display for StoredName<'_> {
                 firmware.stored_extension()
             ),
             Self::StartRecord(image) => write!(f, "{image}.start"),
+            Self::FinishedSlices(store) => write!(f, "{store}.done"),
         }
     }
 }

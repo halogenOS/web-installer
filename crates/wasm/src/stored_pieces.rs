@@ -95,6 +95,26 @@ impl TryFrom<Vec<StoredPiece>> for StoredPieces {
 }
 
 impl StoredPieces {
+    /// The pieces that a record lists in the order in which their downloads ended, joined where
+    /// they continue each other.
+    pub(crate) fn joined_from_record(
+        mut pieces: Vec<StoredPiece>,
+    ) -> Result<Self, StoredPiecesRefused> {
+        pieces.sort_by_key(|piece| piece.part.start);
+        let Self(apart) = Self::try_from(pieces)?;
+        Ok(Self(apart.into_iter().fold(
+            Vec::new(),
+            |mut joined, piece| {
+                match joined.pop() {
+                    Some(last) if last.joins(&piece) => joined.push(last.joined(&piece)),
+                    Some(last) => joined.extend([last, piece]),
+                    None => joined.push(piece),
+                }
+                joined
+            },
+        )))
+    }
+
     pub(crate) fn whole(len: u64) -> Self {
         Self(
             iter::once(StoredPiece {
@@ -104,6 +124,28 @@ impl StoredPieces {
             .filter(|piece| !piece.part.is_empty())
             .collect(),
         )
+    }
+
+    pub(crate) fn pieces(&self) -> &[StoredPiece] {
+        &self.0
+    }
+
+    pub(crate) fn part_end(&self) -> u64 {
+        self.0.last().map_or(0, |piece| piece.part.end)
+    }
+
+    pub(crate) fn stored_end(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|piece| piece.stored_offset(piece.part.end))
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn lie_at_part_offsets(&self) -> bool {
+        self.0
+            .iter()
+            .all(|piece| piece.stored_at == piece.part.start)
     }
 
     pub(crate) fn piece_at(&self, offset: u64) -> Option<&StoredPiece> {

@@ -4,12 +4,15 @@
 use std::rc::Rc;
 
 use byte_io::{SourceBody, to_len};
+use futures_util::future::try_join_all;
 use release::lfs_pointer;
 use sha256::Sha256Digest;
 
 use crate::arrived_bytes::{ArrivedBytes, FileArrival};
 use crate::file_digest::FileDigest;
+use crate::file_store_records::CheckedFile;
 use crate::kept_images::{KeptImages, StoredStart, prepare_stored_image};
+use crate::kept_stores::StoreRecord;
 use crate::page::{Download, DownloadTarget, Storage, Transfer};
 use crate::picked_release_files::PickedReleaseFiles;
 use crate::release_files_failure::{FileDifference, ReleaseFilesError};
@@ -24,18 +27,23 @@ pub(crate) struct Fetch<'a> {
 
 /// Where a fetch writes into the stored file.
 enum Placement {
-    /// At the offset of a store that other fetches fill too.
-    InStore,
+    /// At the offset of a store that other fetches fill too, whose record lists the file once
+    /// checked.
+    InStore(Rc<StoreRecord<CheckedFile>>),
     /// Into the whole stored image, after its stored start, if any.
     WholeImage(Option<StoredStart>),
 }
 
 impl<'a> Fetch<'a> {
-    pub(crate) fn in_store(file: RemoteFile, to: Destination<'a>) -> Self {
+    pub(crate) fn in_store(
+        file: RemoteFile,
+        to: Destination<'a>,
+        record: Rc<StoreRecord<CheckedFile>>,
+    ) -> Self {
         Self {
             file,
             to,
-            placement: Placement::InStore,
+            placement: Placement::InStore(record),
         }
     }
 
@@ -50,8 +58,15 @@ impl<'a> Fetch<'a> {
 
     pub(crate) fn stored_start(&self) -> Option<&StoredStart> {
         match &self.placement {
-            Placement::InStore => None,
+            Placement::InStore(_) => None,
             Placement::WholeImage(start) => start.as_ref(),
+        }
+    }
+
+    fn record_checked(&self) -> Result<(), ReleaseFilesError> {
+        match &self.placement {
+            Placement::InStore(record) => record.append(&CheckedFile::of(&self.to)),
+            Placement::WholeImage(_) => Ok(()),
         }
     }
 }
@@ -72,9 +87,13 @@ pub(crate) async fn fetch_all(
             begun_fetches.push((fetch, begun, arrival));
         }
     }
-    for (fetch, begun, arrival) in begun_fetches {
-        finish_fetch(storage, fetch, begun, arrival).await?;
-    }
+    let _each_fetch_checked_and_recorded: Vec<()> = try_join_all(begun_fetches.into_iter().map(
+        |(fetch, begun, arrival)| async move {
+            finish_fetch(storage, fetch, begun, arrival).await?;
+            fetch.record_checked()
+        },
+    ))
+    .await?;
     Ok(())
 }
 

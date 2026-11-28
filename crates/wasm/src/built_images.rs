@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::iter;
 use std::rc::Rc;
 
 use byte_io::{Body, ByteSource, SliceSource, SourceBody};
@@ -19,6 +20,8 @@ use crate::arrived_bytes::ArrivedBytes;
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
 use crate::file_fetches::{Fetch, fetch_all};
+use crate::file_store_records::{CheckedFile, FileStoreRecord, FileStoreRecords};
+use crate::kept_stores::{StoreRecord, drop_records_on_difference, remove_store};
 use crate::page::Storage;
 use crate::picked_release_files::PickedReleaseFiles;
 use crate::progress::{Progress, ShownPercent};
@@ -36,14 +39,20 @@ pub(crate) struct ImageFetches<'a> {
     pub(crate) partition: &'a PartitionName,
     pub(crate) stock_files: StockFilesBySource,
     pub(crate) fetches: Vec<Fetch<'a>>,
+    /// The files that the stores hold from an earlier run, which no fetch downloads again.
+    held: Vec<Destination<'a>>,
+    own_record: Rc<StoreRecord<CheckedFile>>,
+    shared_record: Rc<StoreRecord<CheckedFile>>,
 }
 
 impl ImageFetches<'_> {
     pub(crate) fn shared_files_fetched(&self) -> Vec<Sha256Digest> {
         self.fetches
             .iter()
-            .filter(|fetch| matches!(fetch.to.name, StoredName::SharedStore))
-            .map(|fetch| fetch.to.sha256)
+            .map(|fetch| &fetch.to)
+            .chain(&self.held)
+            .filter(|to| matches!(to.name, StoredName::SharedStore))
+            .map(|to| to.sha256)
             .collect()
     }
 
@@ -61,30 +70,30 @@ pub(crate) fn built_image_fetches<'a>(
     release: &Release,
     published: &PublishedRelease,
     stores: &BuiltImageStores<'a>,
+    records: FileStoreRecords,
 ) -> Result<Vec<ImageFetches<'a>>, ReleaseFilesError> {
+    let FileStoreRecords { shared, images } = records;
     let mut fetched_shared = BTreeSet::new();
     stores
         .images
         .iter()
-        .map(|files| {
-            let own = StockFileStore::Own(files.partition.clone());
-            let unshared = files.unshared.files().map(|file| (file, own.clone()));
+        .zip(images)
+        .map(|(files, own)| {
+            let own_store = StockFileStore::Own(files.partition.clone());
+            let unshared = files.unshared.files().map(|file| (file, own_store.clone()));
             let shared_first = files
                 .shared_used
                 .iter()
                 .filter(|file| fetched_shared.insert(file.sha256))
                 .map(|file| (file, StockFileStore::Shared));
-            let (stock_files, fetches) = split_store_files(
+            split_store_files(
                 release,
                 published,
                 files.partition,
                 unshared.chain(shared_first),
-            )?;
-            Ok(ImageFetches {
-                partition: files.partition,
-                stock_files,
-                fetches,
-            })
+                &own,
+                &shared,
+            )
         })
         .collect()
 }
@@ -94,10 +103,11 @@ pub(crate) async fn fetch_image_files(
     image: &ImageFetches<'_>,
     picked: &PickedReleaseFiles,
 ) -> Result<(), ReleaseFilesError> {
-    let total = image.fetches.iter().map(|fetch| fetch.to.size).sum();
+    let held = image.held.iter().map(|to| to.size).sum();
+    let total = held + image.fetches.iter().map(|fetch| fetch.to.size).sum::<u64>();
     let page = storage.clone();
     let partition = image.partition.as_str().to_owned();
-    let arrived = ArrivedBytes::start(0, total, move |done| {
+    let arrived = ArrivedBytes::start(held, total, move |done| {
         page.report(&Progress::FetchingFiles {
             partition: &partition,
             done,
@@ -114,12 +124,27 @@ pub(crate) fn uses_shared_store(files: &BuiltImageFiles<'_>) -> bool {
 pub(crate) async fn build_checked_image(
     storage: &Storage,
     files: &BuiltImageFiles<'_>,
+    fetches: &ImageFetches<'_>,
+) -> Result<(), ReleaseFilesError> {
+    let read_records = iter::once(&*fetches.own_record)
+        .chain(uses_shared_store(files).then_some(&*fetches.shared_record));
+    drop_records_on_difference(read_records, build_image_from_stores(storage, files).await).await?;
+    remove_store(storage, StoredName::OwnStore(files.partition)).await?;
+    storage.report(&Progress::ImageChecked {
+        partition: files.partition.as_str(),
+    });
+    Ok(())
+}
+
+async fn build_image_from_stores(
+    storage: &Storage,
+    files: &BuiltImageFiles<'_>,
 ) -> Result<(), ReleaseFilesError> {
     let BuiltImageFiles {
         partition, image, ..
     } = *files;
     let own_name = StoredName::OwnStore(partition).to_string();
-    let mut stores = vec![sealed_store(storage, own_name.clone()).await?];
+    let mut stores = vec![sealed_store(storage, own_name).await?];
     let placed_shared = if uses_shared_store(files) {
         let store = stores.len();
         stores.push(JobFile::Filling {
@@ -148,10 +173,6 @@ pub(crate) async fn build_checked_image(
             found,
         });
     }
-    storage.remove_file(&own_name).await?;
-    storage.report(&Progress::ImageChecked {
-        partition: partition.as_str(),
-    });
     Ok(())
 }
 
@@ -175,55 +196,70 @@ fn placed<'f, 'a: 'f>(
         .collect()
 }
 
+/// The fetches of the files that `built` reads from its own store, recorded in `own`, and from
+/// the shared store, recorded in `shared`.
 fn split_store_files<'s, 'a: 's>(
     release: &Release,
     published: &PublishedRelease,
     built: &'a PartitionName,
     files: impl IntoIterator<Item = (&'s StoredFile<'a>, StockFileStore)>,
-) -> Result<(StockFilesBySource, Vec<Fetch<'a>>), ReleaseFilesError> {
-    let mut stock_files = StockFilesBySource::new();
-    let mut fetches = Vec::new();
+    own: &FileStoreRecord,
+    shared: &FileStoreRecord,
+) -> Result<ImageFetches<'a>, ReleaseFilesError> {
+    let mut image = ImageFetches {
+        partition: built,
+        stock_files: StockFilesBySource::new(),
+        fetches: Vec::new(),
+        held: Vec::new(),
+        own_record: own.record(),
+        shared_record: shared.record(),
+    };
     for (stored, store) in files {
+        let (name, record) = match store {
+            StockFileStore::Own(_) => (StoredName::OwnStore(built), own),
+            StockFileStore::Shared => (StoredName::SharedStore, shared),
+        };
         let to = Destination {
-            name: match store {
-                StockFileStore::Own(_) => StoredName::OwnStore(built),
-                StockFileStore::Shared => StoredName::SharedStore,
-            },
+            name,
             offset: stored.offset,
             size: stored.size,
             sha256: stored.sha256,
         };
-        match stored.origin {
+        let file = match stored.origin {
             Origin::Stock {
                 source,
                 partition,
                 path,
-            } => stock_files.entry(source).or_default().push(StockFile {
-                partition: partition.clone(),
+            } => {
+                image
+                    .stock_files
+                    .entry(source)
+                    .or_default()
+                    .push(StockFile {
+                        partition: partition.clone(),
+                        path: path.clone(),
+                        sha256: stored.sha256,
+                        size: stored.size,
+                        to: store,
+                        offset: stored.offset,
+                    });
+                continue;
+            }
+            Origin::Source { source, path } => RemoteFile::Source {
+                source: release.git_repository(source).clone(),
                 path: path.clone(),
-                sha256: stored.sha256,
-                size: stored.size,
-                to: store,
-                offset: stored.offset,
-            }),
-            Origin::Source { source, path } => fetches.push(Fetch::in_store(
-                RemoteFile::Source {
-                    source: release.git_repository(source).clone(),
-                    path: path.clone(),
-                },
-                to,
-            )),
-            Origin::FreeBytes { partition } => fetches.push(Fetch::in_store(
-                published.asset(ReleaseFile::FreeBytes(partition))?,
-                to,
-            )),
-            Origin::Delta { sha256 } => fetches.push(Fetch::in_store(
-                published.asset(ReleaseFile::Delta(sha256))?,
-                to,
-            )),
+            },
+            Origin::FreeBytes { partition } => {
+                published.asset(ReleaseFile::FreeBytes(partition))?
+            }
+            Origin::Delta { sha256 } => published.asset(ReleaseFile::Delta(sha256))?,
+        };
+        match record.fetch_unless_held(file, to) {
+            Some(fetch) => image.fetches.push(fetch),
+            None => image.held.push(to),
         }
     }
-    Ok((stock_files, fetches))
+    Ok(image)
 }
 
 #[derive(Deserialize, Serialize, Tsify)]

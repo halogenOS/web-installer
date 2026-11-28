@@ -16,6 +16,7 @@ use crate::arrived_bytes::ArrivedBytes;
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::firmware_source::FirmwareSource;
 use crate::image_archive_files::{StockArchive, WrittenBytes, files_by_partition};
+use crate::kept_stores::KeptStores;
 use crate::page::Storage;
 use crate::progress::{BlockEdge, Progress};
 use crate::release_files_failure::ReleaseFilesError;
@@ -23,8 +24,8 @@ use crate::reset_decode::{ArchiveDecode, FromBlockStart, FromReset, ResetDecode}
 use crate::stock_files::{StockFile, StockFilesRead, StockImageUnpack, total_size};
 use crate::stock_firmware_picks::PickedParts;
 use crate::stored_parts::{
-    StockPart, block_download, fill_parts, part_starts, ranges_in_parts, report_arrival,
-    report_checked, walk_part_bytes,
+    StockPart, block_download, drop_part_records_on_difference, fill_parts, part_starts,
+    ranges_in_parts, report_arrival, report_checked, walk_part_bytes,
 };
 use crate::stored_reads::{MissedBytes, read_in_rounds};
 
@@ -38,20 +39,22 @@ extern "C" {
 
 pub(crate) async fn open_image_archive(
     storage: &Storage,
+    kept: &KeptStores,
     source: SourceIndex,
     firmware: FirmwareSource<'_>,
     picked: &PickedParts,
 ) -> Result<StockArchive, ReleaseFilesError> {
-    let parts = try_join_all(
-        (0..firmware.parts().len())
-            .map(|index| StockPart::open(storage, picked.part(index), firmware, source, index)),
-    )
-    .await?;
+    let parts =
+        try_join_all((0..firmware.parts().len()).map(|index| {
+            StockPart::open(storage, kept, picked.part(index), firmware, source, index)
+        }))
+        .await?;
+    let opened = open_archive_from_stored_parts(&parts, async |ranges| {
+        fill_parts(storage, &parts, ranges).await
+    })
+    .await;
     let archive = StockArchive {
-        archive: open_archive_from_stored_parts(&parts, async |ranges| {
-            fill_parts(storage, &parts, ranges).await
-        })
-        .await?,
+        archive: drop_part_records_on_difference(&parts, opened).await?,
         parts,
     };
     if archive.picked_files().is_some() {
