@@ -11,6 +11,7 @@ import {
   type StoredFileWorkerMessage,
   type StoredFileWorkerScope,
 } from "./stored_file_worker.ts";
+import { WorkerFileHandles } from "./worker_file_handles.ts";
 
 function send(scope: StoredFileWorkerScope, message: StoredFileWorkerMessage): void {
   scope.onmessage?.(new MessageEvent("message", { data: message }));
@@ -24,7 +25,7 @@ test("a stopped worker removes the session files and keeps every other stored fi
       resolve();
     };
   });
-  runStoredFileWorker(scope);
+  runStoredFileWorker(scope, new WorkerFileHandles());
   const { port1, port2 } = new MessageChannel();
   context.after(() => {
     port1.close();

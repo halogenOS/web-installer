@@ -118,6 +118,15 @@ test("an error in a worker is a crash with the message of the error", (context) 
   ]);
 });
 
+test("a worker that fails to start is a crash that says so", (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const recorded = recordEvents();
+  endedWithTest(context, InstallSession.savePackage(STORED_PACKAGE, RELEASE_TAG, COMPILED_ENGINE, recorded.events));
+  workers.engine().failToStart();
+  assert.deepEqual(recorded.crashes, ["A worker of the page failed to start."]);
+});
+
 test("each processor worker has the compiled engine, a channel to the engine worker for tasks and one to the worker holding the stored files, and so has the engine worker", async (context) => {
   isolatedPageWithThreads(context, 3);
   const workers = provideWorkers(context);

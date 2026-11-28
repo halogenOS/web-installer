@@ -37,3 +37,9 @@ export async function runSessionAlone(ended: AbortSignal, start: () => void): Pr
     if (cause !== ended.reason) throw cause;
   }
 }
+
+export async function runWithoutSession<T>(work: () => Promise<T>): Promise<T> {
+  return await navigator.locks.request(ONE_SESSION_AT_A_TIME_LOCK, () =>
+    navigator.locks.request(STORED_FILE_HANDLES_LOCK, work),
+  );
+}

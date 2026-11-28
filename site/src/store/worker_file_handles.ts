@@ -57,8 +57,8 @@ export class WorkerFileHandles {
 
 export const fileHandlesOfThisWorker = new WorkerFileHandles();
 
-export function endWorkerOnceItsFilesAreClosed(worker: { close(): void }): void {
-  void fileHandlesOfThisWorker.closeAll().then(() => {
+export function endWorkerOnceItsFilesAreClosed(worker: { close(): void }, handles: WorkerFileHandles): void {
+  void handles.closeAll().then(() => {
     worker.close();
   });
 }

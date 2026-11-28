@@ -3,7 +3,7 @@
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
 import { SinkFrom, type WritesAtOffsets } from "./sink_from.ts";
 import { QUOTA_EXCEEDED, readExactly, writeUntilRefused } from "./sync_transfer.ts";
-import { fileHandlesOfThisWorker } from "./worker_file_handles.ts";
+import { fileHandlesOfThisWorker, type WorkerFileHandles } from "./worker_file_handles.ts";
 
 const INSTALL_DIRECTORY = "install";
 
@@ -23,10 +23,12 @@ function storageFull(name: string, size: number): DOMException {
 export class SyncFile implements PageFile, WritesAtOffsets {
   readonly #name: string;
   readonly #handle: FileSystemSyncAccessHandle;
+  readonly #handles: WorkerFileHandles;
 
-  constructor(name: string, handle: FileSystemSyncAccessHandle) {
+  constructor(name: string, handle: FileSystemSyncAccessHandle, handles: WorkerFileHandles) {
     this.#name = name;
     this.#handle = handle;
+    this.#handles = handles;
   }
 
   size(): number {
@@ -63,29 +65,81 @@ export class SyncFile implements PageFile, WritesAtOffsets {
   }
 
   close(): void {
-    fileHandlesOfThisWorker.close(this.#handle);
+    this.#handles.close(this.#handle);
   }
 }
 
-async function openSyncFile(entry: FileSystemFileHandle): Promise<SyncFile> {
-  if (entry.createSyncAccessHandle === undefined) {
-    throw new Error("This browser cannot write files of the page synchronously.");
-  }
-  const handle = await fileHandlesOfThisWorker.open(entry.createSyncAccessHandle.bind(entry));
-  return new SyncFile(entry.name, handle);
+async function openSyncFile(
+  handles: WorkerFileHandles,
+  name: string,
+  entry: () => Promise<FileSystemFileHandle>,
+): Promise<SyncFile> {
+  const handle = await handles.open(async () => {
+    const file = await entry();
+    if (file.createSyncAccessHandle === undefined) {
+      throw new Error("This browser cannot write files of the page synchronously.");
+    }
+    return file.createSyncAccessHandle();
+  });
+  return new SyncFile(name, handle, handles);
 }
 
-async function removeDirectory(root: FileSystemDirectoryHandle, name: string): Promise<void> {
+function isNotFound(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === NOT_FOUND;
+}
+
+async function removeEntry(root: FileSystemDirectoryHandle, name: string): Promise<void> {
   try {
     await root.removeEntry(name, { recursive: true });
   } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === NOT_FOUND)) throw cause;
+    if (!isNotFound(cause)) throw cause;
   }
+}
+
+async function listFiles(entries: AsyncIterable<FileSystemHandle> | Iterable<FileSystemHandle>): Promise<KeptFile[]> {
+  const files: KeptFile[] = [];
+  for await (const entry of entries) {
+    if (entry instanceof FileSystemFileHandle) files.push({ name: entry.name, size: (await entry.getFile()).size });
+    else if (entry instanceof FileSystemDirectoryHandle) files.push(...(await listFiles(entry.values())));
+  }
+  return files;
+}
+
+async function listFilesIn(name: string): Promise<KeptFile[]> {
+  let directory: FileSystemDirectoryHandle;
+  try {
+    directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+  } catch (cause) {
+    if (!isNotFound(cause)) throw cause;
+    return [];
+  }
+  return listFiles(directory.values());
+}
+
+async function entriesOutsideInstallFolder(): Promise<FileSystemHandle[]> {
+  const entries: FileSystemHandle[] = [];
+  for await (const entry of (await navigator.storage.getDirectory()).values()) {
+    if (entry.name !== INSTALL_DIRECTORY) entries.push(entry);
+  }
+  return entries;
+}
+
+export async function listFilesOutsideInstallFolder(): Promise<KeptFile[]> {
+  return listFiles(await entriesOutsideInstallFolder());
+}
+
+// Every entry is tried, and the first refusal is the one thrown. The listing ends before any entry goes, since a
+// listing may skip entries once the folder changes under it.
+export async function removeEntriesOutsideInstallFolder(): Promise<void> {
+  const root = await navigator.storage.getDirectory();
+  const entries = await entriesOutsideInstallFolder();
+  const removals = await Promise.allSettled(entries.map(({ name }) => removeEntry(root, name)));
+  for (const removal of removals) if (removal.status === "rejected") throw removal.reason;
 }
 
 async function emptyDirectory(name: string): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
-  await removeDirectory(root, name);
+  await removeEntry(root, name);
   return root.getDirectoryHandle(name, { create: true });
 }
 
@@ -103,7 +157,7 @@ export async function openRunRecordFile(): Promise<FileSystemFileHandle> {
 }
 
 export async function removeRunRecordFile(): Promise<void> {
-  await (await navigator.storage.getDirectory()).removeEntry(RUN_RECORD_FILE);
+  await removeEntry(await navigator.storage.getDirectory(), RUN_RECORD_FILE);
 }
 
 export async function storedPackageName(file: FileSystemFileHandle): Promise<string | undefined> {
@@ -121,10 +175,15 @@ export async function requestPersistentStorage(): Promise<void> {
 }
 
 export class InstallStore {
+  readonly #handles: WorkerFileHandles;
   #directory: Promise<FileSystemDirectoryHandle> | undefined;
   readonly #files = new Map<string, SyncFile>();
   readonly #opening = new Map<string, Promise<SyncFile>>();
   readonly #sessionFiles = new Set<string>();
+
+  constructor(handles: WorkerFileHandles = fileHandlesOfThisWorker) {
+    this.#handles = handles;
+  }
 
   #installDirectory(): Promise<FileSystemDirectoryHandle> {
     this.#directory ??= navigator.storage
@@ -146,7 +205,9 @@ export class InstallStore {
   }
 
   async #openHandle(name: string): Promise<SyncFile> {
-    const file = await openSyncFile(await (await this.#installDirectory()).getFileHandle(name, { create: true }));
+    const file = await openSyncFile(this.#handles, name, async () =>
+      (await this.#installDirectory()).getFileHandle(name, { create: true }),
+    );
     this.#files.set(name, file);
     return file;
   }
@@ -158,13 +219,17 @@ export class InstallStore {
     for await (const entry of directory.values()) entries.push(entry);
     const kept: KeptFile[] = [];
     for (const entry of entries) {
-      if (entry.kind === "file" && names.includes(entry.name)) {
+      if (entry instanceof FileSystemFileHandle && names.includes(entry.name)) {
         kept.push({ name: entry.name, size: (await this.#open(entry.name)).size() });
       } else {
         await directory.removeEntry(entry.name, { recursive: true });
       }
     }
     return kept;
+  }
+
+  list(): Promise<KeptFile[]> {
+    return listFilesIn(INSTALL_DIRECTORY);
   }
 
   async create(name: string, size: number): Promise<void> {

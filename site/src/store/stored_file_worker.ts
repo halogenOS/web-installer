@@ -3,7 +3,7 @@
 import { UnreadableMessageError, isRecord } from "../engine/messages.ts";
 import { InstallStore } from "./install_store.ts";
 import { answerStoredFilesOn } from "./stored_file_owner.ts";
-import { endWorkerOnceItsFilesAreClosed } from "./worker_file_handles.ts";
+import { endWorkerOnceItsFilesAreClosed, type WorkerFileHandles } from "./worker_file_handles.ts";
 
 export const StoredFileWorkerMessageKind = {
   Serve: "serve",
@@ -33,8 +33,8 @@ export interface StoredFileWorkerScope {
   close(): void;
 }
 
-export function runStoredFileWorker(scope: StoredFileWorkerScope): void {
-  const store = new InstallStore();
+export function runStoredFileWorker(scope: StoredFileWorkerScope, handles: WorkerFileHandles): void {
+  const store = new InstallStore(handles);
   scope.onmessage = (event: MessageEvent<unknown>) => {
     const message = readStoredFileWorkerMessage(event.data);
     if (message === undefined) {
@@ -46,7 +46,7 @@ export function runStoredFileWorker(scope: StoredFileWorkerScope): void {
         break;
       case StoredFileWorkerMessageKind.Stop:
         void store.removeSessionFiles().then(() => {
-          endWorkerOnceItsFilesAreClosed(scope);
+          endWorkerOnceItsFilesAreClosed(scope, handles);
         });
         break;
     }

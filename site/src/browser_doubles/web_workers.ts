@@ -48,7 +48,7 @@ export class WorkerScopeDouble<Posted> implements MessageTarget<unknown> {
     return [...this.#posted];
   }
 
-  receive(data: object): void {
+  receive(data: unknown): void {
     deliverMessage(this, data);
   }
 
@@ -81,13 +81,23 @@ function readable<T>(read: T | undefined, role: WorkerRole): T {
   return read;
 }
 
+// Node has no ErrorEvent, the event that a worker fires for an error thrown by its script.
+class ErrorEventDouble extends Event {
+  readonly message: string;
+
+  constructor(type: string, init: { message: string }) {
+    super(type);
+    this.message = init.message;
+  }
+}
+
 export class WorkerDouble implements MessageTarget<object> {
   readonly role: WorkerRole;
   readonly pageMessages: PageMessage[] = [];
   readonly cpuStarts: CpuWorkerStart[] = [];
   readonly storedFileMessages: StoredFileWorkerMessage[] = [];
   onmessage: ((event: MessageEvent<object>) => void) | null = null;
-  onerror: ((event: { message: string }) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
   terminated = false;
   readonly #waitingForFirst: ((message: PageMessage) => void)[] = [];
 
@@ -146,7 +156,11 @@ export class WorkerDouble implements MessageTarget<object> {
   }
 
   fail(message: string): void {
-    this.onerror?.({ message });
+    this.onerror?.(new ErrorEventDouble("error", { message }));
+  }
+
+  failToStart(): void {
+    this.onerror?.(new Event("error"));
   }
 
   openPorts(): MessagePort[] {
@@ -188,13 +202,17 @@ function only(workers: WorkerDouble[]): WorkerDouble {
   return worker;
 }
 
-export function provideWorkers(context: TestContext): StartedWorkers {
+export function provideWorkers(
+  context: TestContext,
+  workerDoubleClass: typeof WorkerDouble = WorkerDouble,
+): StartedWorkers {
   const all: WorkerDouble[] = [];
+  provideGlobal(context, globalThis, "ErrorEvent", ErrorEventDouble);
   provideGlobal(
     context,
     globalThis,
     "Worker",
-    class extends WorkerDouble {
+    class extends workerDoubleClass {
       constructor(script: URL) {
         super(script);
         all.push(this);

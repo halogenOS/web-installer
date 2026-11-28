@@ -6,6 +6,7 @@ import type { KeptFile } from "../wasm/contract.ts";
 
 export const StoredFileCallKind = {
   Keep: "keep",
+  List: "list",
   Create: "create",
   CreateSessionFile: "create_session_file",
   Seal: "seal",
@@ -16,6 +17,7 @@ type CreateKind = typeof StoredFileCallKind.Create | typeof StoredFileCallKind.C
 
 export type StoredFileCall =
   | { kind: typeof StoredFileCallKind.Keep; names: string[] }
+  | { kind: typeof StoredFileCallKind.List }
   | { kind: CreateKind; name: string; size: number }
   | { kind: typeof StoredFileCallKind.Seal; name: string }
   | { kind: typeof StoredFileCallKind.Remove; name: string };
@@ -28,6 +30,7 @@ export interface StoredFileCallMessage {
 export const CallOutcomeKind = {
   Done: "done",
   Kept: "kept",
+  Listed: "listed",
   Sealed: "sealed",
   Failed: "failed",
 } as const;
@@ -35,6 +38,7 @@ export const CallOutcomeKind = {
 export type CallOutcome =
   | { kind: typeof CallOutcomeKind.Done }
   | { kind: typeof CallOutcomeKind.Kept; files: KeptFile[] }
+  | { kind: typeof CallOutcomeKind.Listed; files: KeptFile[] }
   | { kind: typeof CallOutcomeKind.Sealed; file: File }
   | { kind: typeof CallOutcomeKind.Failed; error: ReportedError };
 
@@ -55,6 +59,7 @@ const READ_CALL: Record<StoredFileCallKind, (fields: Record<string, unknown>) =>
     Array.isArray(names) && names.every((name) => typeof name === "string")
       ? { kind: StoredFileCallKind.Keep, names }
       : undefined,
+  [StoredFileCallKind.List]: () => ({ kind: StoredFileCallKind.List }),
   [StoredFileCallKind.Create]: readCreate(StoredFileCallKind.Create),
   [StoredFileCallKind.CreateSessionFile]: readCreate(StoredFileCallKind.CreateSessionFile),
   [StoredFileCallKind.Seal]: ({ name }) =>
@@ -88,6 +93,7 @@ function readCallOutcome(value: unknown): CallOutcome | undefined {
     case CallOutcomeKind.Done:
       return { kind };
     case CallOutcomeKind.Kept:
+    case CallOutcomeKind.Listed:
       return Array.isArray(files) && files.every(isKeptFile) ? { kind, files } : undefined;
     case CallOutcomeKind.Sealed:
       return file instanceof File ? { kind, file } : undefined;

@@ -45,6 +45,8 @@ async function performStoredFileCall(store: InstallStore, call: StoredFileCall):
   switch (call.kind) {
     case StoredFileCallKind.Keep:
       return { kind: CallOutcomeKind.Kept, files: await store.keep(call.names) };
+    case StoredFileCallKind.List:
+      return { kind: CallOutcomeKind.Listed, files: await store.list() };
     case StoredFileCallKind.Create:
       await store.create(call.name, call.size);
       return { kind: CallOutcomeKind.Done };

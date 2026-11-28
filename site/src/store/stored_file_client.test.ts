@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { channelDeliveringAtOnce } from "../browser_doubles/message_channels.ts";
 import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { InstallStore } from "./install_store.ts";
-import { StoredFileClient } from "./stored_file_client.ts";
+import { UnreadableMessageError } from "../engine/messages.ts";
+import { StoredFileCallError, StoredFileClient } from "./stored_file_client.ts";
 import { StoredFileExchange, StoredFileRequestKind } from "./stored_file_exchange.ts";
 import { answerStoredFilesOn } from "./stored_file_owner.ts";
 
@@ -119,4 +120,43 @@ test("a sealed file reads as the bytes stored before, and a removed file is gone
   await files.remove("vendor.store");
   assert.deepEqual(await files.keep(["vendor.store"]), []);
   await assert.rejects(files.remove("vendor.store"), { name: "NotFoundError" });
+});
+
+test("a list names every stored file with its size, sealed or still open", async (context) => {
+  provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  const { files } = servedStore();
+  await files.create("vendor.store", 3);
+  await files.seal("vendor.store");
+  await files.create("boot.img", 2);
+  const listed = (await files.list()).sort((first, second) => first.name.localeCompare(second.name));
+  assert.deepEqual(listed, [{ name: "boot.img", size: 2 }, { name: "vendor.store", size: 3 }]);
+});
+
+test("a call the worker refuses rejects as a failed call named after the refusal", async (context) => {
+  provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  const { files } = servedStore();
+  await assert.rejects(
+    files.remove("vendor.store"),
+    (failure) => failure instanceof StoredFileCallError && failure.name === "NotFoundError",
+  );
+});
+
+test("an answer that the page cannot read fails every call waiting for an answer", async () => {
+  const [answering, asking] = channelDeliveringAtOnce();
+  const files = new StoredFileClient(asking);
+  const waiting = files.list();
+  assert.throws(() => {
+    answering.postMessage({ id: 0 });
+  }, UnreadableMessageError);
+  await assert.rejects(waiting, UnreadableMessageError);
+});
+
+test("a failed client rejects the call waiting for its answer and every later call with the cause", async () => {
+  const [, asking] = channelDeliveringAtOnce();
+  const files = new StoredFileClient(asking);
+  const cause = new Error("The worker crashed.");
+  const waiting = files.list();
+  files.fail(cause);
+  await assert.rejects(waiting, (failure) => failure === cause);
+  await assert.rejects(files.keep([]), (failure) => failure === cause);
 });

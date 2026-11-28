@@ -17,6 +17,7 @@ import {
   requestPersistentStorage,
   storedPackageName,
 } from "./install_store.ts";
+import { WorkerFileHandles } from "./worker_file_handles.ts";
 
 
 function isQuotaExceeded(failure: unknown): failure is DOMException {
@@ -168,6 +169,14 @@ test("a file removed while it opens is closed and gone from the folder and from 
   await created;
   assert.deepEqual(await entryNames(await folder()), []);
   assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
+});
+
+test("a create that a worker asks for after it closed its files is refused before any entry of the file exists", async (context) => {
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  const handles = new WorkerFileHandles();
+  await handles.closeAll();
+  await assert.rejects(new InstallStore(handles).create("boot.img", 2), { name: "InvalidStateError" });
+  assert.deepEqual(await entryNames(files.root), []);
 });
 
 test("a package file is the only file in a folder of its own in page storage", async (context) => {

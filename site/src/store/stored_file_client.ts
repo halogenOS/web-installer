@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { UnreadableMessageError } from "../engine/messages.ts";
-import { errorOf, readReportedError } from "../engine/reported_error.ts";
+import { errorOf, readReportedError, type ReportedError } from "../engine/reported_error.ts";
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
 import { SinkFrom, type WritesAtOffsets } from "./sink_from.ts";
 import {
@@ -34,9 +34,25 @@ function errorOfRefusal(text: Uint8Array): Error {
     : errorOf(reported);
 }
 
+export class StoredFileCallError extends Error {
+  readonly reported: ReportedError;
+
+  constructor(reported: ReportedError) {
+    super(reported.message);
+    this.name = reported.name;
+    this.reported = reported;
+  }
+}
+
+interface WaitingCall {
+  answer: (outcome: CallOutcome) => void;
+  fail: (cause: Error) => void;
+}
+
 export class StoredFileClient {
   readonly #port: StoredFilePort;
-  readonly #waitingCalls = new Map<number, (outcome: CallOutcome) => void>();
+  readonly #waitingCalls = new Map<number, WaitingCall>();
+  #failure: Error | undefined;
   #exchange = StoredFileExchange.withRoom(0);
   #nextCall = 0;
 
@@ -45,11 +61,21 @@ export class StoredFileClient {
     port.onmessage = (event: MessageEvent<unknown>) => {
       const answer = readCallAnswer(event.data);
       if (answer === undefined) {
-        throw new UnreadableMessageError("The worker that holds the stored files sent an answer that cannot be read.");
+        const unreadable = new UnreadableMessageError(
+          "The worker that holds the stored files sent an answer that cannot be read.",
+        );
+        this.fail(unreadable);
+        throw unreadable;
       }
-      this.#waitingCalls.get(answer.id)?.(answer.outcome);
+      this.#waitingCalls.get(answer.id)?.answer(answer.outcome);
       this.#waitingCalls.delete(answer.id);
     };
+  }
+
+  fail(cause: Error): void {
+    this.#failure = cause;
+    for (const waiting of this.#waitingCalls.values()) waiting.fail(cause);
+    this.#waitingCalls.clear();
   }
 
   file(name: string): StoredFileAccess {
@@ -79,6 +105,10 @@ export class StoredFileClient {
 
   async keep(names: string[]): Promise<KeptFile[]> {
     return (await this.#call({ kind: StoredFileCallKind.Keep, names }, CallOutcomeKind.Kept)).files;
+  }
+
+  async list(): Promise<KeptFile[]> {
+    return (await this.#call({ kind: StoredFileCallKind.List }, CallOutcomeKind.Listed)).files;
   }
 
   async create(name: string, size: number): Promise<void> {
@@ -123,14 +153,16 @@ export class StoredFileClient {
   }
 
   #call<K extends CallOutcome["kind"]>(call: StoredFileCall, expected: K): Promise<OutcomeOf<K>> {
+    if (this.#failure !== undefined) return Promise.reject(this.#failure);
     const id = this.#nextCall;
     this.#nextCall += 1;
     return new Promise((resolve, reject) => {
-      this.#waitingCalls.set(id, (outcome) => {
-        if (isOutcomeOf(outcome, CallOutcomeKind.Failed)) reject(errorOf(outcome.error));
+      const answer = (outcome: CallOutcome): void => {
+        if (isOutcomeOf(outcome, CallOutcomeKind.Failed)) reject(new StoredFileCallError(outcome.error));
         else if (isOutcomeOf(outcome, expected)) resolve(outcome);
         else reject(new UnreadableMessageError(`The worker that holds the stored files answered ${call.kind} with ${outcome.kind}.`));
-      });
+      };
+      this.#waitingCalls.set(id, { answer, fail: reject });
       const message: StoredFileCallMessage = { id, call };
       this.#port.postMessage(message);
     });
