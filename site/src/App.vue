@@ -81,10 +81,10 @@ onBeforeUnmount(flow.endSession);
     <PageBackdrop />
 
     <header
-      class="col-span-full flex min-h-(--field-clearance) items-start justify-between gap-4
-             px-[clamp(1rem,3vw,2.5rem)] pt-[clamp(0.85rem,2.2svh,2.2rem)]"
+      class="col-span-full flex min-h-(--field-clearance) flex-wrap items-start justify-between gap-x-4 gap-y-1
+             px-[clamp(1rem,3vw,2.5rem)] pt-[clamp(0.85rem,2.2svh,2.2rem)] pb-3"
     >
-      <p class="flex min-h-11 items-center gap-[0.7rem] text-wedge-ink">
+      <p class="flex min-h-11 shrink-0 items-center gap-[0.7rem] text-wedge-ink">
         <img
           class="block h-auto w-[clamp(32px,4.4vw,42px)]"
           :src="logoUrl"
@@ -96,10 +96,10 @@ onBeforeUnmount(flow.endSession);
           halogenOS
         </span>
       </p>
-      <div class="flex gap-3">
+      <div class="flex shrink-0 gap-3">
         <a
-          class="flex items-center rounded-xl border border-border bg-surface px-4 text-sm text-on-surface-secondary
-                 hover:text-on-surface"
+          class="flex items-center rounded-xl border border-border bg-surface px-4 text-sm whitespace-nowrap
+                 text-on-surface-secondary hover:text-on-surface"
           :href="PRIVACY_POLICY_ADDRESS"
         >
           Privacy policy
