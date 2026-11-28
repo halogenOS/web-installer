@@ -28,7 +28,7 @@
           lockFile = ./Cargo.lock;
           outputHashes = {
             "image-archive-1.0.0" = "sha256-pbsqaL3B6I6bY8jI0Z5igI8AN7iG89bdU97nptESDJE=";
-            "release-0.1.0" = "sha256-YoKOWpPoyysZwViPErc3cLdNQUhbOai9ETTN0DatHKQ=";
+            "release-0.1.0" = "sha256-auAD2uu2b1l6m5a/xnYUWNPxOQsUm+KGuwHYGxpHoCw=";
           };
         };
       };
