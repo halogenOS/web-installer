@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use fastboot::{InstallStep, InstallSteps};
-use release::{GitRepository, Image, PartitionName, Release, Source, Step, StockPackage};
+use release::{
+    FlashSlot, GitRepository, Image, PartitionName, Release, Source, Step, StockPackage,
+};
 use serde::Serialize;
 use tsify::Tsify;
 use wasm_bindgen::JsValue;
@@ -146,8 +148,14 @@ impl From<fastboot::PhoneMode> for PhoneMode {
 #[derive(Clone, Copy, Debug, Serialize, Tsify)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub(crate) enum PlanStep<'a> {
-    Flash { partition: &'a str, logical: bool },
-    UpdateSuper { super_device: &'a str },
+    Flash {
+        partition: &'a str,
+        logical: bool,
+        slot: &'a FlashSlot,
+    },
+    UpdateSuper {
+        super_device: &'a str,
+    },
 }
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -157,10 +165,13 @@ impl<'a> From<InstallStep<'a>> for PlanStep<'a> {
     fn from(step: InstallStep<'a>) -> Self {
         match step {
             InstallStep::Flash {
-                partition, logical, ..
+                partition,
+                logical,
+                slot,
             } => Self::Flash {
                 partition: partition.as_str(),
                 logical,
+                slot,
             },
             InstallStep::UpdateSuper { super_device } => Self::UpdateSuper {
                 super_device: super_device.as_str(),

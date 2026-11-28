@@ -14,6 +14,7 @@ import {
   BlockEdge,
   BuildStepKind,
   CheckVerdict,
+  FlashSlot,
   PhoneAnswer,
   PhoneCheckKind,
   PhoneMode,
@@ -37,7 +38,7 @@ const PLAN: InstallPlan = {
   built: ["vendor"],
   sources: [{ repository: "maker/blobs", commit: "0123abcd" }],
   stockFiles: [{ file_name: "stock.zip", address: "https://release.example/stock.zip", sha256: "00", size: 7 }],
-  install: [{ step: PlanStepKind.Flash, partition: "boot", logical: false }],
+  install: [{ step: PlanStepKind.Flash, partition: "boot", logical: false, slot: FlashSlot.Current }],
   erasesOnWipe: true,
 };
 
