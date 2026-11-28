@@ -85,13 +85,17 @@ pub(crate) enum Progress<'a> {
     },
     Done {
         reboot_unconfirmed: Option<String>,
+        /// The failure to delete stored files of an earlier run that the release does not use.
         files_kept: Option<InstallFailure>,
     },
     WritingPackage {
         done: u64,
         total: u64,
     },
-    PackageSaved,
+    PackageSaved {
+        /// The failure to delete stored files of an earlier run that the release does not use.
+        files_kept: Option<InstallFailure>,
+    },
 }
 
 #[wasm_bindgen(typescript_custom_section)]

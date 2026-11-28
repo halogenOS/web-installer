@@ -177,10 +177,6 @@ export class WorkerStoragePage implements StoragePage {
     return this.#store.remove(name);
   }
 
-  removeAllFiles(): Promise<void> {
-    return this.#store.removeAll();
-  }
-
   report(progress: Progress): void {
     this.post({ kind: WorkerMessageKind.Progress, progress });
   }

@@ -87,7 +87,6 @@ test("processor workers on threads of their own read and write stored files at t
     [store.file("vendor.img").read(0, 4), store.file("odm.img").read(0, 3)],
     [new Uint8Array([4, 3, 2, 1]), new Uint8Array([3, 2, 1])],
   );
-  await store.removeAll();
 });
 
 test("a job on a thread of its own that reaches a missing stored file fails with the refusal of the worker that holds the files", async (context) => {

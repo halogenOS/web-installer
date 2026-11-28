@@ -53,9 +53,6 @@ async function performStoredFileCall(store: InstallStore, call: StoredFileCall):
     case StoredFileCallKind.Remove:
       await store.remove(call.name);
       return { kind: CallOutcomeKind.Done };
-    case StoredFileCallKind.RemoveAll:
-      await store.removeAll();
-      return { kind: CallOutcomeKind.Done };
   }
 }
 

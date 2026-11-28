@@ -29,7 +29,7 @@ async function folderOfStore(files: OriginPrivateFiles): Promise<FileSystemDirec
   const store = new InstallStore();
   await store.create("probe", 0);
   const [name] = await entryNames(files.root);
-  await store.removeAll();
+  await store.remove("probe");
   assert.ok(name !== undefined);
   return files.root.getDirectoryHandle(name, { create: true });
 }
@@ -168,27 +168,6 @@ test("a file removed while it opens is closed and gone from the folder and from 
   await created;
   assert.deepEqual(await entryNames(await folder()), []);
   assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
-});
-
-test("removing all files while one opens closes it and removes the folder of the store", async (context) => {
-  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  const store = new InstallStore();
-  const created = store.create("boot.img", 2);
-  await store.removeAll();
-  await created;
-  assert.deepEqual(await entryNames(files.root), []);
-  assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
-});
-
-test("removing all files closes them and removes the folder of the store, and leaves other entries in page storage", async (context) => {
-  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  await files.root.getDirectoryHandle("other", { create: true });
-  const store = new InstallStore();
-  await store.create("boot.img", 2);
-  await store.create("dtbo.img", 2);
-  await store.removeAll();
-  assert.deepEqual(await entryNames(files.root), ["other"]);
-  assert.throws(() => store.file("dtbo.img"), /no stored file dtbo.img/);
 });
 
 test("a package file is the only file in a folder of its own in page storage", async (context) => {

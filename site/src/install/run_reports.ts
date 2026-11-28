@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { BuildStepKind, Stage } from "../wasm/contract_constants.ts";
-import type { AskedGroupReport, InstallPlan, PhoneCheck, PickId, Progress, ShownPick, Step } from "../wasm/contract.ts";
+import type {
+  AskedGroupReport,
+  InstallFailure,
+  InstallPlan,
+  PhoneCheck,
+  PickId,
+  Progress,
+  ShownPick,
+  Step,
+} from "../wasm/contract.ts";
 import { rowOfStep, type RowStep } from "./build_rows.ts";
 import { InstallStep, STEP_OF_STAGE } from "./install_steps.ts";
 
@@ -81,6 +90,7 @@ export interface RunReports {
   sent: Amount | undefined;
   packageWritten: Amount | undefined;
   end: InstallEnd | undefined;
+  filesKept: InstallFailure | undefined;
   failedAttempts: number | undefined;
   phoneMessages: string[];
 }
@@ -98,6 +108,7 @@ export function emptyReports(): RunReports {
     sent: undefined,
     packageWritten: undefined,
     end: undefined,
+    filesKept: undefined,
     failedAttempts: undefined,
     phoneMessages: [],
   };
@@ -136,7 +147,6 @@ function recordWait(reports: RunReports, wait: StepWait): void {
       break;
     case BuildStepKind.ReleaseFiles:
     case BuildStepKind.StockFirmware:
-    case BuildStepKind.SharedStoreRemoval:
     case BuildStepKind.Zip:
       break;
   }
@@ -157,7 +167,9 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
     case Stage.Connecting:
     case Stage.Checking:
     case Stage.ReadingRelease:
+      break;
     case Stage.PackageSaved:
+      reports.filesKept = progress.filesKept;
       break;
     case Stage.ReleaseRead: {
       const { device, build, shipped, built, sources, stockFiles, install } = progress;

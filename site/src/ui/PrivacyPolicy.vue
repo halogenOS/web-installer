@@ -136,9 +136,10 @@ onBeforeUnmount(() => {
     <p>
       The page stores the files that it downloads, the images that it builds and, in a browser without a save dialog,
       the installable zip in the storage of your browser for this page, the origin private file system. This storage
-      is strictly necessary to provide the installation that you asked for, under § 25(2) No. 2 TDDDG. Each
-      installation empties it first, and a completed installation removes its files. The page deletes the files of an
-      installation that stopped when the next one starts, and a stored zip when the next zip replaces it. Clearing the
+      is strictly necessary to provide the installation that you asked for, under § 25(2) No. 2 TDDDG. An
+      installation keeps the files that it downloaded and the images that it built after it ends, so that a later
+      installation does not download them again. When an installation starts, the page deletes every kept file that
+      the chosen release does not use. The page deletes a stored zip when the next zip replaces it. Clearing the
       data of this site in your browser deletes them at any time. The page sets no cookies and stores nothing else on your device.
     </p>
 

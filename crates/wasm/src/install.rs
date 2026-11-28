@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host_link::{LinkFailure, PageLink};
 use crate::images_for::ImagesFor;
-use crate::install_failure::{FilesKept, InstallError};
+use crate::install_failure::InstallError;
 use crate::page::{InstallPage, OpenFailure, Page, Storage};
 use crate::phone_check_report::PhoneCheck;
 use crate::phone_refusal::{PhoneRefusal, checked_phone_or_refusal};
@@ -46,7 +46,7 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
         ImagesFor::Install,
         steps.steps(),
     )));
-    store_checked_images(page, &release, &published, ImagesFor::Install).await?;
+    let files_kept = store_checked_images(page, &release, &published, ImagesFor::Install).await?;
     let prepared = PreparedInstall::read(steps, &**page)?;
     page.report(&Progress::Connecting);
     let (fastboot, phone) = loop {
@@ -64,13 +64,12 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
         &mut PageInstallHost(page.clone()),
     )
     .await?;
-    let files_kept = page.remove_all_files().await.err().map(FilesKept);
     page.report(&Progress::Done {
         reboot_unconfirmed: match &end {
             InstallEnd::InRecovery => None,
             InstallEnd::RebootUnconfirmed(reason) => Some(reason.to_string()),
         },
-        files_kept: files_kept.as_ref().map(FilesKept::to_install_failure),
+        files_kept,
     });
     Ok(())
 }

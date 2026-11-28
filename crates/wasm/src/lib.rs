@@ -74,6 +74,7 @@ mod stock_files;
 mod stock_firmware_picks;
 #[cfg(test)]
 mod stock_part_doubles;
+mod stored_copies;
 mod stored_files;
 mod stored_parts;
 mod stored_pieces;

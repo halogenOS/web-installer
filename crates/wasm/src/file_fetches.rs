@@ -63,7 +63,7 @@ impl<'a> Fetch<'a> {
         }
     }
 
-    fn record_checked(&self) -> Result<(), ReleaseFilesError> {
+    pub(crate) fn record_checked(&self) -> Result<(), ReleaseFilesError> {
         match &self.placement {
             Placement::InStore(record) => record.append(&CheckedFile::of(&self.to)),
             Placement::WholeImage(_) => Ok(()),
@@ -82,6 +82,7 @@ pub(crate) async fn fetch_all(
         let arrival = arrived.file(fetch.to.size);
         if let Some(file) = picked.file(&fetch.file) {
             file.copy_to(storage, &fetch.to, &arrival)?;
+            fetch.record_checked()?;
         } else {
             let begun = begin_fetch(storage, fetch, arrival.clone())?;
             begun_fetches.push((fetch, begun, arrival));

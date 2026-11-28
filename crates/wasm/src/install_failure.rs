@@ -29,7 +29,8 @@ pub(crate) enum InstallError {
     Files(ReleaseFilesError),
 }
 
-/// The browser did not delete the files that a finished install stored.
+/// The browser did not delete stored files of an earlier run that the release of this run does not
+/// use.
 #[derive(Debug)]
 pub(crate) struct FilesKept(pub(crate) HostFailure);
 
@@ -77,8 +78,8 @@ impl FilesKept {
     pub(crate) fn to_install_failure(&self) -> InstallFailure {
         InstallFailure::new(
             self,
-            "The next install deletes them. To delete them now, clear the data of this site in \
-             the settings of the browser.",
+            "The next run deletes them. To delete them now, clear the data of this site in the \
+             settings of the browser.",
         )
     }
 }
@@ -87,7 +88,7 @@ impl fmt::Display for FilesKept {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "The browser did not delete the files that the install stored: {}",
+            "The browser did not delete stored files that this release does not use: {}",
             self.0
         )
     }

@@ -73,7 +73,7 @@ mod tests {
     use super::*;
     use crate::image_archive_files::copy_partition_files;
     use crate::stock_files::StockFile;
-    use crate::stored_files::StockFileStore;
+    use crate::stored_files::{StoreFile, StoredName};
 
     const SYSTEM_LEN: usize = 300_000;
     const VENDOR_LEN: usize = 200_000;
@@ -173,7 +173,7 @@ mod tests {
             path: FILE_NAME.parse().unwrap(),
             sha256: Sha256Digest::of(&content),
             size: to_len(content.len()),
-            to: StockFileStore::Shared,
+            to: StoredName::SharedStore(StoreFile::First).to_string(),
             offset: to_len(offset),
         }];
         let store = RefCell::new(vec![0; offset + content.len() + BLOCK]);
@@ -294,10 +294,15 @@ mod tests {
             stock_file(
                 "b-stored-before",
                 &second,
-                StockFileStore::Own("vendor".parse().unwrap()),
+                StoredName::OwnStore(&"vendor".parse().unwrap(), StoreFile::First).to_string(),
                 first.len(),
             ),
-            stock_file("a-stored-after", &first, StockFileStore::Shared, 0),
+            stock_file(
+                "a-stored-after",
+                &first,
+                StoredName::SharedStore(StoreFile::First).to_string(),
+                0,
+            ),
         ];
         let store = RefCell::new(vec![0; first.len() + second.len()]);
         let copied_to = RefCell::new(Vec::new());
@@ -319,7 +324,8 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(*copied_to.borrow(), ["shared-files.store", "vendor.store"]);
+        let in_path_order = [&stock_files[1], &stock_files[0]].map(|file| file.to.clone());
+        assert_eq!(*copied_to.borrow(), in_path_order);
         assert_eq!(store.into_inner(), [first, second].concat());
     }
 }

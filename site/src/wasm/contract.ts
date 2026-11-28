@@ -109,7 +109,6 @@ export interface StoragePage extends ReleaseSite {
   canDownload(address: string): Promise<boolean>;
   pickedFiles(): Promise<PickedPageFile[]>;
   removeFile(name: string): Promise<void>;
-  removeAllFiles(): Promise<void>;
   report(progress: Progress): void;
 }
 

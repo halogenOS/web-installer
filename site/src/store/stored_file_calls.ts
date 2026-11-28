@@ -9,7 +9,6 @@ export const StoredFileCallKind = {
   Create: "create",
   Seal: "seal",
   Remove: "remove",
-  RemoveAll: "remove_all",
 } as const;
 type StoredFileCallKind = (typeof StoredFileCallKind)[keyof typeof StoredFileCallKind];
 
@@ -17,8 +16,7 @@ export type StoredFileCall =
   | { kind: typeof StoredFileCallKind.Keep; names: string[] }
   | { kind: typeof StoredFileCallKind.Create; name: string; size: number }
   | { kind: typeof StoredFileCallKind.Seal; name: string }
-  | { kind: typeof StoredFileCallKind.Remove; name: string }
-  | { kind: typeof StoredFileCallKind.RemoveAll };
+  | { kind: typeof StoredFileCallKind.Remove; name: string };
 
 export interface StoredFileCallMessage {
   id: number;
@@ -56,7 +54,6 @@ const READ_CALL: Record<StoredFileCallKind, (fields: Record<string, unknown>) =>
     typeof name === "string" ? { kind: StoredFileCallKind.Seal, name } : undefined,
   [StoredFileCallKind.Remove]: ({ name }) =>
     typeof name === "string" ? { kind: StoredFileCallKind.Remove, name } : undefined,
-  [StoredFileCallKind.RemoveAll]: () => ({ kind: StoredFileCallKind.RemoveAll }),
 };
 
 const CALL_KINDS: readonly unknown[] = Object.values(StoredFileCallKind);

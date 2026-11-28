@@ -3,23 +3,23 @@
 
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
+use std::io::Write;
 
-use byte_io::SourceError;
+use byte_io::{Body, CopyError, READ_PIECE_LEN, Scratch, SourceError, visit_pieces};
 
 use release::{PartitionName, SourceIndex};
-use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
-use tsify::Tsify;
 
 use crate::firmware_source::FirmwareSource;
+use crate::host_sink::HostSink;
 use crate::page::Storage;
 use crate::release_files_failure::ReleaseFilesError;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum StoredName<'a> {
     Image(&'a PartitionName),
-    OwnStore(&'a PartitionName),
-    SharedStore,
+    OwnStore(&'a PartitionName, StoreFile),
+    SharedStore(StoreFile),
     SuperEmpty,
     StockPart {
         source: SourceIndex,
@@ -36,8 +36,8 @@ impl Display for StoredName<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Image(partition) => write!(f, "{partition}.img"),
-            Self::OwnStore(partition) => write!(f, "{partition}.store"),
-            Self::SharedStore => f.write_str("shared-files.store"),
+            Self::OwnStore(partition, file) => write!(f, "{partition}-{}.store", file.number()),
+            Self::SharedStore(file) => write!(f, "shared-files-{}.store", file.number()),
             Self::SuperEmpty => f.write_str("super_empty.img"),
             Self::StockPart {
                 source,
@@ -55,17 +55,22 @@ impl Display for StoredName<'_> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, Tsify)]
-pub(crate) enum StockFileStore {
-    Own(PartitionName),
-    Shared,
+/// One of the two stored files of a file store. A run that places the files of a store at other
+/// offsets than the earlier run writes the other stored file, so that it can copy the files that
+/// it reuses from the stored file of the earlier run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StoreFile {
+    First,
+    Second,
 }
 
-impl StockFileStore {
-    pub(crate) fn stored_name(&self) -> StoredName<'_> {
+impl StoreFile {
+    pub(crate) const BOTH: [Self; 2] = [Self::First, Self::Second];
+
+    fn number(self) -> u8 {
         match self {
-            Self::Own(partition) => StoredName::OwnStore(partition),
-            Self::Shared => StoredName::SharedStore,
+            Self::First => 1,
+            Self::Second => 2,
         }
     }
 }
@@ -98,6 +103,30 @@ pub(crate) async fn create_stored_file(
         .create_file(name, size)
         .await
         .map_err(|failure| ReleaseFilesError::store_write(name, failure))
+}
+
+/// Copies the bytes of `body` to the place of `to`, handing each piece to `copied`.
+/// `unreadable` names the failure to read `body`.
+pub(crate) fn copy_to_stored_file(
+    storage: &Storage,
+    body: &dyn Body,
+    to: &Destination<'_>,
+    mut copied: impl FnMut(&[u8]),
+    unreadable: impl FnOnce(SourceError) -> ReleaseFilesError,
+) -> Result<(), ReleaseFilesError> {
+    let stored = to.name.to_string();
+    let mut sink = HostSink::open(storage.file_from(&stored, to.offset)?)?;
+    let _copied: u64 = visit_pieces(body, &mut Scratch::new(READ_PIECE_LEN), |piece| {
+        sink.write_all(piece).map_err(CopyError::Sink)?;
+        copied(piece);
+        Ok(())
+    })
+    .map_err(|error| match error {
+        CopyError::Source(source) => unreadable(source),
+        CopyError::Sink(source) => ReleaseFilesError::store_write(&stored, source),
+    })?;
+    sink.flush()
+        .map_err(|source| ReleaseFilesError::store_write(&stored, source))
 }
 
 #[derive(Clone, Copy)]

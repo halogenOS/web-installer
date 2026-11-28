@@ -11,7 +11,6 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
-use crate::host::HostFailure;
 use crate::host_source::HostSource;
 use crate::images_for::ImagesFor;
 use crate::package_failure::PackageFailure;
@@ -56,8 +55,9 @@ async fn run(
         write_package(storage, release, page, &stored, &needs).await
     });
     graph.run().await?;
-    let _removed_or_left_for_next_run: Result<(), HostFailure> = storage.remove_all_files().await;
-    storage.report(&Progress::PackageSaved);
+    storage.report(&Progress::PackageSaved {
+        files_kept: plan.files_kept(),
+    });
     Ok(())
 }
 

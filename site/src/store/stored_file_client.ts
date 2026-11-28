@@ -93,10 +93,6 @@ export class StoredFileClient {
     await this.#call({ kind: StoredFileCallKind.Remove, name }, CallOutcomeKind.Done);
   }
 
-  async removeAll(): Promise<void> {
-    await this.#call({ kind: StoredFileCallKind.RemoveAll }, CallOutcomeKind.Done);
-  }
-
   #exchangeWithRoom(room: number): StoredFileExchange {
     if (this.#exchange.data.length < room) this.#exchange = StoredFileExchange.withRoom(room);
     return this.#exchange;

@@ -25,7 +25,7 @@ use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::reset_decode::{ArchiveDecode, DecodeStart};
 use crate::stock_firmware_picks::PickedParts;
-use crate::stored_files::{StockFileStore, StoredName, create_stored_file};
+use crate::stored_files::{StoredName, create_stored_file};
 use crate::stored_parts::{JobPart, StockPart, drop_part_records_on_difference, fill_parts};
 use crate::stored_reads::{
     MissedBytes, PartiallyStoredPart, StoredRead, merge_ranges, read_in_rounds,
@@ -290,19 +290,17 @@ async fn copy_package_file<S: Write>(
     if !missing.is_empty() {
         return Ok(StoredRead::Missing(missing));
     }
-    let to = file.to.stored_name().to_string();
-    let mut sink = sink_at(&to, file.offset).await?;
+    let to = &file.to;
+    let mut sink = sink_at(to, file.offset).await?;
     let copied = match missed.resolve_read(package.copy_found_file(&found, file.sha256, &mut sink))
     {
         Ok(copied) => copied,
-        Err(CopyFileError::Sink(source)) => {
-            return Err(ReleaseFilesError::store_write(&to, source));
-        }
+        Err(CopyFileError::Sink(source)) => return Err(ReleaseFilesError::store_write(to, source)),
         Err(CopyFileError::Package(error)) => return Err(reading.failure(*error)),
     };
     let _written_out: S = sink
         .into_inner()
-        .map_err(|error| ReleaseFilesError::store_write(&to, error))?;
+        .map_err(|error| ReleaseFilesError::store_write(to, error))?;
     Ok(copied)
 }
 
@@ -312,7 +310,8 @@ pub(crate) struct StockFile {
     pub(crate) path: ImagePath,
     pub(crate) sha256: Sha256Digest,
     pub(crate) size: u64,
-    pub(crate) to: StockFileStore,
+    /// The name of the stored file of the store that the file is copied into.
+    pub(crate) to: String,
     pub(crate) offset: u64,
 }
 
@@ -380,6 +379,7 @@ mod tests {
     use super::*;
     use crate::filled_ranges::StoredLayout;
     use crate::stock_part_doubles::{fill_as_downloaded, filled_ranges, ranged_part};
+    use crate::stored_files::StoreFile;
 
     #[derive(Clone, Default)]
     struct CopiedBytes(Rc<RefCell<Vec<u8>>>);
@@ -402,7 +402,7 @@ mod tests {
             path: path.parse().unwrap(),
             sha256: Sha256Digest::of(&content),
             size: to_len(content.len()),
-            to: StockFileStore::Shared,
+            to: StoredName::SharedStore(StoreFile::First).to_string(),
             offset: 0,
         }
     }

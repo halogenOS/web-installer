@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::iter;
@@ -108,7 +108,7 @@ impl KeptStores {
         &self,
         storage: &Storage,
         store: StoredName<'_>,
-    ) -> Result<(), ReleaseFilesError> {
+    ) -> Result<(), HostFailure> {
         let Some(kept) = self.get(store) else {
             return Ok(());
         };
@@ -204,16 +204,27 @@ impl<H: Serialize, L: Serialize> RecordedStore<'_, H, L> {
         storage: &Storage,
         kept: &[L],
     ) -> Result<StoreRecord<L>, ReleaseFilesError> {
-        let name = finished_slices_name(self.store);
-        create_stored_file(storage, &name, 0).await?;
-        let sink = PageRecord {
-            storage: storage.clone(),
-            store: self.store.to_string(),
-            sink: HostSink::open(storage.file_from(&name, 0)?)?,
-            name: name.clone(),
-        };
-        StoreRecord::start(name, Box::new(sink), &self.header, kept)
+        start_record(storage, self.store, &self.header, kept).await
     }
+}
+
+/// Writes the record of `store` anew with `header` and the slices `kept`, for the slices that
+/// this run adds.
+pub(crate) async fn start_record<H: Serialize, L: Serialize>(
+    storage: &Storage,
+    store: StoredName<'_>,
+    header: &H,
+    kept: &[L],
+) -> Result<StoreRecord<L>, ReleaseFilesError> {
+    let name = finished_slices_name(store);
+    create_stored_file(storage, &name, 0).await?;
+    let sink = PageRecord {
+        storage: storage.clone(),
+        store: store.to_string(),
+        sink: HostSink::open(storage.file_from(&name, 0)?)?,
+        name: name.clone(),
+    };
+    StoreRecord::start(name, Box::new(sink), header, kept)
 }
 
 /// Where the lines of a record go.
@@ -249,7 +260,7 @@ impl RecordSink for PageRecord {
 /// record takes no more lines.
 pub(crate) struct StoreRecord<L> {
     name: String,
-    held_earlier: bool,
+    held_earlier: Cell<bool>,
     sink: RefCell<Option<Box<dyn RecordSink>>>,
     line: PhantomData<L>,
 }
@@ -266,7 +277,7 @@ impl<L: Serialize> StoreRecord<L> {
         sink.append(&record_bytes(header, kept))?;
         Ok(Self {
             name,
-            held_earlier: !kept.is_empty(),
+            held_earlier: Cell::new(!kept.is_empty()),
             sink: RefCell::new(Some(sink)),
             line: PhantomData,
         })
@@ -277,6 +288,12 @@ impl<L: Serialize> StoreRecord<L> {
             Some(sink) => sink.append(&json_line(line)),
             None => Ok(()),
         }
+    }
+
+    /// Appends `line` for bytes that this run took from a store of an earlier run.
+    pub(crate) fn append_held_earlier(&self, line: &L) -> Result<(), ReleaseFilesError> {
+        self.held_earlier.set(true);
+        self.append(line)
     }
 }
 
@@ -300,15 +317,6 @@ fn write_flushed(sink: &mut HostSink, name: &str, bytes: &[u8]) -> Result<(), Re
         .map_err(|source| ReleaseFilesError::store_write(name, source))
 }
 
-pub(crate) async fn remove_store(
-    storage: &Storage,
-    store: StoredName<'_>,
-) -> Result<(), ReleaseFilesError> {
-    storage.remove_file(&store.to_string()).await?;
-    storage.remove_file(&finished_slices_name(store)).await?;
-    Ok(())
-}
-
 /// Passes on `result`. A failure that finds stored bytes differing from the release first drops
 /// `records`, so that the next run downloads their bytes again instead of failing on them again.
 pub(crate) async fn drop_records_on_difference<'r, L: 'r, T>(
@@ -321,7 +329,7 @@ pub(crate) async fn drop_records_on_difference<'r, L: 'r, T>(
     };
     let mut held_earlier = false;
     for record in records {
-        held_earlier |= record.held_earlier;
+        held_earlier |= record.held_earlier.get();
         let Some(sink) = record.sink.borrow_mut().take() else {
             continue;
         };

@@ -12,7 +12,6 @@ pub(crate) enum BuildStep<'a> {
     StockFirmware,
     ReadyMadeImages,
     Image { partition: &'a str },
-    SharedStoreRemoval,
     Zip,
 }
 

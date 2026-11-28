@@ -277,9 +277,9 @@ test("saving a package runs the engine on the release, compresses on the given p
     const compressedBytes = await page.compressChunk(ChunkOperationKind.ReplaceXz, new Uint8Array([1, 2, 3]));
     await page.writePackage(new Uint8Array(compressedBytes));
     await page.closePackage();
-    page.report({ stage: Stage.PackageSaved });
+    page.report({ stage: Stage.PackageSaved, filesKept: undefined });
   });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved }));
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved, filesKept: undefined }));
   assert.deepEqual(saved, [RELEASE_TAG]);
   assert.deepEqual(storedNames, ["package.zip"]);
   assert.deepEqual(await readStoredFile(folder, "package.zip"), new Uint8Array([3, 2, 1]));
@@ -326,9 +326,9 @@ test("a package kept in page storage is created by the worker once the run start
   const scope = saveOnFile(context, { kind: FileChoice.Stored, name: "package.zip" }, async (page) => {
     await page.writePackage(new Uint8Array([1, 2]));
     await page.closePackage();
-    page.report({ stage: Stage.PackageSaved });
+    page.report({ stage: Stage.PackageSaved, filesKept: undefined });
   });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved }));
+  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved, filesKept: undefined }));
   assert.deepEqual(new Uint8Array(await (await readStoredPackage("package.zip")).arrayBuffer()), new Uint8Array([1, 2]));
   await assert.rejects(readStoredPackage("earlier.zip"), { name: "NotFoundError" });
 });

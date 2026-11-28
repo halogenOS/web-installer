@@ -94,9 +94,6 @@ extern "C" {
     #[wasm_bindgen(method, catch, js_name = removeFile)]
     fn remove_file(this: &StoragePage, name: &str) -> Result<Promise, JsValue>;
 
-    #[wasm_bindgen(method, catch, js_name = removeAllFiles)]
-    fn remove_all_files(this: &StoragePage) -> Result<Promise, JsValue>;
-
     #[wasm_bindgen(method)]
     fn report(this: &StoragePage, progress: JsValue);
 
@@ -371,11 +368,6 @@ impl Storage {
 
     pub(crate) async fn remove_file(&self, name: &str) -> Result<(), HostFailure> {
         let _removed: JsValue = settle_value(self.0.remove_file(name)).await?;
-        Ok(())
-    }
-
-    pub(crate) async fn remove_all_files(&self) -> Result<(), HostFailure> {
-        let _removed: JsValue = settle_value(self.0.remove_all_files()).await?;
         Ok(())
     }
 

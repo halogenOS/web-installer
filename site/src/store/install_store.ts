@@ -181,11 +181,4 @@ export class InstallStore {
     this.#files.get(name)?.close();
     this.#files.delete(name);
   }
-
-  async removeAll(): Promise<void> {
-    await Promise.allSettled(this.#opening.values());
-    for (const file of this.#files.values()) file.close();
-    this.#files.clear();
-    await removeDirectory(await navigator.storage.getDirectory(), INSTALL_DIRECTORY);
-  }
 }

@@ -274,7 +274,7 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   page.showSaveFilePicker = () => Promise.resolve(chosen);
   await flow.start();
   await flow.saveZip();
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.storedPackage.value, undefined);
   assert.ok(workers.all.every((worker) => worker.ended));
@@ -303,7 +303,7 @@ test("a zip kept in page storage is handed over once the run saved it, and the r
     name: `${RELEASE.build}.zip`,
   });
   await createPackageFile(`${RELEASE.build}.zip`);
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved } });
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.storedPackage.value?.name, `${RELEASE.build}.zip`);
   assert.ok(workers.all.every((worker) => worker.ended));

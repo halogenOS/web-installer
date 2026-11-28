@@ -180,6 +180,10 @@ function isOptionalText(value: unknown): boolean {
   return value === undefined || typeof value === "string";
 }
 
+function isOptionalFailure(value: unknown): boolean {
+  return value === undefined || isInstallFailure(value);
+}
+
 function isOptionalAnswer(value: unknown): boolean {
   return value === undefined || PHONE_ANSWERS.includes(value);
 }
@@ -227,12 +231,11 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.Installing]: (value) =>
     hasNumbers(value, "index", "count") && isRecord(value.step) && hasTexts(value.step, "step"),
   [Stage.Sending]: (value) => hasNumbers(value, "done", "total"),
-  [Stage.Done]: (value) =>
-    isOptionalText(value.rebootUnconfirmed) && (value.filesKept === undefined || isInstallFailure(value.filesKept)),
+  [Stage.Done]: (value) => isOptionalText(value.rebootUnconfirmed) && isOptionalFailure(value.filesKept),
   [Stage.ReadingRelease]: () => true,
   [Stage.ReleaseRead]: hasPlan,
   [Stage.WritingPackage]: (value) => hasNumbers(value, "done", "total"),
-  [Stage.PackageSaved]: () => true,
+  [Stage.PackageSaved]: (value) => isOptionalFailure(value.filesKept),
 };
 
 const STAGES: readonly unknown[] = Object.values(Stage);

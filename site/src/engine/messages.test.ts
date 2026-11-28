@@ -68,6 +68,8 @@ test("a progress message is read when it has the fields of its stage", () => {
     { stage: Stage.PhoneRefused, failure: FAILURE },
     { stage: Stage.Done, rebootUnconfirmed: undefined, filesKept: undefined },
     { stage: Stage.Done, rebootUnconfirmed: "unknown command", filesKept: FAILURE },
+    { stage: Stage.PackageSaved, filesKept: undefined },
+    { stage: Stage.PackageSaved, filesKept: FAILURE },
     { stage: Stage.ReleaseRead, ...PLAN },
   ];
   for (const progress of progresses) {

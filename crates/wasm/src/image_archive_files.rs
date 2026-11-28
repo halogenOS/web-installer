@@ -148,17 +148,17 @@ pub(crate) async fn copy_partition_files<S: Write>(
         let found = image_files
             .find_file(file.path.as_str())
             .map_err(image_file_failure)?;
-        let to = file.to.stored_name().to_string();
-        let mut sink = sink_at(&to, file.offset).await?;
+        let to = &file.to;
+        let mut sink = sink_at(to, file.offset).await?;
         done += image_files
             .copy_found_file(&found, file.sha256, &mut sink)
             .map_err(|error| match error {
-                CopyFileError::Sink(source) => ReleaseFilesError::store_write(&to, source),
+                CopyFileError::Sink(source) => ReleaseFilesError::store_write(to, source),
                 CopyFileError::Package(error) => ReleaseFilesError::StockImageFile(error),
             })?;
         let _written_out: S = sink
             .into_inner()
-            .map_err(|error| ReleaseFilesError::store_write(&to, error))?;
+            .map_err(|error| ReleaseFilesError::store_write(to, error))?;
         copied(done);
     }
     Ok(done)

@@ -39,7 +39,6 @@ test("a worker reads the bytes that another worker stored, while that worker goe
   const first = [...reader.read(0, 2)];
   writer.writeAt(4, new Uint8Array([5, 6]));
   assert.deepEqual([first, [...reader.read(0, 6)], reader.size()], [[1, 2], [1, 2, 0, 0, 5, 6], 6]);
-  await files.removeAll();
 });
 
 test("each piece written through a sink is in the stored file once its write returns", async (context) => {
@@ -53,7 +52,6 @@ test("each piece written through a sink is in the stored file once its write ret
   sink.flush();
   assert.deepEqual([taken, storedAfterFirst], [2, [1, 2]]);
   assert.deepEqual(store.file("vendor.img").read(0, 8), new Uint8Array([0, 0, 0, 0, 1, 2, 3, 0]));
-  await files.removeAll();
 });
 
 test("a refused request throws with the name and message of the refusal, whether its reason fits the exchange or not", async (context) => {
@@ -66,7 +64,6 @@ test("a refused request throws with the name and message of the refusal, whether
     failureNamed("QuotaExceededError", /boot.img/),
   );
   assert.deepEqual(store.file("boot.img").read(0, 4), new Uint8Array(4));
-  await files.removeAll();
 });
 
 test("a refused write whose reason does not fit the exchange runs once, and the reason comes with a request of its own", async (context) => {
@@ -90,7 +87,6 @@ test("a refused write whose reason does not fit the exchange runs once, and the 
   await files.create("boot.img", 4);
   assert.throws(() => files.write("boot.img", 3, new Uint8Array(2)), failureNamed("QuotaExceededError", /boot.img/));
   assert.deepEqual(asked, ["call", StoredFileRequestKind.Write, StoredFileRequestKind.RefusalText]);
-  await store.removeAll();
 });
 
 test("a request that cannot be read is refused in its exchange, and one without an exchange cannot be answered", (context) => {
