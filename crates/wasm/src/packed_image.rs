@@ -268,16 +268,16 @@ mod tests {
     }
 
     #[test]
-    fn copies_the_stock_files_of_a_partition_in_the_order_of_their_data_in_the_image() {
+    fn copies_the_stock_files_of_a_partition_in_the_order_of_their_paths() {
         let (first, second) = (image_bytes(4, 1000), image_bytes(5, 2000));
         let vendor = erofs_of_plain_files(&[
             PlainFile {
-                name: "stored-first",
+                name: "a-stored-after",
                 block: 5,
                 content: &first,
             },
             PlainFile {
-                name: "stored-second",
+                name: "b-stored-before",
                 block: 3,
                 content: &second,
             },
@@ -291,13 +291,13 @@ mod tests {
             offset: to_len(offset),
         };
         let stock_files = [
-            stock_file("stored-first", &first, StockFileStore::Shared, 0),
             stock_file(
-                "stored-second",
+                "b-stored-before",
                 &second,
                 StockFileStore::Own("vendor".parse().unwrap()),
                 first.len(),
             ),
+            stock_file("a-stored-after", &first, StockFileStore::Shared, 0),
         ];
         let store = RefCell::new(vec![0; first.len() + second.len()]);
         let copied_to = RefCell::new(Vec::new());
@@ -319,7 +319,7 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        assert_eq!(*copied_to.borrow(), ["vendor.store", "shared-files.store"]);
+        assert_eq!(*copied_to.borrow(), ["shared-files.store", "vendor.store"]);
         assert_eq!(store.into_inner(), [first, second].concat());
     }
 }

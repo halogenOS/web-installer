@@ -10,7 +10,7 @@ use image_archive::{ArchiveError, Decoded, ImageArchive};
 use release::PartitionName;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
-use stock_package::{CopyFileError, PartitionFile, PartitionFiles};
+use stock_package::{CopyFileError, PartitionFiles};
 use tsify::Tsify;
 
 use crate::cpu_job::JobFile;
@@ -128,6 +128,9 @@ pub(crate) fn files_by_partition(
     by_partition
 }
 
+/// Copies each of `files` from the filesystem of `image` right after finding it, so the first file
+/// is copied before the last one is found. The files go in the order of their paths, which keeps
+/// the files of one directory together.
 pub(crate) async fn copy_partition_files<S: Write>(
     image: PackedImage,
     partition: &PartitionName,
@@ -135,10 +138,16 @@ pub(crate) async fn copy_partition_files<S: Write>(
     sink_at: impl AsyncFn(&str, u64) -> Result<S, ReleaseFilesError>,
     copied: &dyn Fn(u64),
 ) -> Result<u64, ReleaseFilesError> {
+    let image_file_failure = |error| ReleaseFilesError::StockImageFile(Box::new(error));
     let mut image_files = PartitionFiles::open(partition.as_str(), Rc::new(image), READ_PIECE_LEN)
-        .map_err(|error| ReleaseFilesError::StockImageFile(Box::new(error)))?;
+        .map_err(image_file_failure)?;
+    let mut in_path_order = files.to_vec();
+    in_path_order.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     let mut done = 0;
-    for (found, file) in find_in_disk_order(&image_files, files)? {
+    for file in in_path_order {
+        let found = image_files
+            .find_file(file.path.as_str())
+            .map_err(image_file_failure)?;
         let to = file.to.stored_name().to_string();
         let mut sink = sink_at(&to, file.offset).await?;
         done += image_files
@@ -150,28 +159,6 @@ pub(crate) async fn copy_partition_files<S: Write>(
         copied(done);
     }
     Ok(done)
-}
-
-fn find_in_disk_order<'f>(
-    image_files: &PartitionFiles,
-    files: &[&'f StockFile],
-) -> Result<Vec<(PartitionFile, &'f StockFile)>, ReleaseFilesError> {
-    let mut found = files
-        .iter()
-        .map(|&file| {
-            let image_file_failure = |error| ReleaseFilesError::StockImageFile(Box::new(error));
-            let found = image_files
-                .find_file(file.path.as_str())
-                .map_err(image_file_failure)?;
-            let start = image_files.data_start(&found).map_err(image_file_failure)?;
-            Ok((start, found, file))
-        })
-        .collect::<Result<Vec<_>, ReleaseFilesError>>()?;
-    found.sort_by_key(|(start, ..)| (start.is_none(), *start));
-    Ok(found
-        .into_iter()
-        .map(|(_, found, file)| (found, file))
-        .collect())
 }
 
 pub(crate) fn write_image(

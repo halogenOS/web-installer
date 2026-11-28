@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, CopyError, Scratch, SourceError, visit_pieces};
-use fs_read::{DataStart, ImageFile, ImageFiles};
+use fs_read::{ImageFile, ImageFiles};
 use sha256::{RunningDigest, Sha256Digest};
 
 use crate::{CopyFileError, PackageError};
@@ -81,20 +81,6 @@ impl PartitionFiles {
             path: path.to_owned(),
             file,
         })
-    }
-
-    /// Where the image stores the first bytes of `file`, `None` when it stores none.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`PackageError::Filesystem`] when the layout of `file` cannot be read.
-    pub fn data_start(&self, file: &PartitionFile) -> Result<Option<DataStart>, PackageError> {
-        file.file
-            .data_start()
-            .map_err(|source| PackageError::Filesystem {
-                partition: self.partition.clone(),
-                source,
-            })
     }
 
     pub(crate) fn image_ranges(
