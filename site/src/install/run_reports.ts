@@ -167,6 +167,7 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
   reports.failedAttempts = undefined;
   switch (progress.stage) {
     case Stage.Connecting:
+    case Stage.OpeningPhone:
     case Stage.Checking:
     case Stage.ReadingRelease:
       break;

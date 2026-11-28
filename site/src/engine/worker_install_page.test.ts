@@ -16,7 +16,7 @@ import {
   type PhoneId,
   type UsbSystem,
 } from "../device/usb.ts";
-import { linkOf } from "../engine_doubles/contract_fixtures.ts";
+import { linkOf, openChosenPhone } from "../engine_doubles/contract_fixtures.ts";
 import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { OpeningKind, PhoneProblem } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
@@ -53,13 +53,13 @@ function pageOnUsb(usb: UsbSystem): PageOnUsb {
 test("opening a plugged phone opens a link to it", async () => {
   const phone = fastbootPhone();
   const { page } = pageOnUsb(new UsbSystemDouble([phone]));
-  await linkOf(await page.openPhone()).send(new Uint8Array([1]));
+  await linkOf(await openChosenPhone(page)).send(new Uint8Array([1]));
   assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[1]]);
 });
 
 test("a phone that cannot be opened is unavailable with its problem", async () => {
   const { page } = pageOnUsb(new UsbSystemDouble([]));
-  assert.deepEqual(await page.openPhone(), { [OpeningKind.Unavailable]: PhoneProblem.NotFound });
+  assert.deepEqual(await openChosenPhone(page), { [OpeningKind.Unavailable]: PhoneProblem.NotFound });
 });
 
 test("a failure other than an unavailable phone goes on to the engine", async () => {
@@ -67,7 +67,7 @@ test("a failure other than an unavailable phone goes on to the engine", async ()
   phone.refuse(DeviceStep.ClaimInterface, UsbErrorName.Network);
   phone.refuse(DeviceStep.Close, UsbErrorName.Network);
   const { page } = pageOnUsb(new UsbSystemDouble([phone]));
-  await assert.rejects(page.openPhone(), PhoneNotReleased);
+  await assert.rejects(openChosenPhone(page), PhoneNotReleased);
 });
 
 test("opening a phone again releases the phone opened before, then opens the phone chosen next", async () => {
@@ -75,8 +75,8 @@ test("opening a phone again releases the phone opened before, then opens the pho
   const other = fastbootPhone(OTHER_PHONE);
   const usb = new UsbSystemDouble([phone, other]);
   const { page, choosePhone } = pageOnUsb(usb);
-  linkOf(await page.openPhone());
-  const opening = page.openPhone();
+  linkOf(await openChosenPhone(page));
+  const opening = openChosenPhone(page);
   choosePhone(OTHER_PHONE_ID);
   await linkOf(await opening).send(new Uint8Array([4]));
   assert.equal(phone.opened, false);
@@ -92,7 +92,7 @@ test("a phone that comes back by itself is opened again under one watch, and the
   const phone = fastbootPhone();
   const usb = new UsbSystemDouble([phone]);
   const { page, choiceSignals } = pageOnUsb(usb);
-  linkOf(await page.openPhone());
+  linkOf(await openChosenPhone(page));
   const watching = usb.listenerCount;
   const reopened = page.reopenPhone();
   await phone.closed();
@@ -113,7 +113,7 @@ test("a phone chosen again while the page waits is the phone that opens", async 
   const other = fastbootPhone(OTHER_PHONE);
   const usb = new UsbSystemDouble([phone, other]);
   const { page, choosePhone } = pageOnUsb(usb);
-  linkOf(await page.openPhone());
+  linkOf(await openChosenPhone(page));
   const reopened = page.reopenPhone();
   choosePhone(OTHER_PHONE_ID);
   await linkOf(await reopened).send(new Uint8Array([3]));

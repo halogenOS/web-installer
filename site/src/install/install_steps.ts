@@ -77,6 +77,7 @@ export const STEP_LABEL: Record<InstallStep, string> = {
 
 export const STEP_OF_STAGE: Record<Stage, InstallStep> = {
   [Stage.Connecting]: InstallStep.Phone,
+  [Stage.OpeningPhone]: InstallStep.Phone,
   [Stage.Checking]: InstallStep.Phone,
   [Stage.PhoneChecked]: InstallStep.Phone,
   [Stage.PhoneRefused]: InstallStep.Phone,

@@ -37,6 +37,7 @@ const ASKED_FILE: AwaitedFile["file"] = { file_name: "stock.zip", address: "http
 test("a progress message is read when it has the fields of its stage", () => {
   const progresses = [
     { stage: Stage.Connecting },
+    { stage: Stage.OpeningPhone },
     { stage: Stage.Checking },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Passed, reading: { check: PhoneCheckKind.Model, product: "OnePlus7Pro" } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Bootloader, unlocked: PhoneAnswer.No } },
@@ -108,10 +109,12 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
   }
 });
 
-test("a retry, phone text or failure message is read when it has its field", () => {
+test("a retry, phone text, taken phone, given-up phone ask or failure message is read when it has its field", () => {
   const messages = [
     { kind: WorkerMessageKind.Retrying, failedAttempts: 2 },
     { kind: WorkerMessageKind.PhoneMessage, text: "erasing" },
+    { kind: WorkerMessageKind.PhoneTaken, ask: 0 },
+    { kind: WorkerMessageKind.PhoneAskGivenUp, ask: 1 },
     { kind: WorkerMessageKind.Failed, failure: FAILURE },
   ];
   for (const message of messages) assert.deepEqual(readWorkerMessage(message), message);
@@ -121,6 +124,8 @@ test("a worker message with an unknown kind or a field of the wrong type is not 
   const messages = [
     { kind: WorkerMessageKind.Retrying, failedAttempts: "2" },
     { kind: WorkerMessageKind.PhoneMessage },
+    { kind: WorkerMessageKind.PhoneTaken },
+    { kind: WorkerMessageKind.PhoneAskGivenUp, ask: "1" },
     { kind: WorkerMessageKind.Failed, failure: { cause: "lost" } },
     { kind: "shout", text: "hello" },
     "progress",
@@ -137,24 +142,26 @@ function storedFilesPort(context: TestContext): MessagePort {
   return channel.port1;
 }
 
-test("an install is read with its release and run inputs, and a choice of phone with the id of the phone", (context) => {
+test("an install is read with its release and run inputs, and a choice of phone with the id of the phone and the ask it answers", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
     { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
-    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
-    { kind: PageMessageKind.PhoneChosen, phone: { ...PHONE_ID, serialNumber: undefined } },
+    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 },
+    { kind: PageMessageKind.PhoneChosen, phone: { ...PHONE_ID, serialNumber: undefined }, ask: 2 },
   ];
   for (const message of messages) assert.deepEqual(readPageMessage(message), message);
 });
 
-test("an install without a release tag, the compiled engine, the ports of the processor workers or the port for stored files, or a choice without a whole phone id, is not read", (context) => {
+test("an install without a release tag, the compiled engine, the ports of the processor workers or the port for stored files, or a choice without a whole phone id or the ask it answers, is not read", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
     { kind: PageMessageKind.Install, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
     { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, cpuPorts: [], storedFiles },
     { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, storedFiles },
     { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [] },
-    { kind: PageMessageKind.PhoneChosen, phone: { vendorId: PHONE_ID.vendorId } },
+    { kind: PageMessageKind.PhoneChosen, phone: { vendorId: PHONE_ID.vendorId }, ask: 0 },
+    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
+    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0.5 },
     { kind: PageMessageKind.PhoneChosen },
     { kind: "uninstall", phone: PHONE_ID },
   ];

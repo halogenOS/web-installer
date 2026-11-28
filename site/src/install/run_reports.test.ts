@@ -45,6 +45,8 @@ test("the zip sent to the phone shows on the install step, and a refused phone g
   const failure = { cause: "The phone left.", nextStep: "Plug the phone in again." };
   recordProgress(reports, { stage: Stage.ReleaseRead, ...PLAN });
   recordProgress(reports, { stage: Stage.Connecting });
+  recordProgress(reports, { stage: Stage.OpeningPhone });
+  assert.equal(stepOfReports(reports), InstallStep.Phone);
   recordProgress(reports, { stage: Stage.SendingPackage, done: 3, total: 4 });
   assert.deepEqual([stepOfReports(reports), reports.packageSent], [InstallStep.Write, { done: 3, total: 4 }]);
   recordProgress(reports, { stage: Stage.PhoneRefused, failure });

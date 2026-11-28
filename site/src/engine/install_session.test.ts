@@ -148,10 +148,10 @@ test("a chosen phone and picked files go to the engine worker", async (context) 
   const session = endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
   await workers.engine().firstPageMessage();
   const files = [new File([new Uint8Array([1])], "stock.zip")];
-  session.choosePhone(PHONE_ID);
+  session.choosePhone(PHONE_ID, 0);
   session.pickFiles(files);
   assert.deepEqual(workers.engine().pageMessages.slice(1), [
-    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID },
+    { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 },
     { kind: PageMessageKind.FilesPicked, files },
   ]);
 });

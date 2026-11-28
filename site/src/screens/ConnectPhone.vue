@@ -25,6 +25,7 @@ interface ConnectTexts {
   riskLead: string;
   otherSystemNote: string;
   ready: string;
+  connecting: string;
 }
 
 const CABLE_NEED = { icon: Icon.Cable, label: "USB cable to this computer" } as const;
@@ -41,6 +42,7 @@ const TEXTS: Record<PhoneMethod, ConnectTexts> = {
       "Coming from another system? You format the data in the recovery after the install. " +
       "Copy your photos and files off the phone first.",
     ready: "Every image built and checked",
+    connecting: "Reading the phone",
   },
   [InstallMethod.Sideload]: {
     needs: [
@@ -53,6 +55,7 @@ const TEXTS: Record<PhoneMethod, ConnectTexts> = {
       `If your phone runs another system, use "${METHODS[InstallMethod.Flash].label}" to install the release ` +
       "with its recovery. Format the data in the recovery after the install.",
     ready: "Zip built and checked",
+    connecting: "Reading the phone",
   },
 };
 
@@ -61,7 +64,6 @@ const RISK_REST =
   "Parts of your phone may stop working after the install. " +
   "We disclaim liability for harm from the install to your phone or its data, as far as the law allows.";
 const RISK_ACCEPTANCE = "I accept the risk";
-const READING_THE_PHONE = "Reading the phone";
 
 const texts = computed(() => TEXTS[props.screen.method]);
 
@@ -113,7 +115,7 @@ const riskAccepted = defineModel<boolean>("riskAccepted", { required: true });
 
     <template #note>
       <WaitingNote v-if="screen.connecting">
-        <span>{{ READING_THE_PHONE }}</span>
+        <span>{{ texts.connecting }}</span>
       </WaitingNote>
       <p v-else class="flex items-center gap-[0.6rem]">
         <RowOutcomeMark :outcome="Outcome.Finished" />

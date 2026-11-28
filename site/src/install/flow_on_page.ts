@@ -93,3 +93,11 @@ export function flowOnPage(context: TestContext, navigator?: object): FlowOnPage
 export function askForThePhone(engineWorker: WorkerDouble): void {
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Connecting } });
 }
+
+export function takeThePhone(engineWorker: WorkerDouble, ask: number): void {
+  engineWorker.sendToPage({ kind: WorkerMessageKind.PhoneTaken, ask });
+}
+
+export function giveUpThePhoneAsk(engineWorker: WorkerDouble, ask: number): void {
+  engineWorker.sendToPage({ kind: WorkerMessageKind.PhoneAskGivenUp, ask });
+}

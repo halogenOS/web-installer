@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
+import type { PhoneId } from "../device/usb.ts";
 import type { ChunkOperationKind, TransferEnd, TransferFailureKind } from "./contract_constants.ts";
 import type {
   CpuJob,
@@ -117,8 +118,13 @@ export interface StoragePage extends ReleaseSite {
 
 export type CpuPage = Pick<StoragePage, "readFile" | "report" | "file" | "fileFrom">;
 
-export interface InstallPage extends StoragePage {
-  openPhone(): Promise<PhoneOpening>;
+// The run waits for the phone that the person chooses, reports that it opens it, then opens it.
+export interface PhoneOpener {
+  chosenPhone(): Promise<PhoneId>;
+  openPhone(phone: PhoneId): Promise<PhoneOpening>;
+}
+
+export interface InstallPage extends StoragePage, PhoneOpener {
   reopenPhone(): Promise<PhoneOpening>;
   showPhoneMessage(text: string): void;
 }
@@ -134,7 +140,5 @@ export interface PackagePage extends CompressionPage {
   storedPackageName(): string | undefined;
 }
 
-// Each opening waits for the next phone that the person chooses and opens its adb interface.
-export interface SideloadPage extends CompressionPage {
-  openPhone(): Promise<PhoneOpening>;
-}
+// Each opening opens the adb interface of the chosen phone.
+export type SideloadPage = CompressionPage & PhoneOpener;

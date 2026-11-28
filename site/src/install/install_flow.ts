@@ -74,7 +74,9 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const usbProblem = shallowRef<InstallFailure | undefined>();
   const zipProblem = shallowRef<InstallFailure | undefined>();
   const connectFailure = shallowRef<InstallFailure | undefined>();
-  const phoneChosen = ref(false);
+  let openPhoneAsk = 0;
+  const askOfPendingChoice = ref<number | undefined>();
+  const chosenPhoneWithRun = ref(false);
   const riskAccepted = ref(false);
   const reports = reactive<RunReports>(emptyReports());
   const failure = shallowRef<InstallFailure | undefined>();
@@ -99,7 +101,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const connectScreen = computed((): ConnectScreen | undefined => {
     const phoneMethod = method.value;
     if (phoneMethod === InstallMethod.Zip) return undefined;
-    return { method: phoneMethod, connecting: phoneChosen.value, failure: connectFailure.value };
+    return { method: phoneMethod, connecting: askOfPendingChoice.value !== undefined || chosenPhoneWithRun.value, failure: connectFailure.value };
   });
 
   const writesToPhone = computed(
@@ -138,8 +140,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   }
 
   function followRun(progress: Progress): void {
-    if (progress.stage === Stage.PhoneRefused) refusePhone(progress.failure);
-    else if (progress.stage === Stage.Installing || progress.stage === Stage.SendingPackage) {
+    if (progress.stage === Stage.PhoneRefused) {
+      connectFailure.value = progress.failure;
+      chosenPhoneWithRun.value = false;
+    } else if (progress.stage === Stage.Installing || progress.stage === Stage.SendingPackage) {
       connectFailure.value = undefined;
     } else if (progress.stage === Stage.Done) end(Phase.Installed);
     else if (progress.stage === Stage.SideloadEnded) end(Phase.HandedOver);
@@ -151,6 +155,13 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       case WorkerMessageKind.Progress:
         recordProgress(reports, message.progress);
         followRun(message.progress);
+        break;
+      case WorkerMessageKind.PhoneTaken:
+        endPhoneAsk(message.ask);
+        chosenPhoneWithRun.value = true;
+        break;
+      case WorkerMessageKind.PhoneAskGivenUp:
+        endPhoneAsk(message.ask);
         break;
       case WorkerMessageKind.Retrying:
         reports.failedAttempts = message.failedAttempts;
@@ -164,9 +175,13 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     }
   }
 
-  function refusePhone(refusal: InstallFailure): void {
-    connectFailure.value = refusal;
-    phoneChosen.value = false;
+  function endPhoneAsk(ask: number): void {
+    openPhoneAsk = ask + 1;
+    endChoiceFor(ask);
+  }
+
+  function endChoiceFor(ask: number): void {
+    if (askOfPendingChoice.value === ask) askOfPendingChoice.value = undefined;
   }
 
   async function endSave(): Promise<void> {
@@ -207,7 +222,9 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     Object.assign(reports, emptyReports());
     failure.value = undefined;
     connectFailure.value = undefined;
-    phoneChosen.value = false;
+    openPhoneAsk = 0;
+    askOfPendingChoice.value = undefined;
+    chosenPhoneWithRun.value = false;
     phase.value = Phase.Running;
     window.addEventListener("beforeunload", preventUnload);
     const started = start();
@@ -256,12 +273,16 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   async function handPhoneToRun(): Promise<void> {
     const screen = connectScreen.value;
-    if (screen === undefined) return;
+    if (screen === undefined || askOfPendingChoice.value !== undefined) return;
+    const ask = openPhoneAsk;
+    askOfPendingChoice.value = ask;
     const phone = await choosePhone(SPOKEN_INTERFACE[screen.method]);
-    if (phone === undefined) return;
+    if (phone === undefined) {
+      endChoiceFor(ask);
+      return;
+    }
     connectFailure.value = undefined;
-    phoneChosen.value = true;
-    session?.choosePhone(phone.id);
+    session?.choosePhone(phone.id, ask);
   }
 
   async function connect(): Promise<void> {

@@ -8,7 +8,7 @@ import { ADB_INTERFACE } from "../device/usb.ts";
 import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import { Stage } from "../wasm/contract_constants.ts";
-import { askForThePhone, flowOnPage, NAMED_FAILURE, type FlowOnPage } from "./flow_on_page.ts";
+import { askForThePhone, flowOnPage, NAMED_FAILURE, takeThePhone, type FlowOnPage } from "./flow_on_page.ts";
 import { Phase } from "./install_flow.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
 
@@ -29,7 +29,7 @@ test("a sideload requests persistent storage and runs the engine on the release 
   assert.equal(engineWorker.pageMessages[0].releaseTag, RELEASE.tag);
 });
 
-test("connecting the phone of a sideload offers adb devices once the risk is accepted, and the phone goes to the run", async (context) => {
+test("connecting the phone of a sideload offers adb devices once the risk is accepted, and the phone goes to the run, which shows it connecting from the click", async (context) => {
   const { flow, usbSystem, engineWorker } = await sideloadRun(context);
   askForThePhone(engineWorker);
   await flow.connect();
@@ -37,7 +37,10 @@ test("connecting the phone of a sideload offers adb devices once the risk is acc
   flow.riskAccepted.value = true;
   await flow.connect();
   assert.deepEqual(usbSystem.requestedFilters, [[ADB_INTERFACE.filter]]);
-  assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID }]);
+  assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 }]);
+  assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: true, failure: undefined });
+  takeThePhone(engineWorker, 0);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
   assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: true, failure: undefined });
 });
 
@@ -46,6 +49,8 @@ test("a phone that the sideload refuses lets the person connect a phone again, a
   askForThePhone(engineWorker);
   flow.riskAccepted.value = true;
   await flow.connect();
+  takeThePhone(engineWorker, 0);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE } });
   assert.equal(flow.step.value, InstallStep.Phone);
   assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: false, failure: NAMED_FAILURE });

@@ -23,7 +23,7 @@ use crate::host_link::PageLink;
 use crate::host_sink::HostSink;
 use crate::host_source::HostSource;
 use crate::number::integer_of;
-use crate::phone_problem::{OpenFailure, link_of};
+use crate::phone_problem::{OpenFailure, link_of, open_chosen_phone};
 use crate::progress::Progress;
 use crate::range_arrival::RangeArrival;
 use crate::retry::TransferFailure;
@@ -108,8 +108,11 @@ extern "C" {
     #[derive(Clone)]
     pub type InstallPage;
 
+    #[wasm_bindgen(method, catch, js_name = chosenPhone)]
+    fn chosen_phone(this: &InstallPage) -> Result<Promise, JsValue>;
+
     #[wasm_bindgen(method, catch, js_name = openPhone)]
-    fn open_phone(this: &InstallPage) -> Result<Promise, JsValue>;
+    fn open_phone(this: &InstallPage, phone: &JsValue) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = reopenPhone)]
     fn reopen_phone(this: &InstallPage) -> Result<Promise, JsValue>;
@@ -162,8 +165,11 @@ extern "C" {
     #[derive(Clone)]
     pub type SideloadPage;
 
+    #[wasm_bindgen(method, catch, js_name = chosenPhone)]
+    pub(crate) fn chosen_phone(this: &SideloadPage) -> Result<Promise, JsValue>;
+
     #[wasm_bindgen(method, catch, js_name = openPhone)]
-    pub(crate) fn open_phone(this: &SideloadPage) -> Result<Promise, JsValue>;
+    pub(crate) fn open_phone(this: &SideloadPage, phone: &JsValue) -> Result<Promise, JsValue>;
 }
 
 #[derive(Deserialize, Tsify)]
@@ -224,7 +230,10 @@ impl Page {
     }
 
     pub(crate) async fn open_phone(&self) -> Result<PageLink, OpenFailure> {
-        link_of(self.page.open_phone()).await
+        open_chosen_phone(&self.storage, self.page.chosen_phone(), |phone| {
+            self.page.open_phone(phone)
+        })
+        .await
     }
 
     pub(crate) async fn reopen_phone(&self) -> Result<PageLink, OpenFailure> {
@@ -466,7 +475,7 @@ impl Download {
     }
 }
 
-async fn settle_value(called: Result<Promise, JsValue>) -> Result<JsValue, HostFailure> {
+pub(crate) async fn settle_value(called: Result<Promise, JsValue>) -> Result<JsValue, HostFailure> {
     Ok(JsFuture::from(called?).await?)
 }
 

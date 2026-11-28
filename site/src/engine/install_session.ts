@@ -123,8 +123,8 @@ export class InstallSession {
     });
   }
 
-  choosePhone(phone: PhoneId): void {
-    this.#post({ kind: PageMessageKind.PhoneChosen, phone });
+  choosePhone(phone: PhoneId, ask: number): void {
+    this.#post({ kind: PageMessageKind.PhoneChosen, phone, ask });
   }
 
   pickFiles(files: File[]): void {

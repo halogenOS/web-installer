@@ -20,9 +20,13 @@ export class WorkerSideloadPage extends WorkerCompressionPage implements Sideloa
     this.#ports = ports;
   }
 
-  async openPhone(): Promise<PhoneOpening> {
+  async chosenPhone(): Promise<PhoneId> {
     await this.closePhone();
-    const opened = await openPhoneLink(this.#ports.usbSystem, await this.#ports.phoneChosen(), ADB_INTERFACE);
+    return this.#ports.phoneChosen();
+  }
+
+  async openPhone(phone: PhoneId): Promise<PhoneOpening> {
+    const opened = await openPhoneLink(this.#ports.usbSystem, phone, ADB_INTERFACE);
     if (opened instanceof PhoneLink) this.#link = opened;
     return openingOf(opened);
   }

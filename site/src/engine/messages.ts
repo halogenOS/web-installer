@@ -32,7 +32,7 @@ export type PageMessage =
       cpuPorts: MessagePort[];
       storedFiles: MessagePort;
     }
-  | { kind: typeof PageMessageKind.PhoneChosen; phone: PhoneId }
+  | { kind: typeof PageMessageKind.PhoneChosen; phone: PhoneId; ask: number }
   | { kind: typeof PageMessageKind.FilesPicked; files: File[] }
   | {
       kind: typeof PageMessageKind.SavePackage;
@@ -55,6 +55,8 @@ export const WorkerMessageKind = {
   Progress: "progress",
   Retrying: "retrying",
   PhoneMessage: "phone_message",
+  PhoneTaken: "phone_taken",
+  PhoneAskGivenUp: "phone_ask_given_up",
   Failed: "failed",
 } as const;
 
@@ -62,6 +64,8 @@ export type WorkerMessage =
   | { kind: typeof WorkerMessageKind.Progress; progress: Progress }
   | { kind: typeof WorkerMessageKind.Retrying; failedAttempts: number }
   | { kind: typeof WorkerMessageKind.PhoneMessage; text: string }
+  | { kind: typeof WorkerMessageKind.PhoneTaken; ask: number }
+  | { kind: typeof WorkerMessageKind.PhoneAskGivenUp; ask: number }
   | { kind: typeof WorkerMessageKind.Failed; failure: InstallFailure };
 
 // A worker throws it for a message that it cannot read, so the page handles it as a worker crash.
@@ -71,6 +75,10 @@ export class UnreadableMessageError extends Error {
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function isWholeNumber(value: unknown): value is number {
+  return Number.isInteger(value);
 }
 
 function hasNumbers(value: Record<string, unknown>, ...keys: string[]): boolean {
@@ -216,6 +224,7 @@ function isPhoneReading(value: unknown): boolean {
 
 const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean> = {
   [Stage.Connecting]: () => true,
+  [Stage.OpeningPhone]: () => true,
   [Stage.Checking]: () => true,
   [Stage.PhoneChecked]: (value) => CHECK_VERDICTS.includes(value.verdict) && isPhoneReading(value.reading),
   [Stage.PhoneRefused]: (value) => isInstallFailure(value.failure),
@@ -260,19 +269,21 @@ export function isProgress(value: unknown): value is Progress {
 
 export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, progress, failedAttempts, text, failure } = data;
+  const { kind, progress, failedAttempts, text, failure, ask } = data;
   if (kind === WorkerMessageKind.Progress && isProgress(progress)) return { kind, progress };
   if (kind === WorkerMessageKind.Retrying && typeof failedAttempts === "number") {
     return { kind, failedAttempts };
   }
   if (kind === WorkerMessageKind.PhoneMessage && typeof text === "string") return { kind, text };
+  if (kind === WorkerMessageKind.PhoneTaken && isWholeNumber(ask)) return { kind, ask };
+  if (kind === WorkerMessageKind.PhoneAskGivenUp && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.Failed && isInstallFailure(failure)) return { kind, failure };
   return undefined;
 }
 
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, phone, releaseTag, target, files, engine, cpuPorts, storedFiles } = data;
+  const { kind, phone, ask, releaseTag, target, files, engine, cpuPorts, storedFiles } = data;
   if (kind === PageMessageKind.Stop) return { kind };
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
   const runInputs =
@@ -290,6 +301,6 @@ export function readPageMessage(data: unknown): PageMessage | undefined {
   if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runInputs !== undefined) {
     return { kind, releaseTag, ...runInputs };
   }
-  if (kind === PageMessageKind.PhoneChosen && isPhoneId(phone)) return { kind, phone };
+  if (kind === PageMessageKind.PhoneChosen && isPhoneId(phone) && isWholeNumber(ask)) return { kind, phone, ask };
   return undefined;
 }

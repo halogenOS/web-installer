@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { browserUsb, type PhoneId, type UsbScope } from "../device/usb.ts";
+import { browserUsb, type UsbScope } from "../device/usb.ts";
 import { createPackageFile, storedPackageName } from "../store/install_store.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
@@ -15,6 +15,7 @@ import {
   readPageMessage,
   type WorkerMessage,
 } from "./messages.ts";
+import { PhoneAsks } from "./phone_asks.ts";
 import { Waits } from "./waits.ts";
 import { WorkerInstallPage } from "./worker_install_page.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
@@ -40,12 +41,13 @@ function failureOf(cause: unknown): InstallFailure {
 }
 
 export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerExports): void {
-  const phonesChosen = new Waits<PhoneId>();
   const filesPicked = new Waits<File[]>();
 
   function post(message: WorkerMessage): void {
     scope.postMessage(message);
   }
+
+  const phoneAsks = new PhoneAsks(post);
 
   let endOnStop: (() => Promise<void>) | undefined;
 
@@ -80,7 +82,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     const page = new WorkerInstallPage({
       ...ports,
       usbSystem: browserUsb(scope),
-      phoneChosen: (choiceGivenUp) => phonesChosen.next(AbortSignal.any([signal, choiceGivenUp])),
+      phoneChosen: (choiceGivenUp) => phoneAsks.takeChosenPhone(AbortSignal.any([signal, choiceGivenUp])),
     });
     await engine.install(page, releaseTag);
   }
@@ -106,7 +108,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     const page = new WorkerSideloadPage({
       ...ports,
       usbSystem: browserUsb(scope),
-      phoneChosen: () => phonesChosen.next(signal),
+      phoneChosen: () => phoneAsks.takeChosenPhone(signal),
     });
     endOnStop = () => page.closePhone();
     try {
@@ -149,7 +151,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
         break;
       }
       case PageMessageKind.PhoneChosen:
-        phonesChosen.deliver(message.phone);
+        phoneAsks.receiveChosenPhone(message.phone, message.ask);
         break;
       case PageMessageKind.FilesPicked:
         filesPicked.deliver(message.files);

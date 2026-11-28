@@ -22,6 +22,8 @@ use crate::picked_files::{AskedFile, AskedFiles};
 )]
 pub(crate) enum Progress<'a> {
     Connecting,
+    /// The phone that the person chose reached the run, which opens it.
+    OpeningPhone,
     Checking,
     PhoneChecked(PhoneCheck<'a>),
     PhoneRefused {

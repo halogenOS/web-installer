@@ -44,7 +44,7 @@ async fn run(
     let zip = StoredPackage::open(storage)?;
     storage.report(&Progress::Connecting);
     let end = loop {
-        let unready = match open_sideload_phone(page).await {
+        let unready = match open_sideload_phone(page, storage).await {
             Ok(link) => {
                 let mut last_progress = None;
                 let sent = sideload(

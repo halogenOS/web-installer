@@ -9,8 +9,9 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
 use crate::host_link::PageLink;
-use crate::page::{SideloadPage, settle};
+use crate::page::{SideloadPage, Storage, settle, settle_value};
 use crate::phone_check_failure::RESTART_INTO_FASTBOOT;
+use crate::progress::Progress;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Tsify)]
 #[serde(rename_all = "snake_case")]
@@ -119,7 +120,22 @@ pub(crate) async fn link_of(called: Result<Promise, JsValue>) -> Result<PageLink
     }
 }
 
+/// Waits for the phone that the person chooses through `chosen`, reports that the run opens it,
+/// and opens it with `open`.
+pub(crate) async fn open_chosen_phone(
+    storage: &Storage,
+    chosen: Result<Promise, JsValue>,
+    open: impl FnOnce(&JsValue) -> Result<Promise, JsValue>,
+) -> Result<PageLink, OpenFailure> {
+    let phone = settle_value(chosen).await.map_err(OpenFailure::Page)?;
+    storage.report(&Progress::OpeningPhone);
+    link_of(open(&phone)).await
+}
+
 /// Waits for the next phone that the person chooses and opens its adb interface.
-pub(crate) async fn open_sideload_phone(page: &SideloadPage) -> Result<PageLink, OpenFailure> {
-    link_of(page.open_phone()).await
+pub(crate) async fn open_sideload_phone(
+    page: &SideloadPage,
+    storage: &Storage,
+) -> Result<PageLink, OpenFailure> {
+    open_chosen_phone(storage, page.chosen_phone(), |phone| page.open_phone(phone)).await
 }

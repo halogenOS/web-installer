@@ -34,9 +34,9 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
     this.#ports = ports;
   }
 
-  async openPhone(): Promise<PhoneOpening> {
+  async chosenPhone(): Promise<PhoneId> {
     await this.#releaseRefusedPhone();
-    return this.#openChosen(await this.#ports.phoneChosen(NEVER_ABORTED));
+    return this.#ports.phoneChosen(NEVER_ABORTED);
   }
 
   async #releaseRefusedPhone(): Promise<void> {
@@ -46,7 +46,7 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
     await refused?.link.close();
   }
 
-  async #openChosen(phone: PhoneId): Promise<PhoneOpening> {
+  async openPhone(phone: PhoneId): Promise<PhoneOpening> {
     const { usbSystem } = this.#ports;
     const opened = await openPhoneLink(usbSystem, phone, FASTBOOT_INTERFACE);
     if (opened instanceof PhoneLink) this.#open = { phone, link: opened, watch: PhoneWatch.start(usbSystem, phone) };
@@ -68,7 +68,7 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
       choiceGivenUp.abort();
       open.watch.stop();
     }
-    return this.#openChosen(phone);
+    return this.openPhone(phone);
   }
 
   showPhoneMessage(text: string): void {
