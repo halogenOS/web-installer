@@ -52,3 +52,7 @@ format_push_string = "deny"
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
 unused_results = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
