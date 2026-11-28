@@ -154,6 +154,32 @@ test("the store holds the only access handle of a file it opened, so another con
   await store.remove("stock-0-part-0.7z");
 });
 
+test("two creates of one file that overlap share the one access handle the store opens", async (context) => {
+  const { store, folder } = storeWithFolder(context, ROOMY_QUOTA);
+  await Promise.all([store.create("boot.img", 2), store.create("boot.img", 2)]);
+  await store.remove("boot.img");
+  assert.deepEqual(await entryNames(await folder()), []);
+});
+
+test("a file removed while it opens is closed and gone from the folder and from the store", async (context) => {
+  const { store, folder } = storeWithFolder(context, ROOMY_QUOTA);
+  const created = store.create("boot.img", 2);
+  await store.remove("boot.img");
+  await created;
+  assert.deepEqual(await entryNames(await folder()), []);
+  assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
+});
+
+test("removing all files while one opens closes it and removes the folder of the store", async (context) => {
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  const store = new InstallStore();
+  const created = store.create("boot.img", 2);
+  await store.removeAll();
+  await created;
+  assert.deepEqual(await entryNames(files.root), []);
+  assert.throws(() => store.file("boot.img"), /no stored file boot.img/);
+});
+
 test("removing all files closes them and removes the folder of the store, and leaves other entries in page storage", async (context) => {
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   await files.root.getDirectoryHandle("other", { create: true });

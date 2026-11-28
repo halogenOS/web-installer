@@ -113,6 +113,7 @@ export async function requestPersistentStorage(): Promise<void> {
 export class InstallStore {
   #directory: Promise<FileSystemDirectoryHandle> | undefined;
   readonly #files = new Map<string, SyncFile>();
+  readonly #opening = new Map<string, Promise<SyncFile>>();
 
   #installDirectory(): Promise<FileSystemDirectoryHandle> {
     this.#directory ??= navigator.storage
@@ -121,9 +122,19 @@ export class InstallStore {
     return this.#directory;
   }
 
-  async #open(name: string): Promise<SyncFile> {
+  #open(name: string): Promise<SyncFile> {
     const opened = this.#files.get(name);
-    if (opened !== undefined) return opened;
+    if (opened !== undefined) return Promise.resolve(opened);
+    return this.#opening.get(name) ?? this.#startOpening(name);
+  }
+
+  #startOpening(name: string): Promise<SyncFile> {
+    const opening = this.#openHandle(name).finally(() => this.#opening.delete(name));
+    this.#opening.set(name, opening);
+    return opening;
+  }
+
+  async #openHandle(name: string): Promise<SyncFile> {
     const file = await openSyncFile(await (await this.#installDirectory()).getFileHandle(name, { create: true }));
     this.#files.set(name, file);
     return file;
@@ -156,21 +167,23 @@ export class InstallStore {
   }
 
   async seal(name: string): Promise<File> {
-    this.#close(name);
+    await this.#close(name);
     return (await (await this.#installDirectory()).getFileHandle(name)).getFile();
   }
 
   async remove(name: string): Promise<void> {
-    this.#close(name);
+    await this.#close(name);
     await (await this.#installDirectory()).removeEntry(name);
   }
 
-  #close(name: string): void {
+  async #close(name: string): Promise<void> {
+    await Promise.allSettled([this.#opening.get(name)]);
     this.#files.get(name)?.close();
     this.#files.delete(name);
   }
 
   async removeAll(): Promise<void> {
+    await Promise.allSettled(this.#opening.values());
     for (const file of this.#files.values()) file.close();
     this.#files.clear();
     await removeDirectory(await navigator.storage.getDirectory(), INSTALL_DIRECTORY);
