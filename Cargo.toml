@@ -27,7 +27,7 @@ byte-io = { git = "https://git.halogenos.org/halogenOS/android_build_dist-packag
 failure-text = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
 fastboot = { path = "crates/fastboot" }
 fs-read = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
-image-archive = { git = "https://git.halogenos.org/halogenOS/android_external_xos", rev = "3a51f0a4efb3fb31aa347099632a8b717254570d" }
+image-archive = { git = "https://git.halogenos.org/halogenOS/android_external_xos", rev = "937ae1aaf5ec716727dc2b50dd429ebc84dd3934" }
 image-build = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
 ota-package = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
 release = { git = "https://git.halogenos.org/halogenOS/android_build_dist-package", rev = "2086c3dddba3e5101bb1e3e173eae2a6a96db816" }
