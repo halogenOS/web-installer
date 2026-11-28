@@ -17,6 +17,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::carrier::Carrier;
+use crate::cpu_job_run::{AbortController, CpuJobRun};
 use crate::file_digest::FileDigest;
 use crate::host::{HostFailure, page_number};
 use crate::host_link::PageLink;
@@ -78,7 +79,7 @@ extern "C" {
     fn read_file(this: &StoragePage, file: &JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = runOnCpu)]
-    fn run_on_cpu(this: &StoragePage, job: JsValue) -> Result<Promise, JsValue>;
+    fn run_on_cpu(this: &StoragePage, job: JsValue, signal: JsValue) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = canReadByRange)]
     fn can_read_by_range(this: &StoragePage, address: &str) -> Result<Promise, JsValue>;
@@ -344,8 +345,10 @@ impl Storage {
         HostSource::opened(self.0.read_file(file))
     }
 
-    pub(crate) fn start_cpu_job(&self, job: JsValue) -> Result<JsFuture, HostFailure> {
-        Ok(JsFuture::from(self.0.run_on_cpu(job)?))
+    pub(crate) fn start_cpu_job(&self, job: JsValue) -> Result<CpuJobRun, HostFailure> {
+        let abort = AbortController::new();
+        let outcome = self.0.run_on_cpu(job, abort.signal())?;
+        Ok(CpuJobRun::new(outcome, abort))
     }
 
     pub(crate) async fn can_read_by_range(&self, address: &str) -> Result<bool, HostFailure> {

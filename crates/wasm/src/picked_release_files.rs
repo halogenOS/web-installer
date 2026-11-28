@@ -11,9 +11,10 @@ use crate::arrived_bytes::FileArrival;
 use crate::file_fetches::Fetch;
 use crate::host_sink::HostSink;
 use crate::page::Storage;
-use crate::picked_files::{AskedFile, AskedFiles, FilePicker, PickedFileCheck};
+use crate::picked_files::{AskedFile, Picked};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::remote_file::RemoteFile;
+use crate::shown_size::ShownSize;
 use crate::stored_files::Destination;
 
 #[derive(Default)]
@@ -33,11 +34,10 @@ impl PickedReleaseFiles {
     }
 }
 
-pub(crate) async fn pick_release_files_the_page_cannot_download<'f, 'a: 'f>(
+pub(crate) async fn release_files_to_pick<'f, 'a: 'f>(
     storage: &Storage,
-    file_picker: &FilePicker<'_>,
     fetches: impl IntoIterator<Item = &'f Fetch<'a>>,
-) -> Result<PickedReleaseFiles, ReleaseFilesError> {
+) -> Result<Vec<AskedFile<'f>>, ReleaseFilesError> {
     let assets: BTreeMap<&str, AskedFile<'_>> = fetches
         .into_iter()
         .filter_map(|fetch| {
@@ -48,34 +48,36 @@ pub(crate) async fn pick_release_files_the_page_cannot_download<'f, 'a: 'f>(
                 file_name: name,
                 address,
                 sha256: fetch.to.sha256,
-                size: fetch.to.size,
+                size: ShownSize(fetch.to.size),
             };
             Some((address.as_str(), asked))
         })
         .collect();
     let Some(&probed) = assets.keys().next() else {
-        return Ok(PickedReleaseFiles::default());
+        return Ok(Vec::new());
     };
     if storage.can_download(probed).await? {
-        return Ok(PickedReleaseFiles::default());
+        return Ok(Vec::new());
     }
-    let asked: Vec<AskedFile<'_>> = assets.into_values().collect();
-    let picked = file_picker
-        .pick_files(AskedFiles::ReleaseFiles, &asked, PickedFileCheck::Content)
-        .await?;
-    Ok(PickedReleaseFiles(
-        asked
-            .into_iter()
-            .zip(picked)
-            .map(|(file, picked)| {
-                let picked = PickedReleaseFile {
-                    name: file.file_name.to_owned(),
-                    source: picked.bytes,
-                };
-                (file.address.to_owned(), picked)
-            })
-            .collect(),
-    ))
+    Ok(assets.into_values().collect())
+}
+
+impl PickedReleaseFiles {
+    pub(crate) fn of(asked: &[AskedFile<'_>], picked: BTreeMap<usize, Picked>) -> Self {
+        Self(
+            picked
+                .into_iter()
+                .map(|(index, picked)| {
+                    let file = &asked[index];
+                    let picked = PickedReleaseFile {
+                        name: file.file_name.to_owned(),
+                        source: picked.bytes,
+                    };
+                    (file.address.to_owned(), picked)
+                })
+                .collect(),
+        )
+    }
 }
 
 impl PickedReleaseFile {

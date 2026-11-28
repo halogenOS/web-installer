@@ -3,7 +3,6 @@
 <script setup lang="ts">
 import type { AwaitedFile } from "../wasm/contract.ts";
 import AppIcon from "./AppIcon.vue";
-import { formatSize } from "./amounts.ts";
 import { BUTTON_CLASS, ButtonLook } from "./button_look.ts";
 import { Icon } from "./icons.ts";
 
@@ -26,7 +25,7 @@ function hostOf(address: string): string {
       <div class="grid min-w-0 gap-[0.15rem]">
         <span class="font-mono text-code wrap-anywhere">{{ file.file_name }}</span>
         <span class="text-[0.8125rem] text-on-surface-secondary">
-          {{ formatSize(file.size) }} · {{ hostOf(file.address) }}
+          {{ file.shown_size }} · {{ hostOf(file.address) }}
         </span>
       </div>
       <span

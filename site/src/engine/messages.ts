@@ -9,6 +9,7 @@ import {
   CheckVerdict,
   PhoneAnswer,
   PhoneCheckKind,
+  PickStateKind,
   Stage,
 } from "../wasm/contract_constants.ts";
 import type { InstallFailure, Progress } from "../wasm/contract.ts";
@@ -81,6 +82,10 @@ function isListedFile(value: unknown): boolean {
   );
 }
 
+function isAskedFile(value: unknown): boolean {
+  return isRecord(value) && hasTexts(value, "file_name", "address", "sha256", "shown_size");
+}
+
 function isFileList(value: unknown): value is File[] {
   return Array.isArray(value) && value.every((item) => item instanceof File);
 }
@@ -134,6 +139,36 @@ function isBuildStep(value: unknown): boolean {
 }
 
 const ASKED_FILES: readonly unknown[] = Object.values(AskedFiles);
+
+function isAskedGroup(group: Record<string, unknown>): boolean {
+  return (
+    ASKED_FILES.includes(group.asked) &&
+    isRecordList(group.files, (awaited) => isAskedFile(awaited.file) && typeof awaited.picked === "boolean")
+  );
+}
+
+const PICK_STATE_KINDS: readonly unknown[] = Object.values(PickStateKind);
+
+function isPickStateKind(value: unknown): value is PickStateKind {
+  return PICK_STATE_KINDS.includes(value);
+}
+
+const PICK_STATE_FIELDS: Record<PickStateKind, (state: Record<string, unknown>) => boolean> = {
+  [PickStateKind.Checking]: () => true,
+  [PickStateKind.Refused]: (state) => isInstallFailure(state.refusal),
+};
+
+function isShownPick(pick: Record<string, unknown>): boolean {
+  const { state } = pick;
+  return (
+    hasNumbers(pick, "pick") &&
+    hasTexts(pick, "name") &&
+    isRecord(state) &&
+    isPickStateKind(state.kind) &&
+    PICK_STATE_FIELDS[state.kind](state)
+  );
+}
+
 const CHECK_VERDICTS: readonly unknown[] = Object.values(CheckVerdict);
 const PHONE_CHECK_KINDS: readonly unknown[] = Object.values(PhoneCheckKind);
 const PHONE_ANSWERS: readonly unknown[] = Object.values(PhoneAnswer);
@@ -172,17 +207,9 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.Connecting]: () => true,
   [Stage.Checking]: hasPlan,
   [Stage.PhoneChecked]: (value) => CHECK_VERDICTS.includes(value.verdict) && isPhoneReading(value.reading),
-  [Stage.ChoosingFiles]: (value) =>
-    ASKED_FILES.includes(value.asked) &&
-    isRecordList(
-      value.files,
-      (awaited) => isListedFile(awaited.file) && typeof awaited.picked === "boolean",
-    ) &&
-    Array.isArray(value.wrongPicks) &&
-    value.wrongPicks.every(isInstallFailure),
-  [Stage.FilesPicked]: (value) => ASKED_FILES.includes(value.asked),
-  [Stage.CheckingPickedFiles]: (value) => ASKED_FILES.includes(value.asked) && hasNumbers(value, "done", "total"),
-  [Stage.PickedFilesAccepted]: (value) => ASKED_FILES.includes(value.asked),
+  [Stage.ChoosingFiles]: (value) => isRecordList(value.groups, isAskedGroup) && isRecordList(value.picks, isShownPick),
+  [Stage.CheckingPickedFile]: (value) => hasNumbers(value, "pick", "done", "total"),
+  [Stage.PickedFilesAccepted]: () => true,
   [Stage.FetchingStockFirmware]: isBlockDownload,
   [Stage.StockFirmwareChecked]: () => true,
   [Stage.StockFirmwareBlockChecked]: isBlockDownload,

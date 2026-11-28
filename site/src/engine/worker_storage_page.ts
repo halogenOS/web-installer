@@ -156,8 +156,8 @@ export class WorkerStoragePage implements StoragePage {
     return new PickedFile(file);
   }
 
-  runOnCpu(job: CpuJob): Promise<CpuJobOutcome> {
-    return this.cpu.run(job);
+  runOnCpu(job: CpuJob, signal: AbortSignal): Promise<CpuJobOutcome> {
+    return this.cpu.run(job, signal);
   }
 
   canReadByRange(address: string): Promise<boolean> {

@@ -31,7 +31,7 @@ engine.job = (page, job) => {
   sink.write(bytes);
   sink.flush();
   page.report({ stage: Stage.Building, partition: copy.to, done: copy.length, total: copy.length });
-  return Promise.resolve({ kind: JobOutcomeKind.Done, reply: [...bytes].map(String) });
+  return Promise.resolve({ kind: JobOutcomeKind.Done, reply: bytes.join(" ") });
 };
 
 const scope: CpuWorkerScope = { onmessage: null };

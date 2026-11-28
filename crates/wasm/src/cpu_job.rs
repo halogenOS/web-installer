@@ -14,7 +14,7 @@ use crate::cpu_page::{CpuPage, CpuStorage};
 use crate::host::HostFailure;
 use crate::image_archive_files::WrittenBytes;
 use crate::page::Storage;
-use crate::picked_files::PickedFilesRead;
+use crate::picked_files::{PickedContent, PickedFileRead};
 use crate::release_files_failure::{CpuFailure, ReleaseFilesError};
 use crate::reset_decode::{FromBlockStart, FromReset, ResetDecode};
 use crate::stock_files::{PackageFilesCopy, PackageFilesRead, StockFilesRead, StockImageUnpack};
@@ -51,7 +51,7 @@ macro_rules! cpu_jobs {
 }
 
 cpu_jobs!(
-    CheckPickedFiles(PickedFilesRead) -> Vec<Sha256Digest>,
+    CheckPickedFile(PickedFileRead) -> PickedContent,
     ReadStockFiles(FromBlockStart<StockFilesRead>) -> (),
     ReadStockFilesFromReset(FromReset<StockFilesRead>) -> ResetDecode<()>,
     UnpackStockImage(FromBlockStart<StockImageUnpack>) -> WrittenBytes,

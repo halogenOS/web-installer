@@ -2,34 +2,37 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { AskedFiles } from "../wasm/contract_constants.ts";
-import type { AwaitedFile, InstallFailure } from "../wasm/contract.ts";
+import { ROW_LABEL } from "../install/build_rows.ts";
+import { chosenOfAsked, type Amount } from "../install/run_reports.ts";
+import { AskedFiles, BuildStepKind } from "../wasm/contract_constants.ts";
+import type { AskedGroupReport, PickId, ShownPick } from "../wasm/contract.ts";
 import AppIcon from "../ui/AppIcon.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import { Icon } from "../ui/icons.ts";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import DownloadLinkList from "../ui/DownloadLinkList.vue";
+import PickedFileList from "../ui/PickedFileList.vue";
 
 const props = defineProps<{
   build: string;
-  asked: AskedFiles;
-  files: AwaitedFile[];
-  wrongPicks: InstallFailure[];
-  filesSent: boolean;
+  groups: AskedGroupReport[];
+  picks: ShownPick[];
+  checked: Partial<Record<PickId, Amount>>;
 }>();
 const emit = defineEmits<{ pick: [files: File[]]; cancel: [] }>();
 
-const TITLE: Record<AskedFiles, string> = {
-  [AskedFiles.StockFirmware]: "Get the stock firmware",
-  [AskedFiles.ReleaseFiles]: "Get the release files",
+const GROUP_HEADING: Record<AskedFiles, string> = {
+  [AskedFiles.ReleaseFiles]: ROW_LABEL[BuildStepKind.ReleaseFiles],
+  [AskedFiles.StockFirmware]: ROW_LABEL[BuildStepKind.StockFirmware],
 };
 
-const pickedCount = computed(() => props.files.filter((awaited) => awaited.picked).length);
+const count = computed(() => chosenOfAsked(props.groups));
+const left = computed(() => count.value.total - count.value.chosen);
+const pickedOnce = computed(() => count.value.chosen > 0 || props.picks.length > 0);
 const endings = computed(() => {
-  const names = props.files.map(({ file }) => file.file_name);
+  const names = props.groups.flatMap(({ files }) => files.map(({ file }) => file.file_name));
   return [...new Set(names.map((name) => name.slice(name.lastIndexOf("."))))].join(",");
 });
-const wrongPickSteps = computed(() => [...new Set(props.wrongPicks.map((refusal) => refusal.nextStep))]);
 
 function pick(event: Event): void {
   const input = event.target;
@@ -42,10 +45,10 @@ function pick(event: Event): void {
 </script>
 
 <template>
-  <ScreenFrame :title="TITLE[asked]" :release="build">
+  <ScreenFrame title="Get the files yourself" :release="build">
     <ol class="grid gap-3">
       <li
-        class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-[1.1rem] rounded-xl border border-border
+        class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-[1.1rem] rounded-xl border border-border
                bg-surface-raised px-[1.15rem] py-[1.1rem]"
       >
         <span
@@ -55,15 +58,18 @@ function pick(event: Event): void {
         >
           1
         </span>
-        <div class="grid min-w-0 gap-[0.3rem]">
+        <div class="grid min-w-0 gap-[1.1rem]">
           <h2 class="font-display font-bold">
-            {{ files.length === 1 ? "Download the file" : `Download the ${files.length} files` }}
+            {{ count.total === 1 ? "Download the file" : `Download the ${count.total} files` }}
           </h2>
-          <DownloadLinkList :files="files" />
+          <section v-for="group in groups" :key="group.asked" class="grid gap-[0.1rem]">
+            <h3 class="text-sm font-semibold text-on-surface-secondary">{{ GROUP_HEADING[group.asked] }}</h3>
+            <DownloadLinkList :files="group.files" />
+          </section>
         </div>
       </li>
       <li
-        class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-[1.1rem] rounded-xl border border-border
+        class="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-[1.1rem] rounded-xl border border-border
                bg-surface-raised px-[1.15rem] py-[1.1rem] row:grid-cols-[auto_minmax(0,1fr)_auto]"
       >
         <span
@@ -74,29 +80,32 @@ function pick(event: Event): void {
         </span>
         <div class="grid min-w-0 gap-[0.3rem]">
           <h2 class="font-display font-bold">
-            {{ files.length === 1 ? "Choose the downloaded file" : "Choose the downloaded files" }}
+            {{ count.total === 1 ? "Choose the downloaded file" : "Choose the downloaded files" }}
           </h2>
-          <p v-if="pickedCount > 0" class="text-sm text-on-surface-secondary">
-            {{ pickedCount }} of {{ files.length }} chosen. Choose the other {{ files.length - pickedCount }}.
+          <p v-if="count.total > 1 && pickedOnce" class="text-sm text-on-surface-secondary">
+            <template v-if="left === 1">
+              The page has matched {{ count.chosen }} of {{ count.total }} files. Choose the last one, or wait if it
+              is being checked.
+            </template>
+            <template v-else>
+              The page has matched {{ count.chosen }} of {{ count.total }} files. Choose the other {{ left }}, or wait
+              for those being checked.
+            </template>
           </p>
-          <p v-else-if="files.length > 1" class="text-sm text-on-surface-secondary">
-            Select all {{ files.length }} files at once in the file dialog.
+          <p v-else-if="count.total > 1" class="text-sm text-on-surface-secondary">
+            Select all {{ count.total }} files at once in the file dialog.
           </p>
-          <div v-if="wrongPicks.length > 0" class="text-sm text-error" role="alert">
-            <p v-for="(refusal, index) in wrongPicks" :key="index">{{ refusal.cause }}</p>
-            <p v-for="step in wrongPickSteps" :key="step">{{ step }}</p>
-          </div>
+          <PickedFileList v-if="picks.length > 0" :picks="picks" :checked="checked" />
         </div>
         <label :class="BUTTON_CLASS[ButtonLook.Primary]" class="col-span-full row:col-auto">
           <input
             class="sr-only"
             type="file"
             :accept="endings"
-            :multiple="files.length > 1"
-            :disabled="filesSent"
+            :multiple="count.total > 1"
             @change="pick"
           >
-          {{ files.length === 1 ? "Choose a file" : "Choose files" }}
+          {{ count.total === 1 ? "Choose a file" : "Choose files" }}
           <AppIcon :name="Icon.ArrowRight" />
         </label>
       </li>

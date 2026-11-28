@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { BuildStepKind, Stage, type AskedFiles } from "../wasm/contract_constants.ts";
-import type { AwaitedFile, InstallFailure, InstallPlan, PhoneCheck, Progress, Step } from "../wasm/contract.ts";
+import { BuildStepKind, Stage } from "../wasm/contract_constants.ts";
+import type { AskedGroupReport, InstallPlan, PhoneCheck, PickId, Progress, ShownPick, Step } from "../wasm/contract.ts";
 import { rowOfStep, type RowStep } from "./build_rows.ts";
 import { InstallStep, STEP_OF_STAGE } from "./install_steps.ts";
 
@@ -29,15 +29,20 @@ export type ImageReport =
     >
   | RowWait;
 
-export interface PickedFilesCheck extends Amount {
-  asked: AskedFiles;
+export interface FileWait {
+  groups: AskedGroupReport[];
+  picks: ShownPick[];
+  checked: Partial<Record<PickId, Amount>>;
 }
 
-export interface FileWait {
-  asked: AskedFiles;
-  files: AwaitedFile[];
-  wrongPicks: InstallFailure[];
-  filesSent: boolean;
+export interface ChosenCount {
+  chosen: number;
+  total: number;
+}
+
+export function chosenOfAsked(groups: readonly AskedGroupReport[]): ChosenCount {
+  const files = groups.flatMap((group) => group.files);
+  return { chosen: files.filter((awaited) => awaited.picked).length, total: files.length };
 }
 
 export type FetchedImagesReport =
@@ -67,7 +72,6 @@ export interface RunReports {
   plan: InstallPlan | undefined;
   phoneChecks: PhoneCheck[];
   fileWait: FileWait | undefined;
-  pickedFilesChecked: PickedFilesCheck | undefined;
   stockFirmware: StockFirmwareReport | undefined;
   shipped: FetchedImagesReport | undefined;
   images: Partial<Record<string, ImageReport>>;
@@ -84,7 +88,6 @@ export function emptyReports(stage: Stage): RunReports {
     plan: undefined,
     phoneChecks: [],
     fileWait: undefined,
-    pickedFilesChecked: undefined,
     stockFirmware: undefined,
     shipped: undefined,
     images: {},
@@ -105,10 +108,6 @@ function buildRowsChecked({ plan, images, shipped }: RunReports): boolean {
 export function stepOfReports(reports: RunReports): InstallStep {
   const step = STEP_OF_STAGE[reports.stage];
   return step === InstallStep.Save && !buildRowsChecked(reports) ? InstallStep.Build : step;
-}
-
-export function recordFilesSent(reports: RunReports): void {
-  if (reports.fileWait !== undefined) reports.fileWait = { ...reports.fileWait, filesSent: true };
 }
 
 export function phoneChecksOfStop(reports: RunReports): readonly PhoneCheck[] {
@@ -139,7 +138,15 @@ function recordWait(reports: RunReports, wait: StepWait): void {
   }
 }
 
+function checksPickOffScreen(reports: RunReports, progress: Progress): boolean {
+  return (
+    progress.stage === Stage.CheckingPickedFile &&
+    reports.fileWait?.picks.some(({ pick }) => pick === progress.pick) !== true
+  );
+}
+
 export function recordProgress(reports: RunReports, progress: Progress): void {
+  if (checksPickOffScreen(reports, progress)) return;
   reports.stage = progress.stage;
   reports.failedAttempts = undefined;
   switch (progress.stage) {
@@ -158,22 +165,15 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       reports.phoneChecks.push({ verdict: progress.verdict, reading: progress.reading });
       break;
     case Stage.ChoosingFiles:
-      reports.fileWait = {
-        asked: progress.asked,
-        files: progress.files,
-        wrongPicks: progress.wrongPicks,
-        filesSent: false,
-      };
-      reports.pickedFilesChecked = undefined;
+      reports.fileWait = { groups: progress.groups, picks: progress.picks, checked: reports.fileWait?.checked ?? {} };
       break;
-    case Stage.FilesPicked:
-      reports.fileWait = undefined;
-      break;
-    case Stage.CheckingPickedFiles:
-      reports.pickedFilesChecked = { asked: progress.asked, done: progress.done, total: progress.total };
+    case Stage.CheckingPickedFile:
+      if (reports.fileWait !== undefined) {
+        reports.fileWait.checked[progress.pick] = { done: progress.done, total: progress.total };
+      }
       break;
     case Stage.PickedFilesAccepted:
-      reports.pickedFilesChecked = undefined;
+      reports.fileWait = undefined;
       break;
     case Stage.FetchingStockFirmware:
     case Stage.StockFirmwareChecked:

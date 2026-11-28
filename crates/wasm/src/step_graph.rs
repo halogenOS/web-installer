@@ -23,6 +23,11 @@ pub(crate) struct StepResult<N, T> {
     step: Rc<WaitingStep<N>>,
 }
 
+#[derive(Default)]
+pub(crate) struct Fills<'g>(Vec<Box<dyn Fn() -> bool + 'g>>);
+
+pub(crate) struct ResultToFill<T>(Rc<ResultSlot<T>>);
+
 pub(crate) struct ResultsToFill<K, T>(BTreeMap<K, Rc<ResultSlot<T>>>);
 
 struct ResultSlot<T> {
@@ -69,32 +74,19 @@ impl<'g, N: PartialEq + 'g, E: 'g> StepGraph<'g, N, E> {
         result
     }
 
-    pub(crate) fn add_each<K: Ord + Clone + 'g, T: 'g, W: Future<Output = Result<(), E>> + 'g>(
+    pub(crate) fn add_filling(
         &mut self,
-        name: N,
-        keys: impl IntoIterator<Item = K>,
-        work: impl FnOnce(Needs<'g, N>, ResultsToFill<K, T>) -> W,
-    ) -> BTreeMap<K, StepResult<N, T>> {
-        let needs = self.needs_of_step(name);
-        let results: BTreeMap<K, StepResult<N, T>> = keys
-            .into_iter()
-            .map(|key| (key, StepResult::empty(&needs.step)))
-            .collect();
-        let slots = results
-            .iter()
-            .map(|(key, result)| (key.clone(), Rc::clone(&result.slot)))
-            .collect();
-        let work = work(needs, ResultsToFill(slots));
-        let filled = results.clone();
+        fills: Fills<'g>,
+        work: impl Future<Output = Result<(), E>> + 'g,
+    ) {
         self.steps.push(Box::pin(async move {
             work.await?;
             assert!(
-                filled.values().all(StepResult::exists),
-                "the work of a step fills every result that it was added for"
+                fills.0.iter().all(|filled| filled()),
+                "the work of a step fills every result that it handed out"
             );
             Ok(())
         }));
-        results
     }
 
     pub(crate) async fn run(self) -> Result<(), E> {
@@ -104,10 +96,7 @@ impl<'g, N: PartialEq + 'g, E: 'g> StepGraph<'g, N, E> {
 
     fn needs_of_step(&self, name: N) -> Needs<'g, N> {
         Needs {
-            step: Rc::new(WaitingStep {
-                name,
-                awaited: RefCell::default(),
-            }),
+            step: WaitingStep::named(name),
             watch: Rc::clone(&self.watch),
         }
     }
@@ -123,10 +112,6 @@ impl<N, T> StepResult<N, T> {
             step: Rc::clone(step),
         }
     }
-
-    pub(crate) fn exists(&self) -> bool {
-        self.slot.value.get().is_some()
-    }
 }
 
 impl<N, T> Clone for StepResult<N, T> {
@@ -135,6 +120,46 @@ impl<N, T> Clone for StepResult<N, T> {
             slot: Rc::clone(&self.slot),
             step: Rc::clone(&self.step),
         }
+    }
+}
+
+impl<'g> Fills<'g> {
+    pub(crate) fn one<N, T: 'g>(&mut self, name: N) -> (StepResult<N, T>, ResultToFill<T>) {
+        let result = StepResult::empty(&WaitingStep::named(name));
+        self.check_filled(&result.slot);
+        let fill = ResultToFill(Rc::clone(&result.slot));
+        (result, fill)
+    }
+
+    pub(crate) fn each<N, K: Ord + Clone, T: 'g>(
+        &mut self,
+        name: N,
+        keys: impl IntoIterator<Item = K>,
+    ) -> (BTreeMap<K, StepResult<N, T>>, ResultsToFill<K, T>) {
+        let step = WaitingStep::named(name);
+        let results: BTreeMap<K, StepResult<N, T>> = keys
+            .into_iter()
+            .map(|key| (key, StepResult::empty(&step)))
+            .collect();
+        let slots = results
+            .iter()
+            .map(|(key, result)| {
+                self.check_filled(&result.slot);
+                (key.clone(), Rc::clone(&result.slot))
+            })
+            .collect();
+        (results, ResultsToFill(slots))
+    }
+
+    fn check_filled<T: 'g>(&mut self, slot: &Rc<ResultSlot<T>>) {
+        let slot = Rc::clone(slot);
+        self.0.push(Box::new(move || slot.value.get().is_some()));
+    }
+}
+
+impl<T> ResultToFill<T> {
+    pub(crate) fn fill(&self, value: T) {
+        self.0.fill(value);
     }
 }
 
@@ -160,6 +185,15 @@ impl<T> ResultSlot<T> {
         if !waiting.iter().any(|known| known.will_wake(waker)) {
             waiting.push(waker.clone());
         }
+    }
+}
+
+impl<N> WaitingStep<N> {
+    fn named(name: N) -> Rc<Self> {
+        Rc::new(Self {
+            name,
+            awaited: RefCell::default(),
+        })
     }
 }
 
@@ -321,13 +355,25 @@ mod tests {
         let log = Log::default();
         let condition = Condition::default();
         let mut graph = graph_ignoring_waits::<()>();
-        let picked = graph.add_each("pick", ["logical", "firmware"], |_, results| {
+        let mut fills = Fills::default();
+        let (release, release_fill) = fills.one("release");
+        let (picked, results) = fills.each("firmware", ["logical", "firmware"]);
+        graph.add_filling(fills, {
             let (log, condition) = (Rc::clone(&log), condition.clone());
             async move {
                 results.fill(&"logical", ());
+                release_fill.fill(());
                 condition.met().await;
                 note(&log, "firmware picked");
                 results.fill(&"firmware", ());
+                Ok(())
+            }
+        });
+        let _fetched = graph.add("fetch", |needs| {
+            let log = Rc::clone(&log);
+            async move {
+                needs.wait_for(&release).await;
+                note(&log, "release fetched");
                 Ok(())
             }
         });
@@ -349,7 +395,12 @@ mod tests {
         assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
         assert_eq!(
             *log.borrow(),
-            ["logical opened", "firmware picked", "firmware opened"]
+            [
+                "release fetched",
+                "logical opened",
+                "firmware picked",
+                "firmware opened"
+            ]
         );
     }
 
@@ -402,6 +453,45 @@ mod tests {
         assert_eq!(
             *waits.borrow(),
             [("vendor", Some("firmware")), ("vendor", None)]
+        );
+    }
+
+    #[test]
+    fn a_step_that_waits_for_one_result_of_a_step_that_fills_several_waits_for_the_name_of_that_result()
+     {
+        let waits = Waits::default();
+        let condition = Condition::default();
+        let mut graph = graph_noting_waits(&waits);
+        let mut fills = Fills::default();
+        let (release, release_fill) = fills.one("release");
+        let (firmware, firmware_fill) = fills.each("firmware", ["vendor"]);
+        graph.add_filling(fills, {
+            let condition = condition.clone();
+            async move {
+                condition.met().await;
+                release_fill.fill(());
+                firmware_fill.fill(&"vendor", ());
+                Ok(())
+            }
+        });
+        let _fetched = graph.add("system", |needs| async move {
+            needs.wait_for(&release).await;
+            Ok(())
+        });
+        let _read = graph.add("vendor", |needs| async move {
+            needs.wait_for(&firmware["vendor"]).await;
+            Ok(())
+        });
+
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
+        assert_eq!(
+            *waits.borrow(),
+            [
+                ("system", Some("release")),
+                ("vendor", Some("firmware")),
+                ("system", None),
+                ("vendor", None)
+            ]
         );
     }
 

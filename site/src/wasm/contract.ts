@@ -15,6 +15,7 @@ import type {
 } from "./web_installer_wasm.js";
 
 export type {
+  AskedGroupReport,
   AwaitedFile,
   BlockDownload,
   BuildStep,
@@ -36,6 +37,7 @@ export type {
   phoneProblemFailure,
   PhoneReading,
   PickedPageFile,
+  PickId,
   Progress,
   RangeDownloadTarget,
   ReleaseFetch,
@@ -43,6 +45,7 @@ export type {
   runCpuJob,
   saveDialogFailure,
   savePackage,
+  ShownPick,
   Step,
   TransferFailure,
 } from "./web_installer_wasm.js";
@@ -101,7 +104,7 @@ export interface StoragePage extends ReleaseSite {
   fileFrom(name: string, offset: number): PageSink;
   sealedFile(name: string): Promise<File>;
   readFile(file: File): PageFile;
-  runOnCpu(job: CpuJob): Promise<CpuJobOutcome>;
+  runOnCpu(job: CpuJob, signal: AbortSignal): Promise<CpuJobOutcome>;
   canReadByRange(address: string): Promise<boolean>;
   canDownload(address: string): Promise<boolean>;
   pickedFiles(): Promise<PickedPageFile[]>;

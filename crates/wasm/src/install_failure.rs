@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 
@@ -47,8 +48,8 @@ impl InstallError {
         page_failure(self, self.next_step())
     }
 
-    fn next_step(&self) -> &'static str {
-        match self {
+    fn next_step(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Page(failure) if failure.is_storage_full() => FREE_STORAGE,
             Self::Page(_) => {
                 "Reload the page, then run the install again. If this happens again, report this \
@@ -66,12 +67,12 @@ impl InstallError {
                 "Your phone is in fastboot mode. Keep it plugged in, then run the install again."
             }
             Self::PhoneUnfit(unfit) => unfit.next_step(),
-            Self::Files(failure) => failure.next_step(),
+            Self::Files(failure) => return failure.next_step(),
             Self::FilesKept(_) => {
                 "The next install deletes them. To delete them now, clear the data of this site \
                  in the settings of the browser."
             }
-        }
+        })
     }
 }
 

@@ -15,26 +15,22 @@ use crate::built_images::{
     ImageFetches, build_checked_image, built_image_fetches, fetch_image_files, uses_shared_store,
 };
 use crate::file_fetches::{Fetch, fetch_all};
+use crate::files_to_pick::pick_files_the_page_cannot_download;
 use crate::firmware_source::FirmwareSource;
 use crate::images_for::ImagesFor;
 use crate::kept_images::{KeptImages, keep_stored_images, prepare_stored_image};
 use crate::page::Storage;
-use crate::picked_files::FilePicker;
-use crate::picked_release_files::{
-    PickedReleaseFiles, pick_release_files_the_page_cannot_download,
-};
+use crate::picked_release_files::PickedReleaseFiles;
 use crate::progress::Progress;
 use crate::release_files_failure::ReleaseFilesError;
 use crate::releases::PublishedRelease;
 use crate::remote_file::RemoteFile;
-use crate::step_graph::{Needs, StepGraph, StepResult};
+use crate::step_graph::{Fills, Needs, StepGraph, StepResult};
 use crate::stock_files::{OpenedFirmware, open_stock_firmware};
-use crate::stock_firmware_picks::pick_stock_firmware_parts;
 use crate::stored_files::{Destination, StoredName, create_stored_file};
 
 pub(crate) struct ImagePlan<'r> {
     storage: &'r Storage,
-    file_picker: FilePicker<'r>,
     release: &'r Release,
     images: Vec<(&'r PartitionName, &'r Image)>,
     kept: Vec<&'r PartitionName>,
@@ -98,7 +94,6 @@ impl<'r> ImagePlan<'r> {
         create_stored_file(storage, &shared_name, stores.shared.len()).await?;
         Ok(Self {
             storage,
-            file_picker: FilePicker::new(storage),
             release,
             images,
             kept: kept_images
@@ -127,31 +122,29 @@ impl<'r> ImagePlan<'r> {
         graph: &mut StepGraph<'g, BuildStep<'g>, E>,
     ) -> StoredImages<'g> {
         let storage = self.storage;
-        let file_picker = &self.file_picker;
-        let picked = graph.add(BuildStep::ReleaseFiles, |_| async move {
-            let fetches = self
-                .whole
-                .iter()
-                .chain(self.built.iter().flat_map(|image| &image.fetches));
-            Ok(pick_release_files_the_page_cannot_download(storage, file_picker, fetches).await?)
-        });
         let firmware_sources = self.firmware_sources();
-        let picked_parts = graph.add_each(
-            BuildStep::StockFirmware,
-            firmware_sources.keys().copied(),
-            |_, results| {
-                let firmwares = firmware_sources
-                    .iter()
-                    .map(|(&index, source)| (index, source.parts()))
-                    .collect();
-                async move {
-                    Ok(
-                        pick_stock_firmware_parts(storage, file_picker, &firmwares, &results)
-                            .await?,
-                    )
-                }
-            },
-        );
+        let mut fills = Fills::default();
+        let (picked, release_files) = fills.one(BuildStep::ReleaseFiles);
+        let (picked_parts, firmware_parts) =
+            fills.each(BuildStep::StockFirmware, firmware_sources.keys().copied());
+        let fetches = self
+            .whole
+            .iter()
+            .chain(self.built.iter().flat_map(|image| &image.fetches));
+        let firmwares = firmware_sources
+            .iter()
+            .map(|(&index, source)| (index, source.parts()))
+            .collect();
+        graph.add_filling(fills, async move {
+            Ok(pick_files_the_page_cannot_download(
+                storage,
+                fetches,
+                &firmwares,
+                &release_files,
+                &firmware_parts,
+            )
+            .await?)
+        });
         let firmwares: BTreeMap<SourceIndex, StepResult<BuildStep<'g>, OpenedFirmware>> =
             picked_parts
                 .into_iter()

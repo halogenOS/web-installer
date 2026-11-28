@@ -9,8 +9,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
 use crate::images_for::ImagesFor;
-use crate::page_failure::InstallFailure;
 use crate::phone_check_report::PhoneCheck;
+use crate::pick_screen::{PickId, ShownPick};
 use crate::picked_files::{AskedFile, AskedFiles};
 
 #[derive(Debug, Serialize, Tsify)]
@@ -26,21 +26,15 @@ pub(crate) enum Progress<'a> {
     ReadingRelease,
     ReleaseRead(InstallPlan<'a>),
     ChoosingFiles {
-        asked: AskedFiles,
-        files: Vec<AwaitedFile<'a>>,
-        wrong_picks: Vec<InstallFailure>,
+        groups: Vec<AskedGroupReport<'a>>,
+        picks: &'a [ShownPick],
     },
-    FilesPicked {
-        asked: AskedFiles,
-    },
-    CheckingPickedFiles {
-        asked: AskedFiles,
+    CheckingPickedFile {
+        pick: PickId,
         done: u64,
         total: u64,
     },
-    PickedFilesAccepted {
-        asked: AskedFiles,
-    },
+    PickedFilesAccepted,
     FetchingStockFirmware(BlockDownload),
     StockFirmwareChecked,
     StockFirmwareBlockChecked(BlockDownload),
@@ -115,6 +109,12 @@ pub(crate) struct BlockDownload {
 pub(crate) enum BlockEdge {
     Start,
     End,
+}
+
+#[derive(Debug, Serialize, Tsify)]
+pub(crate) struct AskedGroupReport<'a> {
+    pub(crate) asked: AskedFiles,
+    pub(crate) files: Vec<AwaitedFile<'a>>,
 }
 
 #[derive(Debug, Serialize, Tsify)]

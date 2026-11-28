@@ -7,7 +7,6 @@ import type {
   Amount,
   FetchedImagesReport,
   ImageReport,
-  PickedFilesCheck,
   RowWait,
   StockFirmwareReport,
 } from "../install/run_reports.ts";
@@ -19,7 +18,7 @@ import BarRowItem from "../ui/BarRowItem.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import WaitingNote from "../ui/WaitingNote.vue";
-import { AskedFiles, BlockEdge, BuildStepKind, Stage } from "../wasm/contract_constants.ts";
+import { BlockEdge, BuildStepKind, Stage } from "../wasm/contract_constants.ts";
 import type { BlockDownload, InstallPlan } from "../wasm/contract.ts";
 
 const props = defineProps<{
@@ -27,7 +26,6 @@ const props = defineProps<{
   plan: InstallPlan | undefined;
   shipped: FetchedImagesReport | undefined;
   stockFirmware: StockFirmwareReport | undefined;
-  pickedFilesChecked: PickedFilesCheck | undefined;
   images: Partial<Record<string, ImageReport>>;
   failedAttempts: number | undefined;
   note: string | undefined;
@@ -85,16 +83,8 @@ function blockFill(report: BlockDownload): Pick<BarRow, "share" | "fillFrom"> {
   return { share: shareOf(blockAmount(report)), fillFrom: FILL_FROM_BLOCK_EDGE[report.readFrom] };
 }
 
-function pickedFilesRow(asked: AskedFiles): BarRow | undefined {
-  const check = props.pickedFilesChecked;
-  if (check?.asked !== asked) return undefined;
-  return running("Checking", BarTone.Arriving, check, formatMegabytes);
-}
-
 function shippedRow(): BarRow {
   const { shipped } = props;
-  const checking = pickedFilesRow(AskedFiles.ReleaseFiles);
-  if (checking !== undefined) return checking;
   if (shipped === undefined) return WAITING;
   switch (shipped.stage) {
     case Stage.FetchingImages:
@@ -149,10 +139,8 @@ function stockFirmwareRow(report: StockFirmwareReport): BarRow {
 }
 
 const shippedImages = computed(shippedRow);
-const stockFirmwareImages = computed(
-  () =>
-    pickedFilesRow(AskedFiles.StockFirmware) ??
-    (props.stockFirmware === undefined ? undefined : stockFirmwareRow(props.stockFirmware)),
+const stockFirmwareImages = computed(() =>
+  props.stockFirmware === undefined ? undefined : stockFirmwareRow(props.stockFirmware),
 );
 const builtImages = computed(() =>
   (props.plan?.built ?? []).map((partition) => ({ partition, row: builtRow(partition) })),

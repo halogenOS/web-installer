@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::pin::pin;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, Scratch, SourceBody, SourceError, to_len, visit_pieces};
-use futures_util::lock::Mutex;
+use futures_util::future::{Either, LocalBoxFuture, select};
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use release::StockPackage;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
@@ -15,15 +18,26 @@ use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
 use crate::host::HostFailure;
 use crate::page::{PickedPageFile, Storage};
-use crate::page_failure::InstallFailure;
-use crate::progress::{AwaitedFile, Progress, ShownPercent};
-use crate::release_files_failure::{ReleaseFilesError, wrong_digest_failure, wrong_length_failure};
+use crate::pick_refusal::{PickReadFault, PickRefusal};
+use crate::pick_screen::{AskedPlace, PickId, PickScreen, PickTaken};
+use crate::progress::{Progress, ShownPercent};
+use crate::release_files_failure::ReleaseFilesError;
+use crate::shown_size::ShownSize;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Tsify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AskedFiles {
     StockFirmware,
     ReleaseFiles,
+}
+
+impl AskedFiles {
+    pub(crate) fn known_by_size(self) -> bool {
+        match self {
+            Self::StockFirmware => true,
+            Self::ReleaseFiles => false,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Tsify)]
@@ -31,7 +45,9 @@ pub(crate) struct AskedFile<'a> {
     pub(crate) file_name: &'a str,
     pub(crate) address: &'a str,
     pub(crate) sha256: Sha256Digest,
-    pub(crate) size: u64,
+    #[serde(rename = "shown_size")]
+    #[tsify(type = "string")]
+    pub(crate) size: ShownSize,
 }
 
 impl<'a> From<&'a StockPackage> for AskedFile<'a> {
@@ -40,25 +56,14 @@ impl<'a> From<&'a StockPackage> for AskedFile<'a> {
             file_name: package.file_name.as_str(),
             address: package.address.as_str(),
             sha256: package.sha256,
-            size: package.size,
+            size: ShownSize(package.size),
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum PickedFileCheck {
-    Identity,
-    Content,
-}
-
-impl PickedFileCheck {
-    fn reads_digest(self, awaited: &[AskedFile<'_>], len: u64) -> bool {
-        let same_length = awaited.iter().filter(|file| file.size == len).count();
-        match self {
-            Self::Identity => same_length > 1,
-            Self::Content => same_length > 0,
-        }
-    }
+pub(crate) struct AskedGroup<'a> {
+    pub(crate) kind: AskedFiles,
+    pub(crate) files: &'a [AskedFile<'a>],
 }
 
 pub(crate) struct Picked {
@@ -76,207 +81,133 @@ impl Picked {
     }
 }
 
-pub(crate) struct FilePicker<'s> {
-    storage: &'s Storage,
-    turn: Mutex<()>,
+type ContentCheck<'s> = LocalBoxFuture<'s, CheckedPick>;
+
+type CheckedPick = (PickId, Picked, Result<PickedContent, ReleaseFilesError>);
+
+enum PickEvent {
+    Dialog(Result<Vec<PickedPageFile>, HostFailure>),
+    Checked(CheckedPick),
 }
 
-impl<'s> FilePicker<'s> {
-    pub(crate) fn new(storage: &'s Storage) -> Self {
-        Self {
-            storage,
-            turn: Mutex::new(()),
-        }
-    }
-
-    pub(crate) async fn pick_files(
-        &self,
-        asked: AskedFiles,
-        awaited: &[AskedFile<'_>],
-        check: PickedFileCheck,
-    ) -> Result<Vec<Picked>, ReleaseFilesError> {
-        let mut picked: Vec<Option<Picked>> = awaited.iter().map(|_| None).collect();
-        self.pick_each_file(asked, awaited, check, |index, pick| {
-            picked[index] = Some(pick);
-        })
-        .await?;
-        Ok(picked.into_iter().flatten().collect())
-    }
-
-    pub(crate) async fn pick_each_file(
-        &self,
-        asked: AskedFiles,
-        awaited: &[AskedFile<'_>],
-        check: PickedFileCheck,
-        mut on_picked: impl FnMut(usize, Picked),
-    ) -> Result<(), ReleaseFilesError> {
-        let storage = self.storage;
-        let mut picked = vec![false; awaited.len()];
-        let mut wrong_picks = Vec::new();
-        while picked.contains(&false) {
-            let files = awaited
-                .iter()
-                .zip(&picked)
-                .map(|(file, &picked)| AwaitedFile { file, picked })
-                .collect();
-            let picks = self
-                .picks_on_screen(asked, files, std::mem::take(&mut wrong_picks))
-                .await?;
-            let picks = picks
-                .into_iter()
-                .map(
-                    |PickedPageFile { name, file }| match storage.read_file(&file) {
-                        Ok(source) => Ok(Picked {
-                            name,
-                            file,
-                            bytes: Rc::new(source),
-                        }),
-                        Err(source) => Err(ReleaseFilesError::PickedRead { name, source }),
-                    },
-                )
-                .collect::<Result<Vec<_>, _>>()?;
-            let digests = digests_to_check(storage, asked, awaited, &picks, check).await?;
-            for (pick, digest) in picks.into_iter().zip(digests) {
-                match recognize(awaited, &pick.name, pick.bytes.len(), digest) {
-                    Ok(index) if !picked[index] => {
-                        picked[index] = true;
-                        on_picked(index, pick);
+pub(crate) async fn pick_asked_files(
+    storage: &Storage,
+    groups: &[AskedGroup<'_>],
+    mut on_chosen: impl FnMut(AskedPlace, Picked),
+) -> Result<(), ReleaseFilesError> {
+    let mut screen = PickScreen::new(groups);
+    let mut checks = FuturesUnordered::<ContentCheck<'_>>::new();
+    let mut dialog = pin!(storage.picked_files());
+    while !screen.every_file_chosen() {
+        storage.report(&screen.progress());
+        let event = if checks.is_empty() {
+            PickEvent::Dialog(dialog.as_mut().await)
+        } else {
+            match select(dialog.as_mut(), checks.next()).await {
+                Either::Left((picks, _checks_go_on)) => PickEvent::Dialog(picks),
+                Either::Right((checked, _dialog_stays_open)) => {
+                    PickEvent::Checked(checked.expect("a set of running checks yields a check"))
+                }
+            }
+        };
+        match event {
+            PickEvent::Dialog(picks) => {
+                dialog.set(storage.picked_files());
+                screen.open_dialog();
+                for PickedPageFile { name, file } in picks? {
+                    let bytes: Rc<dyn ByteSource> = match storage.read_file(&file) {
+                        Ok(source) => Rc::new(source),
+                        Err(source) => {
+                            let Some(fault) = PickReadFault::of_fixable(&source) else {
+                                return Err(ReleaseFilesError::PickedRead { name, source });
+                            };
+                            screen.refuse(name, PickRefusal::Unreadable(fault));
+                            continue;
+                        }
+                    };
+                    let picked = Picked { name, file, bytes };
+                    match screen.take(picked.name.clone(), picked.bytes.len()) {
+                        Some(PickTaken::Chosen(place)) => on_chosen(place, picked),
+                        Some(PickTaken::ContentToRead(pick)) => {
+                            checks.push(check_content(storage, pick, picked));
+                        }
+                        None => {}
                     }
-                    Ok(_picked_before) => {}
-                    Err(refusal) => wrong_picks.push(refusal),
+                }
+            }
+            PickEvent::Checked((pick, picked, content)) => {
+                if let Some(place) = screen.end_check(pick, content?) {
+                    on_chosen(place, picked);
                 }
             }
         }
-        storage.report(&Progress::PickedFilesAccepted { asked });
-        Ok(())
     }
-
-    async fn picks_on_screen(
-        &self,
-        asked: AskedFiles,
-        files: Vec<AwaitedFile<'_>>,
-        wrong_picks: Vec<InstallFailure>,
-    ) -> Result<Vec<PickedPageFile>, ReleaseFilesError> {
-        let _turn = self.turn.lock().await;
-        self.storage.report(&Progress::ChoosingFiles {
-            asked,
-            files,
-            wrong_picks,
-        });
-        let picks = self.storage.picked_files().await?;
-        self.storage.report(&Progress::FilesPicked { asked });
-        Ok(picks)
-    }
+    drop(checks);
+    storage.report(&Progress::PickedFilesAccepted);
+    Ok(())
 }
 
-async fn digests_to_check(
-    storage: &Storage,
-    asked: AskedFiles,
-    awaited: &[AskedFile<'_>],
-    picks: &[Picked],
-    check: PickedFileCheck,
-) -> Result<Vec<Option<Sha256Digest>>, ReleaseFilesError> {
-    let read = |pick: &Picked| check.reads_digest(awaited, pick.bytes.len());
-    let files: Vec<JobFile> = picks
-        .iter()
-        .filter(|pick| read(pick))
-        .map(Picked::job_file)
-        .collect();
-    let sent = files.len();
-    let found = if files.is_empty() {
-        Vec::new()
-    } else {
-        run_on_cpu(storage, PickedFilesRead { asked, files }).await?
-    };
-    if found.len() != sent {
-        return Err(HostFailure::contract_violation(format!(
-            "the digest check of {sent} picked files answered {} digests",
-            found.len()
-        ))
-        .into());
+fn check_content(storage: &Storage, pick: PickId, picked: Picked) -> ContentCheck<'_> {
+    async move {
+        let read = PickedFileRead {
+            pick,
+            file: picked.job_file(),
+        };
+        let content = run_on_cpu(storage, read).await;
+        (pick, picked, content)
     }
-    let mut found = found.into_iter();
-    Ok(picks
-        .iter()
-        .map(|pick| if read(pick) { found.next() } else { None })
-        .collect())
-}
-
-fn recognize(
-    awaited: &[AskedFile<'_>],
-    name: &str,
-    len: u64,
-    digest: Option<Sha256Digest>,
-) -> Result<usize, InstallFailure> {
-    let has_len = |file: &AskedFile<'_>| file.size == len;
-    match digest {
-        None => awaited
-            .iter()
-            .position(has_len)
-            .ok_or_else(|| wrong_length_failure(name, len)),
-        Some(found) => awaited
-            .iter()
-            .position(|file| has_len(file) && file.sha256 == found)
-            .ok_or_else(|| wrong_digest_failure(name, found)),
-    }
+    .boxed_local()
 }
 
 #[derive(Deserialize, Serialize, Tsify)]
-pub(crate) struct PickedFilesRead {
-    asked: AskedFiles,
-    files: Vec<JobFile>,
+pub(crate) struct PickedFileRead {
+    pick: PickId,
+    file: JobFile,
 }
 
-impl CpuWork for PickedFilesRead {
-    type Reply = Vec<Sha256Digest>;
+#[derive(Deserialize, Serialize, Tsify)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PickedContent {
+    Read { sha256: Sha256Digest },
+    Unreadable { fault: PickReadFault },
+}
 
-    async fn run(self, page: &CpuStorage) -> Result<Vec<Sha256Digest>, ReleaseFilesError> {
-        let unreadable = |file: &JobFile, source| ReleaseFilesError::PickedRead {
-            name: file.name().to_owned(),
-            source,
-        };
-        let sources = page.read_job_files(&self.files, unreadable)?;
-        let mut digests = PickedFileDigests {
-            page,
-            asked: self.asked,
-            done: 0,
-            total: sources.iter().map(|source| source.len()).sum(),
-            shown: ShownPercent::default(),
-        };
-        self.files
-            .iter()
-            .zip(&sources)
-            .map(|(file, source)| {
-                digests
-                    .read(source)
-                    .map_err(|error| unreadable(file, error))
-            })
-            .collect()
+impl CpuWork for PickedFileRead {
+    type Reply = PickedContent;
+
+    async fn run(self, page: &CpuStorage) -> Result<PickedContent, ReleaseFilesError> {
+        match page
+            .read_job_file(&self.file)
+            .and_then(|source| self.read_digest(page, Rc::new(source)))
+        {
+            Ok(sha256) => Ok(PickedContent::Read { sha256 }),
+            Err(source) => PickReadFault::of_fixable(&source)
+                .map(|fault| PickedContent::Unreadable { fault })
+                .ok_or_else(|| self.file.wrap_read_error(source)),
+        }
     }
 }
 
-struct PickedFileDigests<'p> {
-    page: &'p CpuStorage,
-    asked: AskedFiles,
-    done: u64,
-    total: u64,
-    shown: ShownPercent,
-}
-
-impl PickedFileDigests<'_> {
-    fn read(&mut self, source: &Rc<dyn ByteSource>) -> Result<Sha256Digest, SourceError> {
+impl PickedFileRead {
+    fn read_digest(
+        &self,
+        page: &CpuStorage,
+        source: Rc<dyn ByteSource>,
+    ) -> Result<Sha256Digest, SourceError> {
+        let total = source.len();
+        let (mut done, mut shown) = (0, ShownPercent::default());
         let mut digest = RunningDigest::default();
         let _read: u64 = visit_pieces(
-            &SourceBody::new(Rc::clone(source)),
+            &SourceBody::new(source),
             &mut Scratch::new(READ_PIECE_LEN),
             |piece| {
                 digest.update(piece);
-                self.done += to_len(piece.len());
-                if self.shown.advances_to(self.done, self.total) {
-                    self.page.report(&Progress::CheckingPickedFiles {
-                        asked: self.asked,
-                        done: self.done,
-                        total: self.total,
+                done += to_len(piece.len());
+                if shown.advances_to(done, total) {
+                    page.report(&Progress::CheckingPickedFile {
+                        pick: self.pick,
+                        done,
+                        total,
                     });
                 }
                 Ok::<(), SourceError>(())

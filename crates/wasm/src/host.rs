@@ -6,6 +6,8 @@ use std::io;
 
 use byte_io::SourceError;
 use js_sys::{Function, Reflect, Uint8Array};
+use serde::{Deserialize, Serialize};
+use tsify::Tsify;
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::number::{NumberError, number_of};
@@ -18,7 +20,7 @@ const UNNAMED_FAILURE: &str = "Error";
 
 const QUOTA_EXCEEDED: &str = "QuotaExceededError";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Tsify)]
 pub(crate) struct HostFailure {
     name: String,
     message: String,
@@ -50,8 +52,23 @@ impl HostFailure {
         )
     }
 
+    pub(crate) fn of_read_error(source: &SourceError) -> Option<Self> {
+        match source {
+            SourceError::Host { name, message } => Some(Self {
+                name: name.clone(),
+                message: message.clone(),
+            }),
+            SourceError::Io(error) => error.get_ref()?.downcast_ref::<Self>().cloned(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_storage_full(&self) -> bool {
         self.name == QUOTA_EXCEEDED
+    }
+
+    pub(crate) fn is_contract_violation(&self) -> bool {
+        self.name == CONTRACT_VIOLATION
     }
 
     pub(crate) fn to_error(&self) -> js_sys::Error {

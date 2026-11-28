@@ -9,6 +9,7 @@ interface WaitingTask {
   task: CpuTask;
   transfer: Transferable[];
   end: (end: TaskEnd) => void;
+  signal: AbortSignal | undefined;
 }
 
 const UNREADABLE_REPLY: TaskEnd = {
@@ -30,7 +31,7 @@ function failureOf(end: TaskEnd): Error {
 export class CpuPorts {
   readonly #ports: readonly MessagePort[];
   readonly #waiting: WaitingTask[] = [];
-  readonly #running = new Map<MessagePort, (end: TaskEnd) => void>();
+  readonly #running = new Map<MessagePort, WaitingTask>();
 
   constructor(ports: readonly MessagePort[], report: (progress: Progress) => void) {
     this.#ports = ports;
@@ -43,7 +44,7 @@ export class CpuPorts {
         }
         switch (reply.kind) {
           case CpuReplyKind.Report:
-            report(reply.progress);
+            if (this.#running.get(port)?.signal?.aborted !== true) report(reply.progress);
             break;
           case CpuReplyKind.Compressed:
           case CpuReplyKind.JobDone:
@@ -60,31 +61,55 @@ export class CpuPorts {
 
   compress(operation: ChunkOperationKind, bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
-      this.#start({ kind: CpuTaskKind.Compress, operation, bytes }, [bytes.buffer], (end) => {
-        if (end.kind === CpuReplyKind.Compressed) resolve(end.bytes);
-        else reject(failureOf(end));
+      this.#start({
+        task: { kind: CpuTaskKind.Compress, operation, bytes },
+        transfer: [bytes.buffer],
+        end: (end) => {
+          if (end.kind === CpuReplyKind.Compressed) resolve(end.bytes);
+          else reject(failureOf(end));
+        },
+        signal: undefined,
       });
     });
   }
 
-  run(job: CpuJob): Promise<CpuJobOutcome> {
+  // An abort rejects the job at once. A job still waiting never reaches a worker. A running job keeps its worker until
+  // the worker answers, and its reports no longer go to the report.
+  run(job: CpuJob, signal: AbortSignal): Promise<CpuJobOutcome> {
     return new Promise((resolve, reject) => {
-      this.#start({ kind: CpuTaskKind.Job, job }, [], (end) => {
-        if (end.kind === CpuReplyKind.JobDone) resolve(end.reply);
-        else reject(failureOf(end));
-      });
+      const giveUp = (): void => {
+        this.#dropWaiting(waiting);
+        reject(signal.reason);
+      };
+      const waiting: WaitingTask = {
+        task: { kind: CpuTaskKind.Job, job },
+        transfer: [],
+        end: (end) => {
+          signal.removeEventListener("abort", giveUp);
+          if (end.kind === CpuReplyKind.JobDone) resolve(end.reply);
+          else reject(failureOf(end));
+        },
+        signal,
+      };
+      signal.addEventListener("abort", giveUp, { once: true });
+      this.#start(waiting);
     });
   }
 
-  #start(task: CpuTask, transfer: Transferable[], end: (end: TaskEnd) => void): void {
-    this.#waiting.push({ task, transfer, end });
+  #start(waiting: WaitingTask): void {
+    this.#waiting.push(waiting);
     this.#handOverWaiting();
+  }
+
+  #dropWaiting(waiting: WaitingTask): void {
+    const index = this.#waiting.indexOf(waiting);
+    if (index !== -1) this.#waiting.splice(index, 1);
   }
 
   #finish(port: MessagePort, end: TaskEnd): void {
     const running = this.#running.get(port);
     this.#running.delete(port);
-    running?.(end);
+    running?.end(end);
     this.#handOverWaiting();
   }
 
@@ -93,7 +118,7 @@ export class CpuPorts {
       if (this.#running.has(port)) continue;
       const waiting = this.#waiting.shift();
       if (waiting === undefined) return;
-      this.#running.set(port, waiting.end);
+      this.#running.set(port, waiting);
       port.postMessage(waiting.task, waiting.transfer);
     }
   }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::{fmt, io, iter};
 
@@ -13,11 +14,14 @@ use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use stock_package::PackageError;
 use tsify::Tsify;
+use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::host::HostFailure;
-use crate::page_failure::{InstallFailure, REPORT_DEFECT};
+use crate::page_failure::REPORT_DEFECT;
+use crate::pick_refusal::PickReadFault;
 use crate::remote_file::RemoteFile;
 use crate::retry::TransferFailure;
+use crate::shown_size::ShownSize;
 use crate::stored_files::StoredFileUnreadable;
 use crate::stored_parts::RangeEndedEarly;
 
@@ -97,34 +101,57 @@ impl CpuFailure {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Tsify)]
-enum NextStep {
+#[derive(Clone, Debug, Deserialize, Serialize, Tsify)]
+#[serde(tag = "kind")]
+pub(crate) enum NextStep {
     FreeStorage,
     Reload,
     ChooseReleaseAgain,
     ChooseSamePackage,
     DownloadPackageAgain,
     ChooseSameFile,
+    ChooseDownloadedFiles,
+    DownloadAskedAgain { asked: String },
+    DownloadAgainOfSize { len: u64 },
+    ChoosePickAgain,
     ReportDefect,
     ReportText,
 }
 
+#[wasm_bindgen(typescript_custom_section)]
+const NEXT_STEP_KIND_DECLARATION: &str = r#"export type NextStepKind = NextStep["kind"];"#;
+
 impl NextStep {
-    fn text(self) -> &'static str {
+    pub(crate) fn text(&self) -> Cow<'static, str> {
         match self {
-            Self::FreeStorage => FREE_STORAGE,
-            Self::Reload => RELOAD,
-            Self::ChooseReleaseAgain => "Reload the page, then choose a release again.",
+            Self::FreeStorage => FREE_STORAGE.into(),
+            Self::Reload => RELOAD.into(),
+            Self::ChooseReleaseAgain => "Reload the page, then choose a release again.".into(),
             Self::ChooseSamePackage => {
-                "Choose the same stock package on your next try. No new download is needed."
+                "Choose the same stock package on your next try. No new download is needed.".into()
             }
             Self::DownloadPackageAgain => {
-                "On your next try, download the stock package again from \
-                 the link and choose the new file."
+                "On your next try, download the stock package again from the link and choose \
+                 the new file."
+                    .into()
             }
-            Self::ChooseSameFile => "Choose the same file on your next try.",
-            Self::ReportDefect => REPORT_DEFECT,
-            Self::ReportText => "Report this text to us.",
+            Self::ChooseSameFile => "Choose the same file on your next try.".into(),
+            Self::ChooseDownloadedFiles => {
+                "Choose the files you downloaded from the links above.".into()
+            }
+            Self::DownloadAskedAgain { asked } => {
+                format!("Download {asked} again from its link above, then choose the new file.")
+                    .into()
+            }
+            &Self::DownloadAgainOfSize { len } => format!(
+                "Download again each file of {} that still has a link above, then choose the new \
+                 files.",
+                ShownSize(len)
+            )
+            .into(),
+            Self::ChoosePickAgain => "Choose this file again in the file dialog.".into(),
+            Self::ReportDefect => REPORT_DEFECT.into(),
+            Self::ReportText => "Report this text to us.".into(),
         }
     }
 }
@@ -176,26 +203,6 @@ pub(crate) fn is_unreadable(error: &(dyn Error + 'static)) -> bool {
     })
 }
 
-pub(crate) fn wrong_length_failure(name: &str, len: u64) -> InstallFailure {
-    InstallFailure::new(
-        format_args!(
-            "The chosen file {name} is none of the files above. It has {len} bytes, and none of \
-             them has that size."
-        ),
-        "Choose the files you downloaded from the links above.",
-    )
-}
-
-pub(crate) fn wrong_digest_failure(name: &str, found: Sha256Digest) -> InstallFailure {
-    InstallFailure::new(
-        format_args!(
-            "The chosen file {name} is none of the files above. Its SHA-256 is {found}, and none \
-             of them has it."
-        ),
-        "Download the file again from its link above and choose the new file.",
-    )
-}
-
 impl ReleaseFilesError {
     pub(crate) fn store_write(name: &str, source: impl Into<io::Error>) -> Self {
         Self::StoreWrite {
@@ -208,13 +215,13 @@ impl ReleaseFilesError {
         Self::from(ArchiveError::Read(source.into()))
     }
 
-    pub(crate) fn next_step(&self) -> &'static str {
+    pub(crate) fn next_step(&self) -> Cow<'static, str> {
         self.next().text()
     }
 
     fn next(&self) -> NextStep {
         match self {
-            Self::OnCpu(failure) => failure.next_step,
+            Self::OnCpu(failure) => failure.next_step.clone(),
             Self::Page(failure) if failure.is_storage_full() => NextStep::FreeStorage,
             Self::StoreWrite { source, .. } if source.kind() == io::ErrorKind::QuotaExceeded => {
                 NextStep::FreeStorage
@@ -226,12 +233,16 @@ impl ReleaseFilesError {
             | Self::RangeEndedEarly(_) => NextStep::Reload,
             Self::ReleaseMissing => NextStep::ChooseReleaseAgain,
             Self::StockPackage { reading, source } => reading.next_step(source),
-            Self::PickedRead { .. } => NextStep::ChooseSameFile,
+            Self::PickedRead { source, .. } if PickReadFault::of_fixable(source).is_some() => {
+                NextStep::ChooseSameFile
+            }
             Self::ImageArchive(source) if matches!(**source, ArchiveError::Read(_)) => {
                 NextStep::Reload
             }
             Self::StockImageFile(source) if is_unreadable(&**source) => NextStep::Reload,
-            Self::Build { .. } | Self::FileNotInStore { .. } => NextStep::ReportDefect,
+            Self::PickedRead { .. } | Self::Build { .. } | Self::FileNotInStore { .. } => {
+                NextStep::ReportDefect
+            }
             Self::Fetch { .. }
             | Self::ImageArchive(_)
             | Self::StockImageFile(_)
@@ -411,5 +422,23 @@ mod tests {
              A requested file or directory could not be found."
         );
         assert_eq!(error.next_step(), RELOAD);
+    }
+
+    #[test]
+    fn a_chosen_file_that_breaks_the_read_contract_is_a_defect_and_not_a_file_to_choose_again() {
+        let picked_read = |source| ReleaseFilesError::PickedRead {
+            name: "vendor.img.zst".to_owned(),
+            source,
+        };
+        let broken = picked_read(SourceError::from(HostFailure::contract_violation(
+            "read must return a Uint8Array",
+        )));
+        let unreadable = picked_read(SourceError::Host {
+            name: "NotReadableError".to_owned(),
+            message: "The file could not be read.".to_owned(),
+        });
+
+        assert_eq!(broken.next_step(), REPORT_DEFECT);
+        assert_eq!(unreadable.next_step(), NextStep::ChooseSameFile.text());
     }
 }

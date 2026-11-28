@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { ChunkOperationKind, CpuJobKind, JobOutcomeKind, NextStep } from "../wasm/contract_constants.ts";
+import { ChunkOperationKind, CpuJobKind, JobOutcomeKind, NextStepKind } from "../wasm/contract_constants.ts";
 import type { CpuFailure, CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { isProgress, isRecord } from "./messages.ts";
 
@@ -27,10 +27,15 @@ function isCpuJob(value: unknown): value is CpuJob {
   return others.length === 0 && kind !== undefined && JOB_KINDS.includes(kind) && isRecord(value[kind]);
 }
 
-const NEXT_STEPS: readonly unknown[] = Object.values(NextStep);
+const NEXT_STEP_KINDS: readonly unknown[] = Object.values(NextStepKind);
 
 function isCpuFailure(value: unknown): value is CpuFailure {
-  return isRecord(value) && typeof value.cause === "string" && NEXT_STEPS.includes(value.next_step);
+  return (
+    isRecord(value) &&
+    typeof value.cause === "string" &&
+    isRecord(value.next_step) &&
+    NEXT_STEP_KINDS.includes(value.next_step.kind)
+  );
 }
 
 function isJobOutcome(value: unknown): value is CpuJobOutcome {

@@ -130,7 +130,7 @@ test("a job settles with the reply of its worker, and the progress it sent befor
   const { ports, workers, reports } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
-  const run = ports.run(JOB);
+  const run = ports.run(JOB, new AbortController().signal);
   assert.deepEqual(await worker.next(), { kind: CpuTaskKind.Job, job: JOB });
   const progress: Progress = { stage: Stage.ReadingStockFiles, partition: "vendor", done: 3, total: 6 };
   worker.reply({ kind: CpuReplyKind.Report, progress });
@@ -143,7 +143,7 @@ test("a reply that cannot be read rejects the task of its worker, and the next t
   const { ports, workers } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
-  const unanswered = ports.run(JOB);
+  const unanswered = ports.run(JOB, new AbortController().signal);
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([1]));
   await worker.next();
   worker.replyUnreadable();
@@ -151,4 +151,41 @@ test("a reply that cannot be read rejects the task of its worker, and the next t
   await worker.next();
   worker.reply(compressed([1]));
   await next;
+});
+
+test("an aborted job that still waits never reaches a worker, and the next task goes on", async (context) => {
+  const { ports, workers } = cpuChannels(context, 1);
+  const [worker] = workers;
+  assert.ok(worker !== undefined);
+  const running = ports.compress(ChunkOperationKind.Replace, new Uint8Array([1]));
+  const abort = new AbortController();
+  const givenUp = ports.run(JOB, abort.signal);
+  const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([2]));
+  abort.abort();
+  await assert.rejects(givenUp, (failure) => failure instanceof DOMException && failure.name === "AbortError");
+  await worker.next();
+  worker.reply(compressed([1]));
+  await running;
+  assert.deepEqual(bytesOf(await worker.next()), new Uint8Array([2]));
+  worker.reply(compressed([2]));
+  await next;
+  assert.equal(worker.received, 2);
+});
+
+test("an aborted running job rejects at once, its reports stop, and its worker takes the next task once it answers", async (context) => {
+  const { ports, workers, reports } = cpuChannels(context, 1);
+  const [worker] = workers;
+  assert.ok(worker !== undefined);
+  const abort = new AbortController();
+  const givenUp = ports.run(JOB, abort.signal);
+  const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([2]));
+  await worker.next();
+  abort.abort();
+  await assert.rejects(givenUp, (failure) => failure instanceof DOMException && failure.name === "AbortError");
+  worker.reply({ kind: CpuReplyKind.Report, progress: { stage: Stage.ReadingStockFiles, partition: "vendor", done: 3, total: 6 } });
+  worker.reply({ kind: CpuReplyKind.JobDone, reply: DONE });
+  assert.deepEqual(bytesOf(await worker.next()), new Uint8Array([2]));
+  worker.reply(compressed([2]));
+  await next;
+  assert.deepEqual(reports, []);
 });

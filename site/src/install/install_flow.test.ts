@@ -17,7 +17,7 @@ import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import type { ReportRetry } from "../remote/transfer.ts";
 import { createPackageFile } from "../store/install_store.ts";
 import { FileChoice } from "../store/package_file.ts";
-import { AskedFiles, BuildStepKind, PhoneProblem, Stage } from "../wasm/contract_constants.ts";
+import { AskedFiles, BuildStepKind, PhoneProblem, PickStateKind, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
 import { Phase, useInstallFlow, type InstallFlowEngine } from "./install_flow.ts";
@@ -394,34 +394,37 @@ test("a crash in the run stops the run as a stopped page with the crash message"
   assertStoppedBy(flow.failure.value, "The engine ran out of memory.");
 });
 
-test("files are still asked for while other steps of the run go on, no more once sent, until the engine has the picks", async (context) => {
+test("files are asked for while other steps of the run go on, with the check of each pick, until the engine has them all", async (context) => {
   const { flow, engineWorker } = await flashRun(context);
   const progress = (report: Progress): void => {
     engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
   };
-  progress({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+  const groups = [{ asked: AskedFiles.StockFirmware, files: [] }];
+  const checking = { pick: 0, name: "stock.zip", state: { kind: PickStateKind.Checking } };
+  progress({ stage: Stage.ChoosingFiles, groups, picks: [] });
   progress({ stage: Stage.FetchingFiles, partition: "system", done: 1, total: 4 });
-  assert.equal(flow.reports.fileWait?.filesSent, false);
   flow.pickFiles([new File([new Uint8Array([1])], "stock.zip")]);
-  assert.deepEqual(flow.reports.fileWait, {
-    asked: AskedFiles.StockFirmware,
-    files: [],
-    wrongPicks: [],
-    filesSent: true,
-  });
-  progress({ stage: Stage.FilesPicked, asked: AskedFiles.StockFirmware });
+  progress({ stage: Stage.ChoosingFiles, groups, picks: [checking] });
+  progress({ stage: Stage.CheckingPickedFile, pick: 0, done: 1, total: 4 });
+  assert.deepEqual(flow.reports.fileWait, { groups, picks: [checking], checked: { 0: { done: 1, total: 4 } } });
+  progress({ stage: Stage.PickedFilesAccepted });
   assert.equal(flow.reports.fileWait, undefined);
 });
 
-test("the check of picked files shows until the engine accepts the picks", async (context) => {
+test("a check report of a pick that is no longer on the pick screen changes nothing", async (context) => {
   const { flow, engineWorker } = await flashRun(context);
   const progress = (report: Progress): void => {
     engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
   };
-  progress({ stage: Stage.CheckingPickedFiles, asked: AskedFiles.ReleaseFiles, done: 4, total: 4 });
-  assert.deepEqual(flow.reports.pickedFilesChecked, { asked: AskedFiles.ReleaseFiles, done: 4, total: 4 });
-  progress({ stage: Stage.PickedFilesAccepted, asked: AskedFiles.ReleaseFiles });
-  assert.equal(flow.reports.pickedFilesChecked, undefined);
+  progress({ stage: Stage.ChoosingFiles, groups: [{ asked: AskedFiles.StockFirmware, files: [] }], picks: [] });
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Retrying, failedAttempts: 2 });
+  progress({ stage: Stage.CheckingPickedFile, pick: 0, done: 1, total: 4 });
+  assert.equal(flow.reports.stage, Stage.ChoosingFiles);
+  assert.equal(flow.reports.failedAttempts, 2);
+  assert.deepEqual(flow.reports.fileWait?.checked, {});
+  progress({ stage: Stage.PickedFilesAccepted });
+  progress({ stage: Stage.CheckingPickedFile, pick: 0, done: 2, total: 4 });
+  assert.equal(flow.reports.stage, Stage.PickedFilesAccepted);
 });
 
 test("a waiting step shows on its row the row of the step it waits for", async (context) => {

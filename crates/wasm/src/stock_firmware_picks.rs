@@ -7,12 +7,15 @@ use futures_util::future::try_join_all;
 use release::{SourceIndex, StockPackage};
 
 use crate::host::HostFailure;
-use crate::page::Storage;
-use crate::picked_files::{AskedFile, AskedFiles, FilePicker, Picked, PickedFileCheck};
-use crate::release_files_failure::ReleaseFilesError;
-use crate::step_graph::ResultsToFill;
+use crate::picked_files::Picked;
 
 pub(crate) struct PickedParts<P = Picked>(BTreeMap<usize, P>);
+
+impl<P> From<BTreeMap<usize, P>> for PickedParts<P> {
+    fn from(parts: BTreeMap<usize, P>) -> Self {
+        Self(parts)
+    }
+}
 
 impl<P> Default for PickedParts<P> {
     fn default() -> Self {
@@ -26,44 +29,20 @@ impl<P> PickedParts<P> {
     }
 }
 
-pub(crate) async fn pick_stock_firmware_parts(
-    storage: &Storage,
-    file_picker: &FilePicker<'_>,
+pub(crate) async fn firmware_parts_to_pick(
     firmwares: &BTreeMap<SourceIndex, &[StockPackage]>,
-    results: &ResultsToFill<SourceIndex, PickedParts>,
-) -> Result<(), ReleaseFilesError> {
-    let probes = firmwares.values().map(|parts| {
-        parts_to_pick(parts, async |address| {
-            storage.can_read_by_range(address).await
-        })
+    can_read_by_range: impl AsyncFn(&str) -> Result<bool, HostFailure>,
+    on_read_by_range_only: impl Fn(SourceIndex),
+) -> Result<Vec<(SourceIndex, usize)>, HostFailure> {
+    let (can_read_by_range, on_read_by_range_only) = (&can_read_by_range, &on_read_by_range_only);
+    let probes = firmwares.iter().map(|(&source, parts)| async move {
+        let to_pick = parts_to_pick(parts, can_read_by_range).await?;
+        if to_pick.is_empty() {
+            on_read_by_range_only(source);
+        }
+        Ok::<_, HostFailure>(to_pick.into_iter().map(move |part| (source, part)))
     });
-    let mut picks = FirmwarePicks::new(
-        firmwares
-            .keys()
-            .copied()
-            .zip(try_join_all(probes).await?)
-            .collect(),
-    );
-    for source in picks.read_by_range_only() {
-        results.fill(&source, PickedParts::default());
-    }
-    let asked: Vec<AskedFile<'_>> = picks
-        .awaited
-        .iter()
-        .map(|(source, part)| AskedFile::from(&firmwares[source][*part]))
-        .collect();
-    file_picker
-        .pick_each_file(
-            AskedFiles::StockFirmware,
-            &asked,
-            PickedFileCheck::Identity,
-            |index, pick| {
-                if let Some((source, parts)) = picks.take(index, pick) {
-                    results.fill(&source, parts);
-                }
-            },
-        )
-        .await
+    Ok(try_join_all(probes).await?.into_iter().flatten().collect())
 }
 
 async fn parts_to_pick(
@@ -84,46 +63,11 @@ async fn parts_to_pick(
         .collect())
 }
 
-struct FirmwarePicks<P> {
-    to_pick: BTreeMap<SourceIndex, Vec<usize>>,
-    awaited: Vec<(SourceIndex, usize)>,
-    picked: BTreeMap<SourceIndex, PickedParts<P>>,
-}
-
-impl<P> FirmwarePicks<P> {
-    fn new(to_pick: BTreeMap<SourceIndex, Vec<usize>>) -> Self {
-        let awaited = to_pick
-            .iter()
-            .flat_map(|(&source, parts)| parts.iter().map(move |&part| (source, part)))
-            .collect();
-        Self {
-            to_pick,
-            awaited,
-            picked: BTreeMap::new(),
-        }
-    }
-
-    fn read_by_range_only(&self) -> Vec<SourceIndex> {
-        self.to_pick
-            .iter()
-            .filter(|(_, parts)| parts.is_empty())
-            .map(|(&source, _)| source)
-            .collect()
-    }
-
-    fn take(&mut self, index: usize, pick: P) -> Option<(SourceIndex, PickedParts<P>)> {
-        let (source, part) = self.awaited[index];
-        let parts = self.picked.entry(source).or_default();
-        let _no_earlier_pick = parts.0.insert(part, pick);
-        (parts.0.len() == self.to_pick[&source].len()).then(|| (source, std::mem::take(parts)))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
 
-    use futures_util::FutureExt;
+    use futures_util::{FutureExt, future};
     use release::StockPackageAddress;
     use sha256::Sha256Digest;
 
@@ -168,26 +112,65 @@ mod tests {
     }
 
     #[test]
-    fn a_firmware_is_ready_once_its_last_part_is_picked_or_at_once_when_every_part_reads_by_range()
-    {
-        let (logical, firmware, ranged) = (SourceIndex(0), SourceIndex(1), SourceIndex(2));
-        let mut picks = FirmwarePicks::new(BTreeMap::from([
-            (logical, vec![0, 2]),
-            (firmware, vec![1]),
-            (ranged, Vec::new()),
-        ]));
+    fn a_firmware_whose_parts_all_read_by_range_is_ready_while_other_probes_still_wait() {
+        let firmwares = [
+            [part("https://serving.example/ranged.7z")],
+            [part("https://slow.example/firmware.7z")],
+        ];
+        let firmwares = BTreeMap::from([
+            (SourceIndex(0), &firmwares[0][..]),
+            (SourceIndex(1), &firmwares[1][..]),
+        ]);
+        let ready = RefCell::new(Vec::new());
 
-        assert_eq!(picks.read_by_range_only(), [ranged]);
-        assert_eq!(picks.awaited, [(logical, 0), (logical, 2), (firmware, 1)]);
-        assert!(picks.take(1, "logical part 2").is_none());
-        let (ready, parts) = picks.take(2, "firmware part 1").unwrap();
-        assert_eq!(ready, firmware);
-        assert_eq!(parts.part(1), Some(&"firmware part 1"));
-        let (ready, parts) = picks.take(0, "logical part 0").unwrap();
-        assert_eq!(ready, logical);
+        let probes = firmware_parts_to_pick(
+            &firmwares,
+            async |address| {
+                if address.starts_with("https://slow.example/") {
+                    future::pending::<()>().await;
+                }
+                Ok(true)
+            },
+            |source| ready.borrow_mut().push(source),
+        );
+
+        assert!(probes.now_or_never().is_none());
+        assert_eq!(*ready.borrow(), [SourceIndex(0)]);
+    }
+
+    #[test]
+    fn the_parts_to_pick_are_listed_by_source_in_part_order() {
+        let firmwares = [
+            [
+                part("https://mixed.example/a.7z"),
+                part("https://serving.example/b.7z"),
+            ],
+            [
+                part("https://mixed.example/c.7z"),
+                part("https://mixed.example/d.7z"),
+            ],
+        ];
+        let firmwares = BTreeMap::from([
+            (SourceIndex(0), &firmwares[0][..]),
+            (SourceIndex(1), &firmwares[1][..]),
+        ]);
+
+        let to_pick = firmware_parts_to_pick(
+            &firmwares,
+            async |address| Ok(address.starts_with("https://serving.example/")),
+            |_| {},
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+
         assert_eq!(
-            [parts.part(0), parts.part(2)],
-            [Some(&"logical part 0"), Some(&"logical part 2")]
+            to_pick,
+            [
+                (SourceIndex(0), 0),
+                (SourceIndex(1), 0),
+                (SourceIndex(1), 1)
+            ]
         );
     }
 }

@@ -149,10 +149,10 @@ test("any other failure, also one while the engine loads, goes to the page as a 
 test("files picked on the page while the run waits for them go to the run", async (context) => {
   provideFileReaderSync(context);
   const read: number[][] = [];
-  const asking = progress({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+  const asking = progress({ stage: Stage.ChoosingFiles, groups: [{ asked: AskedFiles.StockFirmware, files: [] }], picks: [] });
   const scope = workerOnUsb(new UsbSystemDouble([]), {
     install: async (page) => {
-      page.report({ stage: Stage.ChoosingFiles, asked: AskedFiles.StockFirmware, files: [], wrongPicks: [] });
+      page.report({ stage: Stage.ChoosingFiles, groups: [{ asked: AskedFiles.StockFirmware, files: [] }], picks: [] });
       for (const { file } of await page.pickedFiles()) {
         const picked = page.readFile(file);
         read.push([...picked.read(0, picked.size())]);

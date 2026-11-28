@@ -17,7 +17,7 @@ import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } fr
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
-import { emptyReports, recordFilesSent, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
+import { emptyReports, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
   Choosing: "choosing",
@@ -226,7 +226,6 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   function pickFiles(files: File[]): void {
     if (session === undefined) return;
     session.pickFiles(files);
-    recordFilesSent(reports);
   }
 
   const START_AGAIN: Record<InstallMethod, () => void> = {

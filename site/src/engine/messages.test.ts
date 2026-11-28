@@ -14,10 +14,11 @@ import {
   CheckVerdict,
   PhoneAnswer,
   PhoneCheckKind,
+  PickStateKind,
   Stage,
   StepKind,
 } from "../wasm/contract_constants.ts";
-import type { InstallFailure, InstallPlan } from "../wasm/contract.ts";
+import type { AwaitedFile, InstallFailure, InstallPlan } from "../wasm/contract.ts";
 import { PageMessageKind, WorkerMessageKind, readPageMessage, readWorkerMessage } from "./messages.ts";
 
 const FAILURE: InstallFailure = { cause: "The phone left.", nextStep: "Plug the phone in again." };
@@ -31,6 +32,8 @@ const PLAN: InstallPlan = {
   install: [{ step: StepKind.Flash, partition: "boot", logical: false }],
 };
 
+const ASKED_FILE: AwaitedFile["file"] = { file_name: "stock.zip", address: "https://release.example/stock.zip", sha256: "00", shown_size: "1 MB" };
+
 test("a progress message is read when it has the fields of its stage", () => {
   const progresses = [
     { stage: Stage.Connecting },
@@ -42,13 +45,17 @@ test("a progress message is read when it has the fields of its stage", () => {
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Partitions, fit: undefined } },
     {
       stage: Stage.ChoosingFiles,
-      asked: AskedFiles.StockFirmware,
-      files: [{ file: PLAN.stockFiles[0], picked: false }],
-      wrongPicks: [FAILURE],
+      groups: [
+        { asked: AskedFiles.ReleaseFiles, files: [] },
+        { asked: AskedFiles.StockFirmware, files: [{ file: ASKED_FILE, picked: false }] },
+      ],
+      picks: [
+        { pick: 0, name: "vendor.img.zst", state: { kind: PickStateKind.Checking } },
+        { pick: 1, name: "notes.txt", state: { kind: PickStateKind.Refused, refusal: FAILURE } },
+      ],
     },
-    { stage: Stage.FilesPicked, asked: AskedFiles.StockFirmware },
-    { stage: Stage.CheckingPickedFiles, asked: AskedFiles.StockFirmware, done: 1, total: 4 },
-    { stage: Stage.PickedFilesAccepted, asked: AskedFiles.ReleaseFiles },
+    { stage: Stage.CheckingPickedFile, pick: 0, done: 1, total: 4 },
+    { stage: Stage.PickedFilesAccepted },
     { stage: Stage.FetchingStockFirmware, downloaded: 3, block: 1, readFrom: BlockEdge.End },
     { stage: Stage.Building, partition: "vendor", done: 1, total: 4 },
     {
@@ -76,8 +83,13 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
     { stage: Stage.PhoneChecked, verdict: "unsure", reading: { check: PhoneCheckKind.Model, product: "OnePlus7Pro" } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Partitions, fit: { fitting: 11 } } },
     { stage: Stage.FetchingStockFirmware, downloaded: 3, block: 1, readFrom: "middle" },
-    { stage: Stage.ChoosingFiles, asked: AskedFiles.ReleaseFiles, files: [], wrongPicks: [{ cause: "lost" }] },
-    { stage: Stage.CheckingPickedFiles, done: 1, total: 4 },
+    {
+      stage: Stage.ChoosingFiles,
+      groups: [{ asked: AskedFiles.ReleaseFiles, files: [] }],
+      picks: [{ pick: 0, name: "notes.txt", state: { kind: PickStateKind.Refused, refusal: { cause: "lost" } } }],
+    },
+    { stage: Stage.ChoosingFiles, groups: [{ asked: "spare", files: [] }], picks: [] },
+    { stage: Stage.CheckingPickedFile, done: 1, total: 4 },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Image }, awaited: { kind: BuildStepKind.StockFirmware } },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: { kind: "nap" } },
     { stage: "flying" },

@@ -6,7 +6,7 @@ import logoUrl from "../../website/public/logo.png";
 import { pageEngine } from "./engine/page_engine_main.ts";
 import { Phase, useInstallFlow } from "./install/install_flow.ts";
 import { InstallStep } from "./install/install_steps.ts";
-import { phoneChecksOfStop } from "./install/run_reports.ts";
+import { chosenOfAsked, phoneChecksOfStop } from "./install/run_reports.ts";
 import { describeStep } from "./install/step_text.ts";
 import BuildImages from "./screens/BuildImages.vue";
 import CheckPhone from "./screens/CheckPhone.vue";
@@ -33,7 +33,9 @@ const checkingPhone = computed(
   () => phase.value === Phase.Running && step.value === InstallStep.Phone && reports.plan !== undefined,
 );
 
-const screenKey = computed(() => `${phase.value}:${step.value}:${checkingPhone.value}`);
+const screenKey = computed(
+  () => `${phase.value}:${step.value}:${checkingPhone.value}:${reports.fileWait !== undefined}`,
+);
 
 watch(screenKey, async () => {
   await nextTick();
@@ -43,6 +45,10 @@ watch(screenKey, async () => {
 const activity = computed((): string => {
   if (phase.value !== Phase.Running) return "";
   const plan = reports.plan;
+  if (reports.fileWait !== undefined) {
+    const { chosen, total } = chosenOfAsked(reports.fileWait.groups);
+    return total === 1 ? `${chosen} of ${total} file chosen` : `${chosen} of ${total} files chosen`;
+  }
   if (step.value === InstallStep.Build && plan !== undefined) {
     const checked = plan.built.filter(
       (partition) => reports.images[partition]?.stage === Stage.ImageChecked,
@@ -161,10 +167,9 @@ onBeforeUnmount(flow.endSession);
         <PickFiles
           v-else-if="reports.plan !== undefined && reports.fileWait !== undefined"
           :build="reports.plan.build"
-          :asked="reports.fileWait.asked"
-          :files="reports.fileWait.files"
-          :wrong-picks="reports.fileWait.wrongPicks"
-          :files-sent="reports.fileWait.filesSent"
+          :groups="reports.fileWait.groups"
+          :picks="reports.fileWait.picks"
+          :checked="reports.fileWait.checked"
           @pick="flow.pickFiles"
           @cancel="flow.cancel"
         />
@@ -174,7 +179,6 @@ onBeforeUnmount(flow.endSession);
           :plan="reports.plan"
           :shipped="reports.shipped"
           :stock-firmware="reports.stockFirmware"
-          :picked-files-checked="reports.pickedFilesChecked"
           :images="reports.images"
           :failed-attempts="reports.failedAttempts"
           :note="flow.run.value.buildNote"

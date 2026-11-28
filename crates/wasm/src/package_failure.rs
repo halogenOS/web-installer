@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::{fmt, io};
 
@@ -66,9 +67,9 @@ impl PackageFailure {
         page_failure(self, self.next_step())
     }
 
-    fn next_step(&self) -> &'static str {
-        match self {
-            Self::Files(failure) => failure.next_step(),
+    fn next_step(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Files(failure) => return failure.next_step(),
             Self::SaveDialogFailed => "Download the zip again.",
             Self::Page(_) | Self::Write(_) => REPORT_DEFECT,
             Self::ImagesUnreadable(_) | Self::Compression(_) => {
@@ -81,7 +82,7 @@ impl PackageFailure {
             }
             Self::FileWrite(_) | Self::FileClose(_) => CHOOSE_OTHER_PLACE,
             Self::Differs { .. } => "Report this text to us.",
-        }
+        })
     }
 }
 
