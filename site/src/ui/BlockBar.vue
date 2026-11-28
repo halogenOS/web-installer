@@ -16,9 +16,7 @@ defineProps<{
 
 <template>
   <div
-    :class="restSkipped ? 'bg-skipped' : 'bg-border'"
-    class="relative h-[var(--bar-height,12px)]
-           mask-[repeating-linear-gradient(90deg,#000_0_5px,transparent_5px_7px)]"
+    class="h-[var(--bar-height,12px)]"
     role="progressbar"
     :aria-label="label"
     aria-valuemin="0"
@@ -27,10 +25,18 @@ defineProps<{
     :aria-valuetext="valueText"
     :style="{ '--share': share }"
   >
+    <!-- Firefox stretches a mask over a box with fractional edges onto the whole pixels it snaps the box to, which
+         shifts one gap near the middle by a pixel. Blocks drawn on a whole-pixel width keep every gap the same. -->
     <div
-      :class="[BAR_FILL_CLASS[tone], BAR_FILL_EDGE_CLASS[fillFrom]]"
-      class="absolute inset-y-0 w-[calc(var(--share)*100%)]
-             motion-safe:transition-[width] motion-safe:duration-240 motion-safe:ease-linear"
-    />
+      :class="restSkipped ? 'bg-skipped' : 'bg-border'"
+      class="relative h-full w-[round(down,100%,1px)]
+             mask-[repeating-linear-gradient(90deg,#000_0_5px,transparent_5px_7px)]"
+    >
+      <div
+        :class="[BAR_FILL_CLASS[tone], BAR_FILL_EDGE_CLASS[fillFrom]]"
+        class="absolute inset-y-0 w-[calc(var(--share)*100%)]
+               motion-safe:transition-[width] motion-safe:duration-240 motion-safe:ease-linear"
+      />
+    </div>
   </div>
 </template>
