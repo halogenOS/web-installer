@@ -9,6 +9,7 @@ import type {
   JobWorkers,
   KeptFile,
   PhoneOpening,
+  PhoneReopening,
   PickedPageFile,
   Progress,
   RangeDownloadTarget,
@@ -42,12 +43,17 @@ export type {
   pauseBeforeRetry,
   PhoneCheck,
   PhoneOpening,
+  PhoneMode,
   phoneProblemFailure,
   PhoneReading,
+  PhoneReopening,
   PickedPageFile,
   PickId,
+  PlanStep,
   Progress,
   RangeDownloadTarget,
+  RefusalFailure,
+  RefusalNextStep,
   ReleaseFetch,
   ReleasesToChoose,
   runCpuJob,
@@ -55,9 +61,9 @@ export type {
   savePackage,
   ShownPick,
   sideloadPackage,
-  Step,
   StoredRange,
   TransferFailure,
+  UserspaceReading,
 } from "./web_installer_wasm.js";
 
 export interface PageFile {
@@ -136,7 +142,7 @@ export interface PhoneOpener {
 }
 
 export interface InstallPage extends StoragePage, PhoneOpener {
-  reopenPhone(): Promise<PhoneOpening>;
+  reopenPhone(): Promise<PhoneReopening>;
   showPhoneMessage(text: string): void;
 }
 

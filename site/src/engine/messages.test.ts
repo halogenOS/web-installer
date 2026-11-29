@@ -16,16 +16,20 @@ import {
   CheckVerdict,
   PhoneAnswer,
   PhoneCheckKind,
+  PhoneMode,
   PickStateKind,
+  PlanStepKind,
+  RefusalNextStepKind,
   Stage,
-  StepKind,
+  UserspaceReadingKind,
 } from "../wasm/contract_constants.ts";
-import type { AwaitedFile, InstallFailure, InstallPlan } from "../wasm/contract.ts";
+import type { AwaitedFile, InstallFailure, InstallPlan, RefusalFailure } from "../wasm/contract.ts";
 import { PageMessageKind, WorkerMessageKind, readPageMessage, readWorkerMessage } from "./messages.ts";
 import { ThrownCauseKind } from "./reported_error.ts";
 import { RunStopKind } from "./run_stop.ts";
 
 const FAILURE: InstallFailure = { cause: "The phone left.", nextStep: "Plug the phone in again." };
+const REFUSAL: RefusalFailure = { cause: FAILURE.cause, nextStep: { kind: RefusalNextStepKind.Text, text: FAILURE.nextStep } };
 const PLAN: InstallPlan = {
   device: "guacamole",
   build: RELEASE_BUILD,
@@ -33,7 +37,8 @@ const PLAN: InstallPlan = {
   built: ["vendor"],
   sources: [{ repository: "maker/blobs", commit: "0123abcd" }],
   stockFiles: [{ file_name: "stock.zip", address: "https://release.example/stock.zip", sha256: "00", size: 7 }],
-  install: [{ step: StepKind.Flash, partition: "boot", logical: false }],
+  install: [{ step: PlanStepKind.Flash, partition: "boot", logical: false }],
+  erasesOnWipe: true,
 };
 
 const ASKED_FILE: AwaitedFile["file"] = { file_name: "stock.zip", address: "https://release.example/stock.zip", sha256: "00", shown_size: "1 MB" };
@@ -43,7 +48,18 @@ test("a progress message is read when it has the fields of its stage", () => {
     { stage: Stage.Connecting },
     { stage: Stage.OpeningPhone },
     { stage: Stage.Checking },
+    { stage: Stage.PhoneRestarting, into: PhoneMode.Fastbootd },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Passed, reading: { check: PhoneCheckKind.Model, product: "OnePlus7Pro" } },
+    {
+      stage: Stage.PhoneChecked,
+      verdict: CheckVerdict.Passed,
+      reading: { check: PhoneCheckKind.Fastbootd, isUserspace: { kind: UserspaceReadingKind.Yes } },
+    },
+    {
+      stage: Stage.PhoneChecked,
+      verdict: CheckVerdict.Failed,
+      reading: { check: PhoneCheckKind.Fastbootd, isUserspace: { kind: UserspaceReadingKind.Reported, value: "no" } },
+    },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Bootloader, unlocked: PhoneAnswer.No } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Slot, currentSlot: undefined } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Passed, reading: { check: PhoneCheckKind.Partitions, fit: { fitting: 12, count: 12 } } },
@@ -76,8 +92,18 @@ test("a progress message is read when it has the fields of its stage", () => {
     },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: undefined },
     { stage: Stage.Installing, index: 0, count: 1, step: PLAN.install[0] },
-    { stage: Stage.PhoneRefused, failure: FAILURE, phoneMayShowInstallResult: false },
-    { stage: Stage.PhoneRefused, failure: FAILURE, phoneMayShowInstallResult: true },
+    { stage: Stage.PhoneRefused, failure: REFUSAL, phoneMayShowInstallResult: false },
+    { stage: Stage.PhoneRefused, failure: REFUSAL, phoneMayShowInstallResult: true },
+    {
+      stage: Stage.PhoneRefused,
+      failure: { cause: FAILURE.cause, nextStep: { kind: RefusalNextStepKind.UseZip } },
+      phoneMayShowInstallResult: false,
+    },
+    {
+      stage: Stage.PhoneChecked,
+      verdict: CheckVerdict.Failed,
+      reading: { check: PhoneCheckKind.Fastbootd, isUserspace: { kind: UserspaceReadingKind.DidNotComeBack } },
+    },
     { stage: Stage.Done, rebootUnconfirmed: undefined, filesKept: undefined },
     { stage: Stage.Done, rebootUnconfirmed: "unknown command", filesKept: FAILURE },
     { stage: Stage.PackageSaved, filesKept: undefined },
@@ -99,6 +125,15 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
   const progresses = [
     { stage: Stage.Building, done: 1, total: 4 },
     { stage: Stage.ReleaseRead, ...PLAN, sources: [{ repository: "maker/blobs" }] },
+    { stage: Stage.ReleaseRead, ...PLAN, erasesOnWipe: undefined },
+    { stage: Stage.PhoneRestarting, into: "recovery" },
+    { stage: Stage.PhoneRefused, failure: FAILURE, phoneMayShowInstallResult: false },
+    { stage: Stage.PhoneRefused, failure: { cause: FAILURE.cause, nextStep: { kind: RefusalNextStepKind.Text } }, phoneMayShowInstallResult: false },
+    {
+      stage: Stage.PhoneChecked,
+      verdict: CheckVerdict.Failed,
+      reading: { check: PhoneCheckKind.Fastbootd, isUserspace: { kind: UserspaceReadingKind.Reported } },
+    },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Passed, reading: { check: PhoneCheckKind.Battery, socOk: "maybe" } },
     { stage: Stage.PhoneChecked, verdict: "unsure", reading: { check: PhoneCheckKind.Model, product: "OnePlus7Pro" } },
     { stage: Stage.PhoneChecked, verdict: CheckVerdict.Failed, reading: { check: PhoneCheckKind.Partitions, fit: { fitting: 11 } } },
@@ -205,12 +240,13 @@ function storedFilesPort(context: TestContext): MessagePort {
   return channel.port1;
 }
 
-test("an install is read with its release and run inputs, and a choice of phone with the id of the phone and the ask it answers", (context) => {
+test("an install is read with its release and run inputs, and a choice of phone with the id of the phone and the ask it answers, and a report that the phone did not come back", (context) => {
   const storedFiles = storedFilesPort(context);
   const messages = [
     { kind: PageMessageKind.Install, releaseTag: RELEASE_TAG, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles },
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 },
     { kind: PageMessageKind.PhoneChosen, phone: { ...PHONE_ID, serialNumber: undefined }, ask: 2 },
+    { kind: PageMessageKind.PhoneNotBack },
   ];
   for (const message of messages) assert.deepEqual(readPageMessage(message), message);
 });

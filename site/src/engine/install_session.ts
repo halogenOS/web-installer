@@ -160,6 +160,10 @@ export class InstallSession {
     this.#post({ kind: PageMessageKind.PhoneChosen, phone, ask });
   }
 
+  reportPhoneNotBack(): void {
+    this.#post({ kind: PageMessageKind.PhoneNotBack });
+  }
+
   pickFiles(files: File[]): void {
     this.#post({ kind: PageMessageKind.FilesPicked, files });
   }

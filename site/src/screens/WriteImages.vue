@@ -10,23 +10,18 @@ import { BarEdge } from "../ui/bar_edge.ts";
 import { BarTone } from "../ui/bar_tone.ts";
 import BlockBar from "../ui/BlockBar.vue";
 import BlockLoader from "../ui/BlockLoader.vue";
-import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
-import FailureNotice from "../ui/FailureNotice.vue";
 import { Icon } from "../ui/icons.ts";
 import PhoneMessages from "../ui/PhoneMessages.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import { STEP_STATE_TEXT, StepState, stepStateAt } from "../ui/step_state.ts";
-import { StepKind } from "../wasm/contract_constants.ts";
-import type { InstallFailure, InstallPlan } from "../wasm/contract.ts";
+import type { InstallPlan } from "../wasm/contract.ts";
 
 const props = defineProps<{
   plan: InstallPlan;
   current: StepReport;
   sent: Amount | undefined;
   phoneMessages: readonly string[];
-  chooserFailure: InstallFailure | undefined;
 }>();
-const emit = defineEmits<{ chooseAgain: [] }>();
 
 const tiles = computed(() =>
   props.plan.install.map((step, index) => {
@@ -45,12 +40,10 @@ const TILE_CLASS: Record<StepState, string> = {
 };
 
 const sentShare = computed(() => (props.sent === undefined ? 0 : shareOf(props.sent)));
-const restarts = computed(() => props.current.step.step === StepKind.RebootFastboot);
 </script>
 
 <template>
   <ScreenFrame title="Writing to the phone" :release="plan.build">
-    <FailureNotice v-if="chooserFailure !== undefined" :failure="chooserFailure" />
     <div
       class="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-[0.8rem] rounded-[14px] border
              border-border bg-surface-raised px-[1.35rem] pt-5 pb-[1.35rem]"
@@ -72,17 +65,6 @@ const restarts = computed(() => props.current.step.step === StepKind.RebootFastb
         </p>
       </template>
       <BlockLoader v-else class="col-span-full" />
-    </div>
-
-    <div v-if="restarts" class="grid justify-items-start gap-4 text-pretty">
-      <p>
-        The phone restarts into fastbootd. If the install does not go on once the phone shows
-        fastbootd, choose the phone again.
-      </p>
-      <button type="button" :class="BUTTON_CLASS[ButtonLook.Plain]" @click="emit('chooseAgain')">
-        <AppIcon :name="Icon.Restart" />
-        Choose the phone again
-      </button>
     </div>
 
     <ol class="flex flex-wrap gap-[0.4rem]" aria-label="Install steps">

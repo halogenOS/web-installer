@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::fmt;
+use std::future::Future;
+
 use bulk_link::Link;
 use release::{Release, RequiredVariable};
 
 use sparse_image::{BLOCK_LEN, min_split_len};
 
 use crate::flash_plan::flash_target;
-use crate::protocol::download_limit;
+use crate::protocol::{Command, download_limit};
 use crate::variable::YesNo;
 use crate::{Fastboot, FastbootError, PreparedInstall, Unreported, Variable};
 
@@ -16,6 +19,7 @@ pub enum PassedCheck {
     Model { product: String },
     Bootloader,
     Battery,
+    Fastbootd,
     Slot { slot: String },
     Partitions { count: usize },
     TransferSize { download_limit: u32 },
@@ -35,6 +39,12 @@ pub enum PhoneCheckFailure {
     BootloaderLocked,
     BatteryUnreported(Unreported),
     BatteryLow,
+    FastbootdRefused {
+        message: String,
+    },
+    NotInFastbootd {
+        after_restart: PhoneReturn<Result<String, Unreported>>,
+    },
     SlotUnreported(Unreported),
     PartitionSizeUnreported(Unreported),
     PartitionsUnfit {
@@ -63,14 +73,87 @@ pub struct UnfitPartition {
 
 pub type PhoneCheck<'a> = Result<&'a PassedCheck, &'a PhoneCheckFailure>;
 
-#[derive(Debug)]
-pub struct CheckedPhone {
+/// Why the check refuses the phone.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CheckRefusal {
+    /// The phone still runs fastbootd after its restart into fastboot mode, or did not come back
+    /// from that restart, so none of the checks ran.
+    NotInFastbootMode,
+    Failed(PhoneCheckFailure),
+}
+
+/// The fastboot that the phone runs: the one of its bootloader, or fastbootd.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PhoneMode {
+    FastbootMode,
+    Fastbootd,
+}
+
+impl PhoneMode {
+    /// The mode that `is-userspace` reports. Bootloaders often do not know the variable, so only
+    /// `yes` means fastbootd.
+    fn of(is_userspace: &Result<String, Unreported>) -> Self {
+        match is_userspace {
+            Ok(answer) if answer.parse() == Ok(YesNo::Yes) => Self::Fastbootd,
+            _ => Self::FastbootMode,
+        }
+    }
+
+    /// The command that restarts the phone into this mode, as the phone receives it.
+    #[must_use]
+    pub fn restart_command(self) -> impl fmt::Display {
+        self.restart()
+    }
+
+    fn restart(self) -> Command<'static> {
+        match self {
+            Self::FastbootMode => Command::RebootBootloader,
+            Self::Fastbootd => Command::RebootFastboot,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CheckReport<'a> {
+    Restarting(PhoneMode),
+    Checked(PhoneCheck<'a>),
+}
+
+/// How a restart of the phone ended: the phone came back, with what the check learned from it, or
+/// the person reported that it did not come back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PhoneReturn<T> {
+    CameBack(T),
+    DidNotComeBack,
+}
+
+pub trait CheckHost {
+    type Link: Link;
+
+    /// Opens a new link to the phone after the phone restarted, or reports that the phone did not
+    /// come back.
+    ///
+    /// # Errors
+    ///
+    /// Returns a link error when the phone that came back cannot be opened.
+    fn reconnect(
+        &mut self,
+    ) -> impl Future<Output = Result<PhoneReturn<Self::Link>, <Self::Link as Link>::Error>>;
+
+    fn report(&mut self, report: CheckReport<'_>);
+}
+
+/// The phone that passed every check, running fastbootd, with the values of fastbootd that the
+/// install needs.
+pub struct CheckedPhone<L> {
+    pub(crate) fastboot: Fastboot<L>,
     pub(crate) slot: String,
+    pub(crate) download_limit: u32,
 }
 
 enum Stop<E> {
     Phone(FastbootError<E>),
-    Failed(PhoneCheckFailure),
+    Refused(CheckRefusal),
 }
 
 impl<E> From<FastbootError<E>> for Stop<E> {
@@ -81,67 +164,161 @@ impl<E> From<FastbootError<E>> for Stop<E> {
 
 impl<E> From<PhoneCheckFailure> for Stop<E> {
     fn from(failure: PhoneCheckFailure) -> Self {
-        Self::Failed(failure)
+        Self::Refused(CheckRefusal::Failed(failure))
     }
 }
 
-/// Runs the checks that the prepared install needs on the phone and reports each result to
-/// `on_check` as it comes.
+/// Runs the checks that the prepared install needs on the phone and reports each result and each
+/// restart to `host` as it comes. The model, bootloader and battery are checked in fastboot mode,
+/// where the bootloader reports them; a phone in fastbootd is restarted into fastboot mode first.
+/// Then the phone is restarted into fastbootd, which takes the writes, and the checks of its slot,
+/// transfer size and partitions run there.
 ///
 /// # Errors
 ///
-/// Returns a [`FastbootError`] when the phone cannot be asked: the link fails, or the phone
-/// refuses or garbles a command. It also returns one when an image split into downloads cannot
-/// be read back. A phone that fails a check is not an error of this function. The function
-/// returns that failure as the inner `Err`. The checks after the failed one do not run.
-pub async fn check_phone<L: Link>(
-    fastboot: &mut Fastboot<L>,
+/// Returns a [`FastbootError`] when the phone cannot be asked: the link fails, the phone that came
+/// back after a restart cannot be opened, or it refuses or garbles a command. It also returns one when an
+/// image split into downloads cannot be read back. A phone that the check refuses is not an error
+/// of this function. The function returns that refusal as the inner `Err`. The checks after a
+/// failed one do not run.
+pub async fn check_phone<H: CheckHost>(
+    fastboot: Fastboot<H::Link>,
     prepared: &PreparedInstall<'_>,
-    on_check: &mut dyn FnMut(PhoneCheck<'_>),
-) -> Result<Result<CheckedPhone, PhoneCheckFailure>, FastbootError<L::Error>> {
-    match run_checks(fastboot, prepared, on_check).await {
+    host: &mut H,
+) -> Result<Result<CheckedPhone<H::Link>, CheckRefusal>, FastbootError<<H::Link as Link>::Error>> {
+    match run_checks(fastboot, prepared, host).await {
         Ok(phone) => Ok(Ok(phone)),
-        Err(Stop::Failed(failure)) => Ok(Err(failure)),
+        Err(Stop::Refused(refusal)) => Ok(Err(refusal)),
         Err(Stop::Phone(error)) => Err(error),
     }
 }
 
-async fn run_checks<L: Link>(
-    fastboot: &mut Fastboot<L>,
+async fn run_checks<H: CheckHost>(
+    fastboot: Fastboot<H::Link>,
     prepared: &PreparedInstall<'_>,
-    on_check: &mut dyn FnMut(PhoneCheck<'_>),
-) -> Result<CheckedPhone, Stop<L::Error>> {
-    record(on_check, check_model(fastboot, prepared.release()).await)?;
-    record(on_check, check_bootloader(fastboot).await)?;
-    record(on_check, check_battery(fastboot).await)?;
-    let slot = read_slot(fastboot)
-        .await
-        .inspect_err(|stop| report_failure(on_check, stop))?;
-    on_check(Ok(&PassedCheck::Slot { slot: slot.clone() }));
-    let download_limit = read_download_limit(fastboot)
-        .await
-        .inspect_err(|stop| report_failure(on_check, stop))?;
-    on_check(Ok(&PassedCheck::TransferSize { download_limit }));
-    record(
-        on_check,
-        check_partitions(fastboot, prepared, &slot, download_limit).await,
+    host: &mut H,
+) -> Result<CheckedPhone<H::Link>, Stop<<H::Link as Link>::Error>> {
+    let mut fastboot = enter_fastboot_mode(fastboot, host).await?;
+    record_check(host, check_model(&mut fastboot, prepared.release()).await)?;
+    record_check(host, check_bootloader(&mut fastboot).await)?;
+    record_check(host, check_battery(&mut fastboot).await)?;
+    let fastboot = enter_fastbootd(fastboot, host).await;
+    let mut fastboot = record(host, fastboot, |_| PassedCheck::Fastbootd)?;
+    let slot = record(host, read_slot(&mut fastboot).await, |slot| {
+        PassedCheck::Slot { slot: slot.clone() }
+    })?;
+    let download_limit = record(
+        host,
+        read_download_limit(&mut fastboot).await,
+        |&download_limit| PassedCheck::TransferSize { download_limit },
     )?;
-    Ok(CheckedPhone { slot })
+    record_check(
+        host,
+        check_partitions(&mut fastboot, prepared, &slot, download_limit).await,
+    )?;
+    Ok(CheckedPhone {
+        fastboot,
+        slot,
+        download_limit,
+    })
 }
 
-fn record<E>(
-    on_check: &mut dyn FnMut(PhoneCheck<'_>),
+/// Reports the result of one check to `host`, a pass as `passed` describes it, and hands the
+/// result on.
+fn record<T, E>(
+    host: &mut impl CheckHost,
+    check: Result<T, Stop<E>>,
+    passed: impl FnOnce(&T) -> PassedCheck,
+) -> Result<T, Stop<E>> {
+    match &check {
+        Ok(found) => host.report(CheckReport::Checked(Ok(&passed(found)))),
+        Err(Stop::Refused(CheckRefusal::Failed(failure))) => {
+            host.report(CheckReport::Checked(Err(failure)));
+        }
+        Err(Stop::Refused(CheckRefusal::NotInFastbootMode) | Stop::Phone(_)) => {}
+    }
+    check
+}
+
+/// Reports the result of a check that only passes or fails to `host`.
+fn record_check<E>(
+    host: &mut impl CheckHost,
     check: Result<PassedCheck, Stop<E>>,
 ) -> Result<(), Stop<E>> {
-    let passed = check.inspect_err(|stop| report_failure(on_check, stop))?;
-    on_check(Ok(&passed));
-    Ok(())
+    record(host, check, PassedCheck::clone).map(drop)
 }
 
-fn report_failure<E>(on_check: &mut dyn FnMut(PhoneCheck<'_>), stop: &Stop<E>) {
-    if let Stop::Failed(failure) = stop {
-        on_check(Err(failure));
+/// The link to the phone in fastboot mode: a phone in fastbootd is restarted into fastboot mode,
+/// where the bootloader reports the values of the first checks.
+async fn enter_fastboot_mode<H: CheckHost>(
+    mut fastboot: Fastboot<H::Link>,
+    host: &mut H,
+) -> Result<Fastboot<H::Link>, Stop<<H::Link as Link>::Error>> {
+    if read_mode(&mut fastboot).await? == PhoneMode::FastbootMode {
+        return Ok(fastboot);
     }
+    let PhoneReturn::CameBack(mut fastboot) =
+        restart(fastboot, host, PhoneMode::FastbootMode).await?
+    else {
+        return Err(Stop::Refused(CheckRefusal::NotInFastbootMode));
+    };
+    match read_mode(&mut fastboot).await? {
+        PhoneMode::FastbootMode => Ok(fastboot),
+        PhoneMode::Fastbootd => Err(Stop::Refused(CheckRefusal::NotInFastbootMode)),
+    }
+}
+
+/// The link to the phone after its restart into fastbootd, checked to run fastbootd.
+async fn enter_fastbootd<H: CheckHost>(
+    fastboot: Fastboot<H::Link>,
+    host: &mut H,
+) -> Result<Fastboot<H::Link>, Stop<<H::Link as Link>::Error>> {
+    let PhoneReturn::CameBack(mut fastboot) = restart(fastboot, host, PhoneMode::Fastbootd)
+        .await
+        .map_err(|error| match error {
+        FastbootError::Failed { message, .. } => {
+            PhoneCheckFailure::FastbootdRefused { message }.into()
+        }
+        error => Stop::Phone(error),
+    })?
+    else {
+        return Err(PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::DidNotComeBack,
+        }
+        .into());
+    };
+    let is_userspace = fastboot.read_variable(&Variable::IsUserspace).await?;
+    match PhoneMode::of(&is_userspace) {
+        PhoneMode::Fastbootd => Ok(fastboot),
+        PhoneMode::FastbootMode => Err(PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::CameBack(is_userspace),
+        }
+        .into()),
+    }
+}
+
+async fn read_mode<L: Link>(
+    fastboot: &mut Fastboot<L>,
+) -> Result<PhoneMode, FastbootError<L::Error>> {
+    Ok(PhoneMode::of(
+        &fastboot.read_variable(&Variable::IsUserspace).await?,
+    ))
+}
+
+/// Restarts the phone into `mode` and opens the link to the phone that comes back. The restart is
+/// reported once the phone took the command, so that the person chooses the phone again only after
+/// it began to restart.
+async fn restart<H: CheckHost>(
+    mut fastboot: Fastboot<H::Link>,
+    host: &mut H,
+    mode: PhoneMode,
+) -> Result<PhoneReturn<Fastboot<H::Link>>, FastbootError<<H::Link as Link>::Error>> {
+    fastboot.run(mode.restart()).await?;
+    host.report(CheckReport::Restarting(mode));
+    Ok(match host.reconnect().await.map_err(FastbootError::Link)? {
+        PhoneReturn::CameBack(link) => PhoneReturn::CameBack(fastboot.reconnected(link)),
+        PhoneReturn::DidNotComeBack => PhoneReturn::DidNotComeBack,
+    })
 }
 
 async fn check_model<L: Link>(
@@ -265,9 +442,9 @@ async fn read_download_limit<L: Link>(fastboot: &mut Fastboot<L>) -> Result<u32,
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
-    use std::convert::Infallible;
+    use std::io;
     use std::pin::pin;
     use std::rc::Rc;
     use std::task::{Context, Poll, Waker};
@@ -281,33 +458,117 @@ mod tests {
 
     const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    /// The reply of the phone to each command, in each mode, by the text of the command.
+    #[derive(Clone)]
+    struct Replies {
+        fastboot_mode: HashMap<&'static str, String>,
+        fastbootd: HashMap<&'static str, String>,
+    }
+
+    impl Replies {
+        fn of(&self, mode: PhoneMode) -> &HashMap<&'static str, String> {
+            match mode {
+                PhoneMode::FastbootMode => &self.fastboot_mode,
+                PhoneMode::Fastbootd => &self.fastbootd,
+            }
+        }
+    }
+
     struct FakePhone {
-        replies: HashMap<String, String>,
-        sent: Rc<RefCell<Vec<String>>>,
+        replies: Replies,
+        sent: RefCell<Vec<(PhoneMode, String)>>,
+        restarting_into: Cell<Option<PhoneMode>>,
+    }
+
+    struct FakeLink {
+        phone: Rc<FakePhone>,
+        mode: PhoneMode,
         reply: Vec<u8>,
     }
 
-    impl Link for FakePhone {
-        type Error = Infallible;
+    impl Link for FakeLink {
+        type Error = io::Error;
 
         // The fake phone takes commands only, and a fastboot command is at most FB_COMMAND_SZ bytes
         // (system/core/fastboot/constants.h of android-17.0.0_r1, checked 2026-11-18).
         const SEND_LIMIT: usize = 4096;
 
-        async fn send(&mut self, bytes: &[u8]) -> Result<(), Infallible> {
+        async fn send(&mut self, bytes: &[u8]) -> Result<(), io::Error> {
             let command = String::from_utf8(bytes.to_vec()).unwrap();
             self.reply = self
+                .phone
                 .replies
-                .get(&command)
+                .of(self.mode)
+                .get(command.as_str())
                 .map_or("FAILunknown variable", String::as_str)
                 .as_bytes()
                 .to_vec();
-            self.sent.borrow_mut().push(command);
+            match command.as_str() {
+                "reboot-bootloader" => self
+                    .phone
+                    .restarting_into
+                    .set(Some(PhoneMode::FastbootMode)),
+                "reboot-fastboot" => self.phone.restarting_into.set(Some(PhoneMode::Fastbootd)),
+                _ => {}
+            }
+            self.phone.sent.borrow_mut().push((self.mode, command));
             Ok(())
         }
 
-        async fn receive(&mut self, _limit: u32) -> Result<Vec<u8>, Infallible> {
+        async fn receive(&mut self, _limit: u32) -> Result<Vec<u8>, io::Error> {
             Ok(std::mem::take(&mut self.reply))
+        }
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    enum Report {
+        Restarting(PhoneMode),
+        Checked(Result<PassedCheck, PhoneCheckFailure>),
+    }
+
+    /// How the wait for the phone ends after a restart.
+    #[derive(Clone, Copy)]
+    enum AfterRestart {
+        ComesBack,
+        CannotBeOpened,
+        DoesNotComeBack,
+    }
+
+    struct Host {
+        phone: Rc<FakePhone>,
+        after_restart: AfterRestart,
+        reports: Vec<Report>,
+    }
+
+    impl CheckHost for Host {
+        type Link = FakeLink;
+
+        async fn reconnect(&mut self) -> Result<PhoneReturn<FakeLink>, io::Error> {
+            match self.after_restart {
+                AfterRestart::CannotBeOpened => Err(io::ErrorKind::NotFound.into()),
+                AfterRestart::DoesNotComeBack => Ok(PhoneReturn::DidNotComeBack),
+                AfterRestart::ComesBack => {
+                    let mode = self
+                        .phone
+                        .restarting_into
+                        .take()
+                        .expect("the phone comes back only after a reboot command");
+                    Ok(PhoneReturn::CameBack(FakeLink {
+                        phone: Rc::clone(&self.phone),
+                        mode,
+                        reply: Vec::new(),
+                    }))
+                }
+            }
+        }
+
+        fn report(&mut self, report: CheckReport<'_>) {
+            self.reports.push(match report {
+                CheckReport::Restarting(mode) => Report::Restarting(mode),
+                CheckReport::Checked(check) => {
+                    Report::Checked(check.cloned().map_err(Clone::clone))
+                }
+            });
         }
     }
 
@@ -325,10 +586,56 @@ mod tests {
         }
     }
 
+    /// The values of fastbootd that the check hands to the install.
+    #[derive(Debug, Eq, PartialEq)]
+    struct Checked {
+        slot: String,
+        download_limit: u32,
+    }
+
     struct Run {
-        result: Result<CheckedPhone, PhoneCheckFailure>,
-        checks: Vec<Result<PassedCheck, PhoneCheckFailure>>,
-        sent: Vec<String>,
+        result: Result<Result<Checked, CheckRefusal>, FastbootError<io::Error>>,
+        reports: Vec<Report>,
+        sent: Vec<(PhoneMode, String)>,
+    }
+
+    impl Run {
+        fn checked(&self) -> &Checked {
+            match &self.result {
+                Ok(Ok(checked)) => checked,
+                other => panic!("the phone passes the check, not {other:?}"),
+            }
+        }
+
+        fn refusal(&self) -> &CheckRefusal {
+            match &self.result {
+                Ok(Err(refusal)) => refusal,
+                other => panic!("the check refuses the phone, not {other:?}"),
+            }
+        }
+
+        fn failure(&self) -> &PhoneCheckFailure {
+            match self.refusal() {
+                CheckRefusal::Failed(failure) => failure,
+                refusal @ CheckRefusal::NotInFastbootMode => {
+                    panic!("the phone fails a check, not {refusal:?}")
+                }
+            }
+        }
+
+        fn error(&self) -> &FastbootError<io::Error> {
+            match &self.result {
+                Err(error) => error,
+                other => panic!("the check stops with an error, not {other:?}"),
+            }
+        }
+    }
+
+    fn sent_in(sent: &[(PhoneMode, String)], mode: PhoneMode) -> Vec<&str> {
+        sent.iter()
+            .filter(|(sent_in, _)| *sent_in == mode)
+            .map(|(_, command)| command.as_str())
+            .collect()
     }
 
     fn release() -> Release {
@@ -374,58 +681,86 @@ mod tests {
         .unwrap()
     }
 
-    fn ready_phone() -> HashMap<&'static str, &'static str> {
-        HashMap::from([
-            ("product", "OKAYSpacewar"),
-            ("version-baseband", "OKAY1.0"),
-            ("unlocked", "OKAYyes"),
-            ("battery-soc-ok", "OKAYyes"),
-            ("current-slot", "OKAY_a"),
-            ("partition-size:boot_a", "OKAY0x100"),
-            ("partition-size:dtbo", "OKAY50"),
-            ("max-download-size", "OKAY0x10000000"),
-        ])
+    fn ready_phone() -> Replies {
+        let replies = |pairs: &[(&'static str, &str)]| {
+            pairs
+                .iter()
+                .map(|(command, reply)| (*command, (*reply).to_owned()))
+                .collect()
+        };
+        Replies {
+            fastboot_mode: replies(&[
+                ("getvar:product", "OKAYSpacewar"),
+                ("getvar:version-baseband", "OKAY1.0"),
+                ("getvar:unlocked", "OKAYyes"),
+                ("getvar:battery-soc-ok", "OKAYyes"),
+                ("reboot-fastboot", "OKAY"),
+            ]),
+            fastbootd: replies(&[
+                ("getvar:is-userspace", "OKAYyes"),
+                ("getvar:current-slot", "OKAY_a"),
+                ("getvar:partition-size:boot_a", "OKAY0x100"),
+                ("getvar:partition-size:dtbo", "OKAY50"),
+                ("getvar:max-download-size", "OKAY0x10000000"),
+                ("reboot-bootloader", "OKAY"),
+            ]),
+        }
     }
 
     fn raw_images() -> HashMap<&'static str, Vec<u8>> {
         HashMap::from([("boot", vec![1; 100]), ("dtbo", vec![1; 50])])
     }
 
-    fn check(replies: &HashMap<&str, &str>) -> Run {
-        check_images(replies, &raw_images())
+    fn check(replies: &Replies) -> Run {
+        check_from(PhoneMode::FastbootMode, replies, &raw_images())
     }
 
-    fn check_images(replies: &HashMap<&str, &str>, images: &HashMap<&str, Vec<u8>>) -> Run {
-        let sent = Rc::new(RefCell::new(Vec::new()));
-        let phone = FakePhone {
-            replies: replies
-                .iter()
-                .map(|(variable, reply)| (format!("getvar:{variable}"), (*reply).to_owned()))
-                .collect(),
-            sent: Rc::clone(&sent),
+    fn check_from(mode: PhoneMode, replies: &Replies, images: &HashMap<&str, Vec<u8>>) -> Run {
+        check_with(mode, replies, images, AfterRestart::ComesBack)
+    }
+
+    fn check_with(
+        mode: PhoneMode,
+        replies: &Replies,
+        images: &HashMap<&str, Vec<u8>>,
+        after_restart: AfterRestart,
+    ) -> Run {
+        let phone = Rc::new(FakePhone {
+            replies: replies.clone(),
+            sent: RefCell::new(Vec::new()),
+            restarting_into: Cell::new(None),
+        });
+        let link = FakeLink {
+            phone: Rc::clone(&phone),
+            mode,
             reply: Vec::new(),
         };
-        let mut fastboot = Fastboot::new(phone, Box::new(|_message| {}));
+        let fastboot = Fastboot::new(link, Box::new(|_message| {}));
         let release = release();
         let prepared =
             PreparedInstall::read(InstallSteps::of(&release).unwrap(), &StoredImages(images))
                 .unwrap();
-        let mut checks = Vec::new();
-        let mut record = |check: PhoneCheck<'_>| {
-            checks.push(check.cloned().map_err(Clone::clone));
+        let mut host = Host {
+            phone: Rc::clone(&phone),
+            after_restart,
+            reports: Vec::new(),
         };
         let result = {
-            let future = pin!(check_phone(&mut fastboot, &prepared, &mut record));
-            let Poll::Ready(Ok(result)) = future.poll(&mut Context::from_waker(Waker::noop()))
-            else {
+            let future = pin!(check_phone(fastboot, &prepared, &mut host));
+            let Poll::Ready(result) = future.poll(&mut Context::from_waker(Waker::noop())) else {
                 panic!("the fake phone returns every reply at once");
             };
-            result
+            result.map(|checked| {
+                checked.map(|phone| Checked {
+                    slot: phone.slot,
+                    download_limit: phone.download_limit,
+                })
+            })
         };
         Run {
             result,
-            checks,
-            sent: sent.take(),
+            reports: host.reports,
+            sent: phone.sent.take(),
         }
     }
 
@@ -436,54 +771,231 @@ mod tests {
         }
     }
 
+    fn passed(check: PassedCheck) -> Report {
+        Report::Checked(Ok(check))
+    }
+
+    fn failed(failure: &PhoneCheckFailure) -> Report {
+        Report::Checked(Err(failure.clone()))
+    }
+
     #[test]
-    fn a_ready_phone_passes_every_check_and_receives_only_getvar() {
+    fn a_phone_in_fastboot_mode_passes_the_bootloader_checks_then_the_fastbootd_checks() {
         let run = check(&ready_phone());
-        assert_eq!(run.result.unwrap().slot, "a");
         assert_eq!(
-            run.checks,
+            run.checked(),
+            &Checked {
+                slot: "a".to_owned(),
+                download_limit: 0x1000_0000
+            }
+        );
+        assert_eq!(
+            run.reports,
             [
-                Ok(PassedCheck::Model {
+                passed(PassedCheck::Model {
                     product: "Spacewar".to_owned()
                 }),
-                Ok(PassedCheck::Bootloader),
-                Ok(PassedCheck::Battery),
-                Ok(PassedCheck::Slot {
+                passed(PassedCheck::Bootloader),
+                passed(PassedCheck::Battery),
+                Report::Restarting(PhoneMode::Fastbootd),
+                passed(PassedCheck::Fastbootd),
+                passed(PassedCheck::Slot {
                     slot: "a".to_owned()
                 }),
-                Ok(PassedCheck::TransferSize {
+                passed(PassedCheck::TransferSize {
                     download_limit: 0x1000_0000
                 }),
-                Ok(PassedCheck::Partitions { count: 2 }),
+                passed(PassedCheck::Partitions { count: 2 }),
             ]
         );
+    }
+
+    #[test]
+    fn the_check_reads_only_variables_and_restarts_once_into_fastbootd() {
+        let run = check(&ready_phone());
+        let fastboot_mode = sent_in(&run.sent, PhoneMode::FastbootMode);
+        assert_eq!(fastboot_mode.last(), Some(&"reboot-fastboot"));
         assert!(
-            run.sent
+            fastboot_mode[..fastboot_mode.len() - 1]
                 .iter()
                 .all(|command| command.starts_with("getvar:"))
         );
+        assert!(
+            sent_in(&run.sent, PhoneMode::Fastbootd)
+                .iter()
+                .all(|command| command.starts_with("getvar:"))
+        );
+        assert_eq!(
+            run.sent
+                .iter()
+                .position(|(mode, _)| *mode == PhoneMode::Fastbootd),
+            Some(fastboot_mode.len())
+        );
+    }
+
+    #[test]
+    fn the_baseband_is_read_in_fastboot_mode_and_the_transfer_size_in_fastbootd() {
+        let run = check(&ready_phone());
+        let baseband = "getvar:version-baseband";
+        let transfer_size = "getvar:max-download-size";
+        assert!(sent_in(&run.sent, PhoneMode::FastbootMode).contains(&baseband));
+        assert!(!sent_in(&run.sent, PhoneMode::Fastbootd).contains(&baseband));
+        assert!(sent_in(&run.sent, PhoneMode::Fastbootd).contains(&transfer_size));
+        assert!(!sent_in(&run.sent, PhoneMode::FastbootMode).contains(&transfer_size));
+    }
+
+    #[test]
+    fn a_phone_in_fastboot_mode_that_reports_no_userspace_is_checked_there() {
+        let mut replies = ready_phone();
+        let _no = replies
+            .fastboot_mode
+            .insert("getvar:is-userspace", "OKAYno".to_owned());
+        let run = check(&replies);
+        let _checked = run.checked();
+        assert_eq!(
+            run.reports[0],
+            passed(PassedCheck::Model {
+                product: "Spacewar".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_phone_in_fastbootd_restarts_into_fastboot_mode_before_its_first_check() {
+        let run = check_from(PhoneMode::Fastbootd, &ready_phone(), &raw_images());
+        let _checked = run.checked();
+        assert_eq!(
+            run.sent[..3],
+            [
+                (PhoneMode::Fastbootd, "getvar:is-userspace".to_owned()),
+                (PhoneMode::Fastbootd, "reboot-bootloader".to_owned()),
+                (PhoneMode::FastbootMode, "getvar:is-userspace".to_owned()),
+            ]
+        );
+        assert_eq!(run.reports[0], Report::Restarting(PhoneMode::FastbootMode));
+    }
+
+    #[test]
+    fn a_phone_still_in_fastbootd_after_the_restart_into_fastboot_mode_stops_before_the_checks() {
+        let mut replies = ready_phone();
+        let _yes = replies
+            .fastboot_mode
+            .insert("getvar:is-userspace", "OKAYyes".to_owned());
+        let run = check_from(PhoneMode::Fastbootd, &replies, &raw_images());
+        assert_eq!(run.refusal(), &CheckRefusal::NotInFastbootMode);
+        assert_eq!(run.reports, [Report::Restarting(PhoneMode::FastbootMode)]);
+        assert_eq!(
+            sent_in(&run.sent, PhoneMode::FastbootMode),
+            ["getvar:is-userspace"]
+        );
+    }
+
+    #[test]
+    fn a_refused_restart_into_fastbootd_stops_with_the_message_of_the_phone() {
+        let mut replies = ready_phone();
+        let _okay = replies
+            .fastboot_mode
+            .insert("reboot-fastboot", "FAILnot supported".to_owned());
+        let run = check(&replies);
+        let failure = PhoneCheckFailure::FastbootdRefused {
+            message: "not supported".to_owned(),
+        };
+        assert_eq!(run.failure(), &failure);
+        assert_eq!(run.reports[3..], [failed(&failure)]);
+        assert!(sent_in(&run.sent, PhoneMode::Fastbootd).is_empty());
+    }
+
+    #[test]
+    fn a_phone_that_comes_back_without_fastbootd_stops_with_the_value_it_reported() {
+        let mut replies = ready_phone();
+        let _yes = replies
+            .fastbootd
+            .insert("getvar:is-userspace", "OKAYno".to_owned());
+        let run = check(&replies);
+        let failure = PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::CameBack(Ok("no".to_owned())),
+        };
+        assert_eq!(run.failure(), &failure);
+        assert_eq!(run.reports.last(), Some(&failed(&failure)));
+        assert_eq!(
+            sent_in(&run.sent, PhoneMode::Fastbootd),
+            ["getvar:is-userspace"]
+        );
+    }
+
+    #[test]
+    fn a_phone_that_comes_back_without_is_userspace_stops_with_the_refusal_of_the_phone() {
+        let mut replies = ready_phone();
+        let _yes = replies.fastbootd.remove("getvar:is-userspace");
+        let run = check(&replies);
+        assert_eq!(
+            *run.failure(),
+            PhoneCheckFailure::NotInFastbootd {
+                after_restart: PhoneReturn::CameBack(Err(unreported(
+                    Variable::IsUserspace,
+                    Some("unknown variable")
+                ))),
+            }
+        );
+    }
+
+    #[test]
+    fn a_phone_that_did_not_come_back_in_fastbootd_fails_the_check_of_fastbootd() {
+        let run = check_with(
+            PhoneMode::FastbootMode,
+            &ready_phone(),
+            &raw_images(),
+            AfterRestart::DoesNotComeBack,
+        );
+        let failure = PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::DidNotComeBack,
+        };
+        assert_eq!(run.failure(), &failure);
+        assert_eq!(
+            run.reports[3..],
+            [Report::Restarting(PhoneMode::Fastbootd), failed(&failure)]
+        );
+        assert!(sent_in(&run.sent, PhoneMode::Fastbootd).is_empty());
+    }
+
+    #[test]
+    fn a_phone_that_did_not_come_back_in_fastboot_mode_stops_before_the_checks() {
+        let run = check_with(
+            PhoneMode::Fastbootd,
+            &ready_phone(),
+            &raw_images(),
+            AfterRestart::DoesNotComeBack,
+        );
+        assert_eq!(run.refusal(), &CheckRefusal::NotInFastbootMode);
+        assert_eq!(run.reports, [Report::Restarting(PhoneMode::FastbootMode)]);
+        assert!(sent_in(&run.sent, PhoneMode::FastbootMode).is_empty());
     }
 
     #[test]
     fn a_locked_bootloader_stops_before_the_next_variable_is_read() {
         let mut replies = ready_phone();
-        let _yes = replies.insert("unlocked", "OKAYno");
+        let _yes = replies
+            .fastboot_mode
+            .insert("getvar:unlocked", "OKAYno".to_owned());
         let run = check(&replies);
-        assert_eq!(run.result.unwrap_err(), PhoneCheckFailure::BootloaderLocked);
-        assert_eq!(run.sent.last().unwrap(), "getvar:unlocked");
+        assert_eq!(run.failure(), &PhoneCheckFailure::BootloaderLocked);
         assert_eq!(
-            run.checks.last(),
-            Some(&Err(PhoneCheckFailure::BootloaderLocked))
+            run.sent.last(),
+            Some(&(PhoneMode::FastbootMode, "getvar:unlocked".to_owned()))
+        );
+        assert_eq!(
+            run.reports.last(),
+            Some(&failed(&PhoneCheckFailure::BootloaderLocked))
         );
     }
 
     #[test]
     fn an_unreported_battery_state_stops_with_the_refusal_of_the_phone() {
         let mut replies = ready_phone();
-        let _yes = replies.remove("battery-soc-ok");
+        let _yes = replies.fastboot_mode.remove("getvar:battery-soc-ok");
         let run = check(&replies);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::BatteryUnreported(unreported(
                 Variable::BatterySocOk,
                 Some("unknown variable")
@@ -494,10 +1006,12 @@ mod tests {
     #[test]
     fn an_empty_current_slot_stops() {
         let mut replies = ready_phone();
-        let _slot = replies.insert("current-slot", "OKAY");
+        let _slot = replies
+            .fastbootd
+            .insert("getvar:current-slot", "OKAY".to_owned());
         let run = check(&replies);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::SlotUnreported(unreported(Variable::CurrentSlot, None))
         );
     }
@@ -505,10 +1019,12 @@ mod tests {
     #[test]
     fn a_partition_smaller_than_its_image_stops_and_is_named_alone() {
         let mut replies = ready_phone();
-        let _size = replies.insert("partition-size:boot_a", "OKAY0x10");
+        let _size = replies
+            .fastbootd
+            .insert("getvar:partition-size:boot_a", "OKAY0x10".to_owned());
         let run = check(&replies);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::PartitionsUnfit {
                 unfit: vec![UnfitPartition {
                     partition: "boot_a".to_owned(),
@@ -524,15 +1040,18 @@ mod tests {
     fn a_raw_image_split_for_a_short_download_writes_whole_blocks_past_an_unaligned_partition() {
         let boot_len = blocks_len(2) + 100;
         let mut replies = ready_phone();
-        let partition_size = format!("OKAY{boot_len:#x}");
-        let _size = replies.insert("partition-size:boot_a", &partition_size);
-        let max_download_size = format!("OKAY{:#x}", min_split_len(BLOCK_LEN));
-        let _limit = replies.insert("max-download-size", &max_download_size);
+        let _size = replies
+            .fastbootd
+            .insert("getvar:partition-size:boot_a", format!("OKAY{boot_len:#x}"));
+        let _limit = replies.fastbootd.insert(
+            "getvar:max-download-size",
+            format!("OKAY{:#x}", min_split_len(BLOCK_LEN)),
+        );
         let mut images = raw_images();
         let _boot = images.insert("boot", vec![1; usize::try_from(boot_len).unwrap()]);
-        let run = check_images(&replies, &images);
+        let run = check_from(PhoneMode::FastbootMode, &replies, &images);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::PartitionsUnfit {
                 unfit: vec![UnfitPartition {
                     partition: "boot_a".to_owned(),
@@ -547,15 +1066,17 @@ mod tests {
     #[test]
     fn a_sparse_image_whose_blocks_outgrow_the_partition_stops_though_its_file_fits() {
         let mut replies = ready_phone();
-        let partition_size = format!("OKAY{:#x}", blocks_len(2));
-        let _size = replies.insert("partition-size:boot_a", &partition_size);
+        let _size = replies.fastbootd.insert(
+            "getvar:partition-size:boot_a",
+            format!("OKAY{:#x}", blocks_len(2)),
+        );
         let mut images = raw_images();
         let boot = sparse_image(1, 2);
         assert!(u64::try_from(boot.len()).unwrap() < blocks_len(2));
         let _raw = images.insert("boot", boot);
-        let run = check_images(&replies, &images);
+        let run = check_from(PhoneMode::FastbootMode, &replies, &images);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::PartitionsUnfit {
                 unfit: vec![UnfitPartition {
                     partition: "boot_a".to_owned(),
@@ -565,40 +1086,97 @@ mod tests {
                 count: 2,
             }
         );
-        assert!(
-            run.sent
-                .iter()
-                .all(|command| command.starts_with("getvar:"))
-        );
     }
 
     #[test]
     fn an_unreported_partition_size_stops_with_the_refusal_of_the_phone() {
         let mut replies = ready_phone();
-        let _size = replies.remove("partition-size:boot_a");
+        let _size = replies.fastbootd.remove("getvar:partition-size:boot_a");
         let run = check(&replies);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::PartitionSizeUnreported(unreported(
                 Variable::PartitionSize("boot_a".to_owned()),
                 Some("unknown variable")
             ))
         );
-        assert_eq!(run.sent.last().unwrap(), "getvar:partition-size:boot_a");
+        assert_eq!(
+            run.sent.last(),
+            Some(&(
+                PhoneMode::Fastbootd,
+                "getvar:partition-size:boot_a".to_owned()
+            ))
+        );
     }
 
     #[test]
     fn another_product_stops_before_the_other_requirements_are_read() {
         let mut replies = ready_phone();
-        let _product = replies.insert("product", "OKAYOther");
-        let _baseband = replies.insert("version-baseband", "OKAY2.0");
+        let _product = replies
+            .fastboot_mode
+            .insert("getvar:product", "OKAYOther".to_owned());
+        let _baseband = replies
+            .fastboot_mode
+            .insert("getvar:version-baseband", "OKAY2.0".to_owned());
         let run = check(&replies);
         assert_eq!(
-            run.result.unwrap_err(),
+            *run.failure(),
             PhoneCheckFailure::OtherProduct {
                 product: "Other".to_owned()
             }
         );
-        assert_eq!(run.sent, ["getvar:product"]);
+        assert_eq!(
+            sent_in(&run.sent, PhoneMode::FastbootMode),
+            ["getvar:is-userspace", "getvar:product"]
+        );
+    }
+
+    #[test]
+    fn a_refused_restart_into_fastboot_mode_stops_the_check_with_an_error_and_no_row() {
+        let mut replies = ready_phone();
+        let _okay = replies
+            .fastbootd
+            .insert("reboot-bootloader", "FAILnot allowed".to_owned());
+        let run = check_from(PhoneMode::Fastbootd, &replies, &raw_images());
+        assert!(matches!(
+            run.error(),
+            FastbootError::Failed { command, message }
+                if command == "reboot-bootloader" && message == "not allowed"
+        ));
+        assert_eq!(run.reports, []);
+    }
+
+    #[test]
+    fn a_phone_that_cannot_be_opened_after_the_restart_stops_the_check_with_a_link_error() {
+        let run = check_with(
+            PhoneMode::FastbootMode,
+            &ready_phone(),
+            &raw_images(),
+            AfterRestart::CannotBeOpened,
+        );
+        assert!(matches!(run.error(), FastbootError::Link(_)));
+        assert_eq!(
+            run.reports.last(),
+            Some(&Report::Restarting(PhoneMode::Fastbootd))
+        );
+    }
+
+    #[test]
+    fn an_unexpected_reply_to_the_restart_into_fastbootd_is_an_error_and_no_refusal() {
+        let mut replies = ready_phone();
+        let _okay = replies
+            .fastboot_mode
+            .insert("reboot-fastboot", "BUSYwait".to_owned());
+        let run = check(&replies);
+        assert!(matches!(
+            run.error(),
+            FastbootError::UnexpectedReply { command, .. } if command == "reboot-fastboot"
+        ));
+        assert_eq!(run.reports.len(), 3);
+        assert!(
+            run.reports
+                .iter()
+                .all(|report| matches!(report, Report::Checked(Ok(_))))
+        );
     }
 }

@@ -65,6 +65,7 @@ mod progress;
 mod range_arrival;
 #[cfg(test)]
 mod record_doubles;
+mod refusal_failure;
 mod release_fetches;
 mod release_files_failure;
 mod release_images;

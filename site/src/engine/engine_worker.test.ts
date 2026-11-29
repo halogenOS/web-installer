@@ -27,14 +27,21 @@ import {
 import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
-import { RELEASE_TAG, linkOf, openChosenPhone } from "../engine_doubles/contract_fixtures.ts";
+import { RELEASE_TAG, linkOf, openChosenPhone, openingOfReturned } from "../engine_doubles/contract_fixtures.ts";
 import { servedStoredFilesPort, storedFilesChannel } from "../engine_doubles/served_stored_files.ts";
 import { RUN_RECORD_FILE, createPackageFile, storedPackageName } from "../store/install_store.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import { StorageRefusedError } from "../store/storage_refused_error.ts";
 import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
-import type { InstallFailure, InstallPage, PackagePage, Progress, SideloadPage } from "../wasm/contract.ts";
-import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
+import type {
+  InstallFailure,
+  InstallPage,
+  PackagePage,
+  PhoneReopening,
+  Progress,
+  SideloadPage,
+} from "../wasm/contract.ts";
+import { AskedFiles, ChunkOperationKind, ReopeningKind, Stage } from "../wasm/contract_constants.ts";
 import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
 import type { InitEngine } from "./load_once.ts";
 import {
@@ -315,7 +322,7 @@ test("a phone chosen again on the page before the run reopens the phone is the p
     install: async (page) => {
       linkOf(await openChosenPhone(page));
       scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID, ask: 1 });
-      await linkOf(await page.reopenPhone()).send(new Uint8Array([3]));
+      await linkOf(openingOfReturned(await page.reopenPhone())).send(new Uint8Array([3]));
       page.report(INSTALLED);
     },
   });
@@ -336,9 +343,9 @@ test("a phone chosen again for the reopen after the one that the phone ended by 
       await phone.closed();
       usb.unplug(phone);
       usb.plug(fastbootPhone());
-      linkOf(await reopened);
+      linkOf(openingOfReturned(await reopened));
       scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID, ask: 2 });
-      await linkOf(await page.reopenPhone()).send(new Uint8Array([4]));
+      await linkOf(openingOfReturned(await page.reopenPhone())).send(new Uint8Array([4]));
       page.report(INSTALLED);
     },
   });
@@ -356,6 +363,40 @@ test("a phone chosen again for the reopen after the one that the phone ended by 
   assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[4]]);
 });
 
+test("a report on the page that the phone did not come back ends the reopen that waits, and a report while no reopen waits does nothing", async (context) => {
+  const phone = fastbootPhone();
+  const other = fastbootPhone(OTHER_PHONE);
+  const ended: PhoneReopening[] = [];
+  const scope: EngineWorkerScopeDouble = await installWorker(context, new UsbSystemDouble([phone, other]), {
+    install: async (page) => {
+      linkOf(await openChosenPhone(page));
+      scope.receive({ kind: PageMessageKind.PhoneNotBack });
+      const reopened = page.reopenPhone();
+      scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID, ask: 1 });
+      await linkOf(openingOfReturned(await reopened)).send(new Uint8Array([6]));
+      const reopenedAgain = page.reopenPhone();
+      await other.closed();
+      await waitForEventLoopTurn();
+      scope.receive({ kind: PageMessageKind.PhoneNotBack });
+      ended.push(await reopenedAgain);
+      page.report(INSTALLED);
+    },
+  });
+  scope.receive(install(context));
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 });
+  await assertPostedNext(scope, [
+    phoneTaken(0),
+    phoneAskOpened(1),
+    phoneTaken(1),
+    phoneAskOpened(2),
+    phoneAskGivenUp(2),
+    phoneAskOpened(3),
+    progress(INSTALLED),
+  ]);
+  assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[6]]);
+  assert.deepEqual(ended, [{ [ReopeningKind.DidNotComeBack]: {} }]);
+});
+
 test("a phone chosen for a reopen that the phone ended by coming back by itself is never opened by a later reopen", async (context) => {
   const phone = fastbootPhone();
   const other = fastbootPhone(OTHER_PHONE);
@@ -369,7 +410,7 @@ test("a phone chosen for a reopen that the phone ended by coming back by itself 
       await phone.closed();
       usb.unplug(phone);
       usb.plug(back);
-      linkOf(await reopened);
+      linkOf(openingOfReturned(await reopened));
       scope.receive({ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID, ask: 1 });
       const reopenedAgain = page.reopenPhone();
       await waitForEventLoopTurn();
@@ -377,7 +418,7 @@ test("a phone chosen for a reopen that the phone ended by coming back by itself 
       await waitForEventLoopTurn();
       usb.unplug(back);
       usb.plug(backAgain);
-      await linkOf(await reopenedAgain).send(new Uint8Array([5]));
+      await linkOf(openingOfReturned(await reopenedAgain)).send(new Uint8Array([5]));
       page.report(INSTALLED);
     },
   });

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // A value that comes while nothing waits is kept for the next wait, and a newer value replaces it. The page can send a
-// value before the run asks for it. When the caller aborts the signal, the wait rejects with the reason of the abort
+// value before the run asks for it. A value delivered only to running waits is not kept. When the caller aborts the signal, the wait rejects with the reason of the abort
 // and leaves every later value to the next wait. A signal aborted before the wait begins leaves the kept value in place.
 export class Waits<T> {
   readonly #resolvers = new Set<(value: T) => void>();
@@ -28,9 +28,13 @@ export class Waits<T> {
   }
 
   deliver(value: T): void {
+    if (this.#resolvers.size === 0) this.#kept = { value };
+    this.deliverToRunningWaits(value);
+  }
+
+  deliverToRunningWaits(value: T): void {
     const resolvers = [...this.#resolvers];
     this.#resolvers.clear();
-    if (resolvers.length === 0) this.#kept = { value };
     for (const resolve of resolvers) resolve(value);
   }
 }

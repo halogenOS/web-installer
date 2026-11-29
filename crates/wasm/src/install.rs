@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use byte_io::{ByteSource, SourceError};
 use fastboot::{
-    CheckedPhone, Fastboot, InstallEnd, InstallHost, InstallProgress, InstallSteps,
-    PreparedInstall, ReleaseFiles, check_phone,
+    CheckHost, CheckReport, CheckedPhone, Fastboot, InstallEnd, InstallProgress, InstallSteps,
+    PhoneReturn, PreparedInstall, ReleaseFiles, check_phone,
 };
 use release::PartitionName;
 use wasm_bindgen::JsValue;
@@ -42,29 +42,29 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
     page.report(&Progress::ReadingRelease);
     let (published, release) = read_release_of_tag(page.site(), release_tag).await?;
     let steps = InstallSteps::of(&release)?;
-    page.report(&Progress::ReleaseRead(InstallPlan::of(
-        &release,
-        ImagesFor::Install,
-        steps.steps(),
-    )));
+    page.report(&Progress::ReleaseRead(InstallPlan::of_install(&steps)));
     let files_kept = store_checked_images(page, &release, &published, ImagesFor::Install).await?;
     let prepared = PreparedInstall::read(steps, &**page)?;
     page.report(&Progress::Connecting);
-    let (fastboot, phone) = loop {
+    let phone = loop {
         match connect_checked_phone(page, &prepared).await? {
-            Ok(connected) => break connected,
+            Ok(phone) => break phone,
             Err(refusal) => page.report(&Progress::PhoneRefused {
-                failure: refusal.to_install_failure(),
+                failure: refusal.to_refusal_failure(),
                 phone_may_show_install_result: false,
             }),
         }
     };
-    let end = fastboot::install(
-        &prepared,
-        &phone,
-        fastboot,
-        &mut PageInstallHost(page.clone()),
-    )
+    let end = fastboot::install(&prepared, phone, &mut |progress| {
+        page.report(&match progress {
+            InstallProgress::Step { index, count, step } => Progress::Installing {
+                index,
+                count,
+                step: step.into(),
+            },
+            InstallProgress::Sent { sent, total } => Progress::Sending { done: sent, total },
+        });
+    })
     .await?;
     page.report(&Progress::Done {
         reboot_unconfirmed: match &end {
@@ -76,13 +76,13 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
     Ok(())
 }
 
-/// Opens the phone that the person chooses and checks it for the install. A phone that cannot be
-/// opened, does not answer the checks or fails one is refused, so that the person can connect it
-/// again or another one.
+/// Opens the phone that the person chooses and checks it for the install, which restarts it into
+/// fastbootd. A phone that cannot be opened, does not answer the checks, does not come back after a
+/// restart or fails a check is refused, so that the person can connect it again or another one.
 async fn connect_checked_phone(
     page: &Page,
     prepared: &PreparedInstall<'_>,
-) -> Result<Result<(Fastboot<PageLink>, CheckedPhone), PhoneRefusal>, InstallError> {
+) -> Result<Result<CheckedPhone<PageLink>, PhoneRefusal>, InstallError> {
     let link = match page.open_phone().await {
         Ok(link) => link,
         Err(OpenFailure::Unavailable(problem)) => {
@@ -91,19 +91,13 @@ async fn connect_checked_phone(
         Err(OpenFailure::Page(failure)) => return Err(InstallError::Page(failure)),
     };
     let messages = page.clone();
-    let mut fastboot = Fastboot::new(
+    let fastboot = Fastboot::new(
         link,
         Box::new(move |text| messages.show_phone_message(text)),
     );
     page.report(&Progress::Checking);
-    let checked = check_phone(&mut fastboot, prepared, &mut |check| {
-        page.report(&Progress::PhoneChecked(PhoneCheck::of(check)));
-    })
-    .await;
-    Ok(
-        checked_phone_or_refusal(checked, &prepared.release().parts().device)?
-            .map(|phone| (fastboot, phone)),
-    )
+    let checked = check_phone(fastboot, prepared, &mut PageCheckHost(page)).await;
+    checked_phone_or_refusal(checked, &prepared.release().parts().device)
 }
 
 impl ReleaseFiles for Storage {
@@ -126,12 +120,12 @@ fn open_stored_file(
     Ok(Rc::new(stored))
 }
 
-struct PageInstallHost(Page);
+struct PageCheckHost<'p>(&'p Page);
 
-impl InstallHost for PageInstallHost {
+impl CheckHost for PageCheckHost<'_> {
     type Link = PageLink;
 
-    async fn reconnect(&mut self) -> Result<PageLink, LinkFailure> {
+    async fn reconnect(&mut self) -> Result<PhoneReturn<PageLink>, LinkFailure> {
         self.0
             .reopen_phone()
             .await
@@ -141,12 +135,16 @@ impl InstallHost for PageInstallHost {
             })
     }
 
-    fn report(&mut self, progress: InstallProgress<'_>) {
-        self.0.report(&match progress {
-            InstallProgress::Step { index, count, step } => {
-                Progress::Installing { index, count, step }
+    fn report(&mut self, report: CheckReport<'_>) {
+        match report {
+            CheckReport::Restarting(mode) => {
+                self.0
+                    .report(&Progress::PhoneRestarting { into: mode.into() });
             }
-            InstallProgress::Sent { sent, total } => Progress::Sending { done: sent, total },
-        });
+            CheckReport::Checked(check) => {
+                self.0
+                    .report(&Progress::PhoneChecked(PhoneCheck::of(check)));
+            }
+        }
     }
 }

@@ -30,9 +30,9 @@ import { Stage } from "./wasm/contract_constants.ts";
 const flow = useInstallFlow(pageEngine);
 const { phase, step, reports } = flow;
 
-const checkingPhone = computed(
-  () => phase.value === Phase.Running && (reports.stage === Stage.Checking || reports.stage === Stage.PhoneChecked),
-);
+const CHECKING_STAGES: readonly Stage[] = [Stage.Checking, Stage.PhoneRestarting, Stage.PhoneChecked];
+
+const checkingPhone = computed(() => phase.value === Phase.Running && CHECKING_STAGES.includes(reports.stage));
 
 const CURRENT_STEP_STATE: Record<Phase, CurrentStepState> = {
   [Phase.Choosing]: StepState.Current,
@@ -163,6 +163,10 @@ onBeforeUnmount(flow.endSession);
           v-else-if="checkingPhone && reports.plan !== undefined"
           :build="reports.plan.build"
           :checks="reports.phoneChecks"
+          :restarting="reports.restarting"
+          :chooser-failure="flow.connectFailure.value"
+          @choose-again="flow.choosePhoneAgain"
+          @phone-not-back="flow.reportPhoneNotBack"
           @cancel="flow.cancel"
         />
         <ConnectPhone
@@ -201,8 +205,6 @@ onBeforeUnmount(flow.endSession);
           :current="reports.step"
           :sent="reports.sent"
           :phone-messages="reports.phoneMessages"
-          :chooser-failure="flow.connectFailure.value"
-          @choose-again="flow.choosePhoneAgain"
         />
         <InstallDone
           v-else-if="phase === Phase.Installed && reports.plan !== undefined && reports.end !== undefined"

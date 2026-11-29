@@ -51,3 +51,17 @@ test("a wait on a signal aborted before it begins rejects and leaves every value
   waits.deliver("later");
   assert.equal(await waits.next(NEVER_ABORTED), "later");
 });
+
+test("a value delivered to the running waits ends them and is not kept for a later wait", async () => {
+  const waits = new Waits<string>();
+  waits.deliverToRunningWaits("dropped");
+  const running = waits.next(NEVER_ABORTED);
+  waits.deliverToRunningWaits("pixel");
+  assert.equal(await running, "pixel");
+  let ended: string | undefined;
+  void waits.next(NEVER_ABORTED).then((value) => {
+    ended = value;
+  });
+  await waitForEventLoopTurn();
+  assert.equal(ended, undefined);
+});

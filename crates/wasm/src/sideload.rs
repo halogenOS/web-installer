@@ -66,7 +66,7 @@ async fn run(
             Err(OpenFailure::Page(failure)) => return Err(SideloadFailure::Page(failure)),
         };
         storage.report(&Progress::PhoneRefused {
-            failure: unready.to_install_failure(),
+            failure: unready.to_refusal_failure(),
             phone_may_show_install_result: unready.phone_may_show_install_result(),
         });
     };

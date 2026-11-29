@@ -3,8 +3,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RELEASE_BUILD } from "../engine_doubles/contract_fixtures.ts";
-import { BuildStepKind, CheckVerdict, PhoneAnswer, PhoneCheckKind, Stage } from "../wasm/contract_constants.ts";
-import type { InstallPlan } from "../wasm/contract.ts";
+import {
+  BuildStepKind,
+  CheckVerdict,
+  PhoneAnswer,
+  PhoneCheckKind,
+  PhoneMode,
+  RefusalNextStepKind,
+  Stage,
+  UserspaceReadingKind,
+} from "../wasm/contract_constants.ts";
+import type { InstallPlan, RefusalFailure } from "../wasm/contract.ts";
 import { emptyReports, recordProgress, ZipProgress, zipStateOf } from "./run_reports.ts";
 
 const PLAN: InstallPlan = {
@@ -15,6 +24,12 @@ const PLAN: InstallPlan = {
   sources: [],
   stockFiles: [],
   install: [],
+  erasesOnWipe: false,
+};
+
+const REFUSAL: RefusalFailure = {
+  cause: "The bootloader is locked.",
+  nextStep: { kind: RefusalNextStepKind.Text, text: "Unlock it." },
 };
 
 test("a refused phone leaves none of its checks behind", () => {
@@ -24,8 +39,28 @@ test("a refused phone leaves none of its checks behind", () => {
     verdict: CheckVerdict.Failed,
     reading: { check: PhoneCheckKind.Bootloader, unlocked: PhoneAnswer.No },
   });
-  recordProgress(reports, { stage: Stage.PhoneRefused, failure: { cause: "The bootloader is locked.", nextStep: "Unlock it." }, phoneMayShowInstallResult: false });
+  recordProgress(reports, { stage: Stage.PhoneRefused, failure: REFUSAL, phoneMayShowInstallResult: false });
   assert.deepEqual(reports.phoneChecks, []);
+});
+
+test("a restart of the phone is recorded with its mode until the phone reports a check", () => {
+  const reports = emptyReports();
+  recordProgress(reports, { stage: Stage.PhoneRestarting, into: PhoneMode.Fastbootd });
+  assert.equal(reports.restarting, PhoneMode.Fastbootd);
+  recordProgress(reports, {
+    stage: Stage.PhoneChecked,
+    verdict: CheckVerdict.Passed,
+    reading: { check: PhoneCheckKind.Fastbootd, isUserspace: { kind: UserspaceReadingKind.Yes } },
+  });
+  assert.equal(reports.restarting, undefined);
+});
+
+test("a restart of the phone ends when the run refuses the phone", () => {
+  const reports = emptyReports();
+  recordProgress(reports, { stage: Stage.PhoneRestarting, into: PhoneMode.FastbootMode });
+  assert.equal(reports.restarting, PhoneMode.FastbootMode);
+  recordProgress(reports, { stage: Stage.PhoneRefused, failure: REFUSAL, phoneMayShowInstallResult: false });
+  assert.equal(reports.restarting, undefined);
 });
 
 test("the zip keeps the row of the image it waits for until that wait ends, beside the amount written", () => {

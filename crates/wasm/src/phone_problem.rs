@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use fastboot::PhoneReturn;
 use js_sys::Promise;
 use serde::Deserialize;
 use tsify::Tsify;
@@ -107,16 +108,48 @@ enum PhoneOpening {
 const OPENING_KIND_DECLARATION: &str =
     r#"export type OpeningKind = KeyOfEachMember<PhoneOpening>;"#;
 
+/// The end of the wait for the phone after its restart: the opening of the phone that came back,
+/// or the report of the person that it did not come back.
+#[derive(Deserialize, Tsify)]
+#[serde(rename_all = "snake_case")]
+enum PhoneReopening {
+    CameBack(PhoneOpening),
+    DidNotComeBack {},
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const REOPENING_KIND_DECLARATION: &str =
+    r#"export type ReopeningKind = KeyOfEachMember<PhoneReopening>;"#;
+
 #[derive(Debug)]
 pub(crate) enum OpenFailure {
     Unavailable(PhoneProblem),
     Page(HostFailure),
 }
 
-pub(crate) async fn link_of(called: Result<Promise, JsValue>) -> Result<PageLink, OpenFailure> {
+impl PhoneOpening {
+    fn link(self) -> Result<PageLink, OpenFailure> {
+        match self {
+            Self::Opened(link) => PageLink::open(link).map_err(OpenFailure::Page),
+            Self::Unavailable(problem) => Err(OpenFailure::Unavailable(problem)),
+        }
+    }
+}
+
+async fn link_of(called: Result<Promise, JsValue>) -> Result<PageLink, OpenFailure> {
+    settle::<PhoneOpening>(called)
+        .await
+        .map_err(OpenFailure::Page)?
+        .link()
+}
+
+/// The link to the phone that came back after its restart, or that it did not come back.
+pub(crate) async fn returned_link_of(
+    called: Result<Promise, JsValue>,
+) -> Result<PhoneReturn<PageLink>, OpenFailure> {
     match settle(called).await.map_err(OpenFailure::Page)? {
-        PhoneOpening::Opened(link) => PageLink::open(link).map_err(OpenFailure::Page),
-        PhoneOpening::Unavailable(problem) => Err(OpenFailure::Unavailable(problem)),
+        PhoneReopening::CameBack(opening) => opening.link().map(PhoneReturn::CameBack),
+        PhoneReopening::DidNotComeBack {} => Ok(PhoneReturn::DidNotComeBack),
     }
 }
 

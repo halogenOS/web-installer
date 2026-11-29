@@ -2,8 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { CheckVerdict, PhoneCheckKind } from "../wasm/contract_constants.ts";
-import type { PhoneCheck, PhoneReading } from "../wasm/contract.ts";
+import { CheckVerdict, PhoneAnswer, PhoneCheckKind, UserspaceReadingKind } from "../wasm/contract_constants.ts";
+import type { PhoneCheck, PhoneReading, UserspaceReading } from "../wasm/contract.ts";
 import { formatSize } from "./amounts.ts";
 import { Outcome } from "./outcome.ts";
 import RowOutcomeMark from "./RowOutcomeMark.vue";
@@ -14,12 +14,15 @@ const CHECK_LABEL: Record<PhoneCheckKind, string> = {
   [PhoneCheckKind.Model]: "Phone model",
   [PhoneCheckKind.Bootloader]: "Bootloader unlocked",
   [PhoneCheckKind.Battery]: "Battery for the install",
+  [PhoneCheckKind.Fastbootd]: "Phone in fastbootd",
   [PhoneCheckKind.Slot]: "Active slot",
   [PhoneCheckKind.Partitions]: "Partition space",
   [PhoneCheckKind.TransferSize]: "Transfer size",
 };
 
 const NOT_REPORTED = "not reported";
+const RESTART_REFUSED = "restart refused";
+const NOT_RETURNED = "not returned";
 const CHECK_LIST_NAME = "Phone checks";
 
 const VERDICT_LOOK: Record<CheckVerdict, { outcome: Outcome; row: string; text: string }> = {
@@ -35,6 +38,21 @@ const VERDICT_LOOK: Record<CheckVerdict, { outcome: Outcome; row: string; text: 
   },
 };
 
+function shownUserspace(reading: UserspaceReading): string {
+  switch (reading.kind) {
+    case UserspaceReadingKind.Yes:
+      return PhoneAnswer.Yes;
+    case UserspaceReadingKind.Reported:
+      return reading.value;
+    case UserspaceReadingKind.Unreported:
+      return NOT_REPORTED;
+    case UserspaceReadingKind.RestartRefused:
+      return RESTART_REFUSED;
+    case UserspaceReadingKind.DidNotComeBack:
+      return NOT_RETURNED;
+  }
+}
+
 function shownValue(reading: PhoneReading): string {
   switch (reading.check) {
     case PhoneCheckKind.Model:
@@ -43,6 +61,8 @@ function shownValue(reading: PhoneReading): string {
       return reading.unlocked ?? NOT_REPORTED;
     case PhoneCheckKind.Battery:
       return reading.socOk ?? NOT_REPORTED;
+    case PhoneCheckKind.Fastbootd:
+      return shownUserspace(reading.isUserspace);
     case PhoneCheckKind.Slot:
       return reading.currentSlot ?? NOT_REPORTED;
     case PhoneCheckKind.Partitions:

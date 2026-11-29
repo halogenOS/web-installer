@@ -3,8 +3,10 @@
 
 use std::fmt;
 
-use fastboot::{PhoneCheckFailure, UnfitPartition, Unreported};
+use fastboot::{PhoneCheckFailure, PhoneMode, PhoneReturn, UnfitPartition, Unreported, Variable};
 use release::ReleaseName;
+
+use crate::refusal_failure::RefusalNextStep;
 
 pub(crate) const RESTART_INTO_FASTBOOT: &str = "Restart the phone into fastboot mode.";
 
@@ -17,6 +19,10 @@ const TRANSFER_SIZE_TOO_SMALL: &str =
     "The phone accepts too few bytes in one transfer to send the images:";
 const PHONE_CANNOT_TAKE_RELEASE: &str =
     "Report this text to us: this release does not install on this phone over USB.";
+pub(crate) const NOT_IN_FASTBOOT_MODE: &str =
+    "The phone is not in fastboot mode after the restart, so the page cannot check it.";
+const NOT_BACK_IN_FASTBOOTD: &str = "The page cannot write the images to this phone. The phone \
+    did not come back from the restart into fastbootd.";
 
 #[derive(Debug)]
 pub(crate) struct PhoneUnfit {
@@ -25,28 +31,32 @@ pub(crate) struct PhoneUnfit {
 }
 
 impl PhoneUnfit {
-    pub(crate) fn next_step(&self) -> &'static str {
+    pub(crate) fn next_step(&self) -> RefusalNextStep {
         match &self.failure {
             PhoneCheckFailure::ProductUnreported(_)
             | PhoneCheckFailure::UnlockStateUnreported(_)
             | PhoneCheckFailure::BatteryUnreported(_)
             | PhoneCheckFailure::SlotUnreported(_)
             | PhoneCheckFailure::PartitionSizeUnreported(_)
-            | PhoneCheckFailure::TransferSizeUnreported(_) => RESTART_INTO_FASTBOOT,
+            | PhoneCheckFailure::TransferSizeUnreported(_) => RESTART_INTO_FASTBOOT.into(),
             PhoneCheckFailure::OtherProduct { .. } => {
                 "Connect the phone that you chose the release for, or go back and choose the \
                  release for this phone."
+                    .into()
             }
             PhoneCheckFailure::RequirementsUnmet { .. } => {
-                "Update the firmware of the phone to a version that the release lists."
+                "Update the firmware of the phone to a version that the release lists.".into()
             }
             PhoneCheckFailure::BootloaderLocked => {
                 "On a computer, unlock the bootloader with the command fastboot flashing unlock. \
                  Unlocking erases all data on the phone."
+                    .into()
             }
-            PhoneCheckFailure::BatteryLow => LOW_BATTERY_NEXT_STEP,
+            PhoneCheckFailure::BatteryLow => LOW_BATTERY_NEXT_STEP.into(),
+            PhoneCheckFailure::FastbootdRefused { .. }
+            | PhoneCheckFailure::NotInFastbootd { .. } => RefusalNextStep::UseZip,
             PhoneCheckFailure::PartitionsUnfit { .. }
-            | PhoneCheckFailure::TransferSizeTooSmall { .. } => PHONE_CANNOT_TAKE_RELEASE,
+            | PhoneCheckFailure::TransferSizeTooSmall { .. } => PHONE_CANNOT_TAKE_RELEASE.into(),
         }
     }
 }
@@ -87,6 +97,23 @@ impl fmt::Display for PhoneUnfit {
                 f.write_str("The bootloader of the phone is locked.")
             }
             PhoneCheckFailure::BatteryLow => f.write_str(LOW_BATTERY),
+            PhoneCheckFailure::FastbootdRefused { message } => write!(
+                f,
+                "The page cannot write the images to this phone. The phone refused the command to \
+                 restart into fastbootd: {detail}.",
+                detail = RestartRefusalDetail(message)
+            ),
+            PhoneCheckFailure::NotInFastbootd {
+                after_restart: PhoneReturn::CameBack(is_userspace),
+            } => write!(
+                f,
+                "The page cannot write the images to this phone. The phone came back from the \
+                 restart without fastbootd: {detail}.",
+                detail = UserspaceDetail(is_userspace)
+            ),
+            PhoneCheckFailure::NotInFastbootd {
+                after_restart: PhoneReturn::DidNotComeBack,
+            } => f.write_str(NOT_BACK_IN_FASTBOOTD),
             PhoneCheckFailure::PartitionsUnfit { unfit, .. } => {
                 f.write_str(PARTITIONS_UNFIT)?;
                 unfit.iter().try_for_each(
@@ -106,10 +133,120 @@ impl fmt::Display for PhoneUnfit {
     }
 }
 
+/// The restart into fastbootd that a phone refused, with the message of its refusal when it sent
+/// one.
+struct RestartRefusalDetail<'a>(&'a str);
+
+impl fmt::Display for RestartRefusalDetail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: FAIL", PhoneMode::Fastbootd.restart_command())?;
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            write!(f, " {}", self.0)
+        }
+    }
+}
+
+/// The `is-userspace` that a phone reported after its restart into fastbootd, or why it reported
+/// none.
+struct UserspaceDetail<'a>(&'a Result<String, Unreported>);
+
+impl fmt::Display for UserspaceDetail<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Ok(value) => write!(f, "{} is {value:?}", Variable::IsUserspace),
+            Err(unreported) => write_unreported(f, unreported),
+        }
+    }
+}
+
 fn write_unreported(f: &mut fmt::Formatter<'_>, unreported: &Unreported) -> fmt::Result {
     write!(f, "getvar:{}", unreported.variable)?;
     match &unreported.refusal {
         Some(message) => write!(f, " ({message})"),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unfit(failure: PhoneCheckFailure) -> PhoneUnfit {
+        PhoneUnfit {
+            device: "spacewar".parse().unwrap(),
+            failure,
+        }
+    }
+
+    fn refused_with(message: &str) -> PhoneUnfit {
+        unfit(PhoneCheckFailure::FastbootdRefused {
+            message: message.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_refused_restart_into_fastbootd_points_to_the_zip() {
+        assert_eq!(
+            refused_with("not supported").next_step(),
+            RefusalNextStep::UseZip
+        );
+    }
+
+    #[test]
+    fn a_refused_restart_into_fastbootd_names_the_command_and_the_message_of_the_phone() {
+        let cause = refused_with("not supported").to_string();
+        assert!(
+            cause.ends_with(": reboot-fastboot: FAIL not supported."),
+            "{cause}"
+        );
+    }
+
+    #[test]
+    fn a_refused_restart_into_fastbootd_without_a_message_names_the_command_alone() {
+        let cause = refused_with("").to_string();
+        assert!(cause.ends_with(": reboot-fastboot: FAIL."), "{cause}");
+    }
+
+    #[test]
+    fn a_phone_back_without_fastbootd_points_to_the_zip() {
+        let failure = PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::CameBack(Ok("no".to_owned())),
+        };
+        assert_eq!(unfit(failure).next_step(), RefusalNextStep::UseZip);
+    }
+
+    #[test]
+    fn a_phone_that_did_not_come_back_points_to_the_zip_and_names_no_reading() {
+        let not_back = unfit(PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::DidNotComeBack,
+        });
+        assert_eq!(not_back.next_step(), RefusalNextStep::UseZip);
+        assert_eq!(not_back.to_string(), NOT_BACK_IN_FASTBOOTD);
+    }
+
+    #[test]
+    fn a_phone_back_without_fastbootd_names_the_value_it_reported() {
+        let cause = unfit(PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::CameBack(Ok("no".to_owned())),
+        })
+        .to_string();
+        assert!(cause.ends_with(": is-userspace is \"no\"."), "{cause}");
+    }
+
+    #[test]
+    fn a_phone_back_without_is_userspace_names_the_refusal_of_the_phone() {
+        let cause = unfit(PhoneCheckFailure::NotInFastbootd {
+            after_restart: PhoneReturn::CameBack(Err(Unreported {
+                variable: Variable::IsUserspace,
+                refusal: Some("unknown variable".to_owned()),
+            })),
+        })
+        .to_string();
+        assert!(
+            cause.ends_with(": getvar:is-userspace (unknown variable)."),
+            "{cause}"
+        );
     }
 }

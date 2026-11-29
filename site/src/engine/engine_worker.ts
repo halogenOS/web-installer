@@ -46,6 +46,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   }
 
   const phoneAsks = new PhoneAsks(post);
+  const phoneNotBackReports = new Waits<void>();
 
   let endOnStop: (() => Promise<void>) | undefined;
   let runRecord: Promise<UnendedRunRecord> | undefined;
@@ -112,6 +113,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
       ...ports,
       usbSystem: browserUsb(scope),
       phoneChosen: (choiceGivenUp) => phoneAsks.takeChosenPhone(AbortSignal.any([signal, choiceGivenUp])),
+      phoneNotBack: (waitGivenUp) => phoneNotBackReports.next(AbortSignal.any([signal, waitGivenUp])),
     });
     await engine.install(page, releaseTag);
   }
@@ -186,6 +188,9 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
       }
       case PageMessageKind.PhoneChosen:
         phoneAsks.receiveChosenPhone(message.phone, message.ask);
+        break;
+      case PageMessageKind.PhoneNotBack:
+        phoneNotBackReports.deliverToRunningWaits();
         break;
       case PageMessageKind.FilesPicked:
         filesPicked.deliver(message.files);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use fastboot::{InstallStep, InstallSteps};
 use release::{GitRepository, Image, PartitionName, Release, Source, Step, StockPackage};
 use serde::Serialize;
 use tsify::Tsify;
@@ -14,6 +15,7 @@ use crate::page_failure::InstallFailure;
 use crate::phone_check_report::PhoneCheck;
 use crate::pick_screen::{PickId, ShownPick};
 use crate::picked_files::{AskedFile, AskedFiles};
+use crate::refusal_failure::RefusalFailure;
 
 #[derive(Debug, Serialize, Tsify)]
 #[serde(
@@ -26,9 +28,12 @@ pub(crate) enum Progress<'a> {
     /// The phone that the person chose reached the run, which opens it.
     OpeningPhone,
     Checking,
+    PhoneRestarting {
+        into: PhoneMode,
+    },
     PhoneChecked(PhoneCheck<'a>),
     PhoneRefused {
-        failure: InstallFailure,
+        failure: RefusalFailure,
         /// The install may have run on the phone before the phone left the run, so the phone may
         /// show its result.
         phone_may_show_install_result: bool,
@@ -83,7 +88,7 @@ pub(crate) enum Progress<'a> {
     Installing {
         index: usize,
         count: usize,
-        step: &'a Step,
+        step: PlanStep<'a>,
     },
     Sending {
         done: u64,
@@ -118,6 +123,47 @@ const STAGE_DECLARATION: &str = r#"export type Stage = Progress["stage"];"#;
 impl Progress<'_> {
     pub(crate) fn to_page_value(&self) -> JsValue {
         serde_wasm_bindgen::to_value(self).expect("every number of a report is below 2^53")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Tsify)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PhoneMode {
+    FastbootMode,
+    Fastbootd,
+}
+
+impl From<fastboot::PhoneMode> for PhoneMode {
+    fn from(mode: fastboot::PhoneMode) -> Self {
+        match mode {
+            fastboot::PhoneMode::FastbootMode => Self::FastbootMode,
+            fastboot::PhoneMode::Fastbootd => Self::Fastbootd,
+        }
+    }
+}
+
+/// A step of the release that the install runs on the phone.
+#[derive(Clone, Copy, Debug, Serialize, Tsify)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub(crate) enum PlanStep<'a> {
+    Flash { partition: &'a str, logical: bool },
+    UpdateSuper { super_device: &'a str },
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const PLAN_STEP_KIND_DECLARATION: &str = r#"export type PlanStepKind = PlanStep["step"];"#;
+
+impl<'a> From<InstallStep<'a>> for PlanStep<'a> {
+    fn from(step: InstallStep<'a>) -> Self {
+        match step {
+            InstallStep::Flash { partition, logical } => Self::Flash {
+                partition: partition.as_str(),
+                logical,
+            },
+            InstallStep::UpdateSuper { super_device } => Self::UpdateSuper {
+                super_device: super_device.as_str(),
+            },
+        }
     }
 }
 
@@ -172,11 +218,26 @@ pub(crate) struct InstallPlan<'a> {
     built: Vec<&'a str>,
     sources: Vec<&'a GitRepository>,
     stock_files: Vec<&'a StockPackage>,
-    install: Vec<&'a Step>,
+    /// The steps that the install runs on the phone.
+    install: Vec<PlanStep<'a>>,
+    /// The install list of the release erases a partition when the phone is wiped.
+    erases_on_wipe: bool,
 }
 
 impl<'a> InstallPlan<'a> {
-    pub(crate) fn of(release: &'a Release, run: ImagesFor, install: Vec<&'a Step>) -> Self {
+    pub(crate) fn of_install(steps: &InstallSteps<'a>) -> Self {
+        Self::of(
+            steps.release(),
+            ImagesFor::Install,
+            steps.steps().iter().copied().map(PlanStep::from).collect(),
+        )
+    }
+
+    pub(crate) fn of_package(release: &'a Release) -> Self {
+        Self::of(release, ImagesFor::Package, Vec::new())
+    }
+
+    fn of(release: &'a Release, run: ImagesFor, install: Vec<PlanStep<'a>>) -> Self {
         let parts = release.parts();
         let names = |images: Vec<(&'a PartitionName, &'a Image)>| {
             images
@@ -200,6 +261,10 @@ impl<'a> InstallPlan<'a> {
                 .flat_map(Source::stock_packages)
                 .collect(),
             install,
+            erases_on_wipe: parts
+                .install
+                .iter()
+                .any(|step| matches!(step, Step::Erase { if_wipe: true, .. })),
         }
     }
 }
@@ -213,5 +278,72 @@ impl ShownPercent {
         let advanced = self.0 != percent;
         self.0 = percent;
         advanced
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    fn release_with(install: &str) -> Release {
+        Release::from_json(&format!(
+            r#"{{
+                "format": 1,
+                "device": "spacewar",
+                "build": "build",
+                "requirements": [{{"variable": "product", "values": ["Spacewar"]}}],
+                "sources": [],
+                "images": {{
+                    "boot": {{"kind": "shipped", "sha256": "{DIGEST}", "size": 1}},
+                    "userdata": {{"kind": "shipped", "sha256": "{DIGEST}", "size": 1}}
+                }},
+                "install": [{install}],
+                "package": {{
+                    "facts": {{
+                        "build": {{
+                            "device": "Spacewar",
+                            "fingerprint": "fingerprint",
+                            "incremental": "1",
+                            "sdk_level": 37,
+                            "security_patch_level": "2026-11-01",
+                            "timestamp": 1
+                        }},
+                        "ota_certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+                    }},
+                    "partitions": {{"boot": []}},
+                    "payload_crc32": 0,
+                    "signatures": {{"metadata": "AA==", "payload": "AA==", "whole_file": "AA=="}},
+                    "sha256": "{DIGEST}",
+                    "size": 1
+                }}
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    const FLASH_BOOT: &str = r#"{"step": "flash", "partition": "boot", "logical": false}"#;
+
+    #[test]
+    fn a_release_that_erases_userdata_on_a_wipe_erases_on_wipe() {
+        let release = release_with(&format!(
+            r#"{FLASH_BOOT}, {{"step": "erase", "partition": "userdata", "if_wipe": true}}"#
+        ));
+        assert!(InstallPlan::of_package(&release).erases_on_wipe);
+    }
+
+    #[test]
+    fn a_release_whose_erase_does_not_wait_for_a_wipe_does_not_erase_on_wipe() {
+        let release = release_with(&format!(
+            r#"{FLASH_BOOT}, {{"step": "erase", "partition": "userdata", "if_wipe": false}}"#
+        ));
+        assert!(!InstallPlan::of_package(&release).erases_on_wipe);
+    }
+
+    #[test]
+    fn a_release_without_an_erase_does_not_erase_on_wipe() {
+        let release = release_with(FLASH_BOOT);
+        assert!(!InstallPlan::of_package(&release).erases_on_wipe);
     }
 }

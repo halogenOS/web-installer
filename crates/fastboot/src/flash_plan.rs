@@ -9,20 +9,21 @@ use crate::PrepareError;
 const USER_DATA_PARTITIONS: [&str; 2] = ["userdata", "metadata"];
 
 /// A step of the release that the installer runs. An erase step is none, since the installer
-/// never erases.
-#[derive(Clone, Copy)]
-pub(crate) enum RunStep<'r> {
+/// never erases. A reboot-fastboot step is none either: the phone already runs fastbootd from the
+/// phone check. The install list of a release records the fastboot-info.txt of its build, and the
+/// installer decides which of its commands it runs and where.
+#[derive(Clone, Copy, Debug)]
+pub enum InstallStep<'r> {
     Flash {
         partition: &'r PartitionName,
         logical: bool,
     },
-    RebootFastboot,
     UpdateSuper {
         super_device: &'r PartitionName,
     },
 }
 
-impl<'r> RunStep<'r> {
+impl<'r> InstallStep<'r> {
     fn of(step: &'r Step) -> Result<Option<Self>, PrepareError> {
         Ok(match step {
             Step::Flash { partition, .. } if USER_DATA_PARTITIONS.contains(&partition.as_str()) => {
@@ -32,9 +33,8 @@ impl<'r> RunStep<'r> {
                 partition,
                 logical: *logical,
             }),
-            Step::RebootFastboot => Some(Self::RebootFastboot),
             Step::UpdateSuper { super_device, .. } => Some(Self::UpdateSuper { super_device }),
-            Step::Erase { .. } => None,
+            Step::RebootFastboot | Step::Erase { .. } => None,
         })
     }
 }
@@ -42,7 +42,7 @@ impl<'r> RunStep<'r> {
 /// The steps of a release that the install runs, checked against the release alone.
 pub struct InstallSteps<'r> {
     pub(crate) release: &'r Release,
-    pub(crate) steps: Vec<(&'r Step, RunStep<'r>)>,
+    pub(crate) steps: Vec<InstallStep<'r>>,
 }
 
 impl<'r> InstallSteps<'r> {
@@ -57,14 +57,19 @@ impl<'r> InstallSteps<'r> {
             .parts()
             .install
             .iter()
-            .filter_map(|step| RunStep::of(step).transpose().map(|run| Ok((step, run?))))
+            .filter_map(|step| InstallStep::of(step).transpose())
             .collect::<Result<_, _>>()?;
         Ok(Self { release, steps })
     }
 
     #[must_use]
-    pub fn steps(&self) -> Vec<&'r Step> {
-        self.steps.iter().map(|(step, _)| *step).collect()
+    pub fn release(&self) -> &'r Release {
+        self.release
+    }
+
+    #[must_use]
+    pub fn steps(&self) -> &[InstallStep<'r>] {
+        &self.steps
     }
 }
 

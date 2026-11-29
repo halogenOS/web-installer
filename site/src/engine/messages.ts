@@ -10,8 +10,11 @@ import {
   CheckVerdict,
   PhoneAnswer,
   PhoneCheckKind,
+  PhoneMode,
   PickStateKind,
+  RefusalNextStepKind,
   Stage,
+  UserspaceReadingKind,
 } from "../wasm/contract_constants.ts";
 import type { Progress } from "../wasm/contract.ts";
 import { isInstallFailure } from "./install_failure.ts";
@@ -21,6 +24,7 @@ import { readRunStop, type EngineRunStop } from "./run_stop.ts";
 export const PageMessageKind = {
   Install: "install",
   PhoneChosen: "phone_chosen",
+  PhoneNotBack: "phone_not_back",
   FilesPicked: "files_picked",
   SavePackage: "save_package",
   Sideload: "sideload",
@@ -36,6 +40,7 @@ export type PageMessage =
       storedFiles: MessagePort;
     }
   | { kind: typeof PageMessageKind.PhoneChosen; phone: PhoneId; ask: number }
+  | { kind: typeof PageMessageKind.PhoneNotBack }
   | { kind: typeof PageMessageKind.FilesPicked; files: File[] }
   | {
       kind: typeof PageMessageKind.SavePackage;
@@ -148,7 +153,8 @@ function hasPlan(value: Record<string, unknown>): boolean {
     isRecordList(value.sources, (source) => hasTexts(source, "repository", "commit")) &&
     Array.isArray(value.stockFiles) &&
     value.stockFiles.every(isListedFile) &&
-    isRecordList(value.install, (step) => hasTexts(step, "step"))
+    isRecordList(value.install, (step) => hasTexts(step, "step")) &&
+    typeof value.erasesOnWipe === "boolean"
   );
 }
 
@@ -232,10 +238,36 @@ function isOptionalPartitionFit(value: unknown): boolean {
   return value === undefined || (isRecord(value) && hasNumbers(value, "fitting", "count"));
 }
 
+const USERSPACE_READING_KINDS: readonly unknown[] = Object.values(UserspaceReadingKind);
+
+function isUserspaceReading(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    USERSPACE_READING_KINDS.includes(value.kind) &&
+    (value.kind !== UserspaceReadingKind.Reported || hasTexts(value, "value"))
+  );
+}
+
+const PHONE_MODES: readonly unknown[] = Object.values(PhoneMode);
+const REFUSAL_NEXT_STEP_KINDS: readonly unknown[] = Object.values(RefusalNextStepKind);
+
+function isRefusalNextStep(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    REFUSAL_NEXT_STEP_KINDS.includes(value.kind) &&
+    (value.kind !== RefusalNextStepKind.Text || hasTexts(value, "text"))
+  );
+}
+
+function isRefusalFailure(value: unknown): boolean {
+  return isRecord(value) && hasTexts(value, "cause") && isRefusalNextStep(value.nextStep);
+}
+
 const PHONE_READING_FIELDS: Record<PhoneCheckKind, (reading: Record<string, unknown>) => boolean> = {
   [PhoneCheckKind.Model]: (reading) => isOptionalText(reading.product),
   [PhoneCheckKind.Bootloader]: (reading) => isOptionalAnswer(reading.unlocked),
   [PhoneCheckKind.Battery]: (reading) => isOptionalAnswer(reading.socOk),
+  [PhoneCheckKind.Fastbootd]: (reading) => isUserspaceReading(reading.isUserspace),
   [PhoneCheckKind.Slot]: (reading) => isOptionalText(reading.currentSlot),
   [PhoneCheckKind.Partitions]: (reading) => isOptionalPartitionFit(reading.fit),
   [PhoneCheckKind.TransferSize]: (reading) =>
@@ -250,9 +282,10 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.Connecting]: () => true,
   [Stage.OpeningPhone]: () => true,
   [Stage.Checking]: () => true,
+  [Stage.PhoneRestarting]: (value) => PHONE_MODES.includes(value.into),
   [Stage.PhoneChecked]: (value) => CHECK_VERDICTS.includes(value.verdict) && isPhoneReading(value.reading),
   [Stage.PhoneRefused]: (value) =>
-    isInstallFailure(value.failure) && typeof value.phoneMayShowInstallResult === "boolean",
+    isRefusalFailure(value.failure) && typeof value.phoneMayShowInstallResult === "boolean",
   [Stage.ChoosingFiles]: (value) => isRecordList(value.groups, isAskedGroup) && isRecordList(value.picks, isShownPick),
   [Stage.CheckingPickedFile]: (value) => hasNumbers(value, "pick", "done", "total"),
   [Stage.PickedFilesAccepted]: () => true,
@@ -321,7 +354,7 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
   const { kind, phone, ask, releaseTag, target, files, engine, cpuPorts, storedFiles } = data;
-  if (kind === PageMessageKind.Stop) return { kind };
+  if (kind === PageMessageKind.Stop || kind === PageMessageKind.PhoneNotBack) return { kind };
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
   const runInputs =
     engine instanceof WebAssembly.Module && isPortList(cpuPorts) && storedFiles instanceof MessagePort

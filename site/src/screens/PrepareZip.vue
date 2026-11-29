@@ -14,7 +14,6 @@ import OutcomeMark from "../ui/OutcomeMark.vue";
 import RetryNote from "../ui/RetryNote.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import ZipSection from "../ui/ZipSection.vue";
-import { StepKind } from "../wasm/contract_constants.ts";
 
 const props = defineProps<{
   build: string;
@@ -28,9 +27,7 @@ const title = computed(() => {
   if (props.saved === undefined) return "Preparing the zip";
   return props.saved.storedZip === undefined ? "Zip saved" : "Zip ready";
 });
-const erasesForOtherSystems = computed(
-  () => props.reports.plan?.install.some((step) => step.step === StepKind.Erase && step.if_wipe) === true,
-);
+const erasesForOtherSystems = computed(() => props.reports.plan?.erasesOnWipe === true);
 </script>
 
 <template>

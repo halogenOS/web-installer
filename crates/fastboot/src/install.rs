@@ -1,19 +1,17 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::future::Future;
 use std::rc::Rc;
 
 use bulk_link::Link;
 use byte_io::{ByteSource, SourceError};
-use release::{PartitionName, Release, Step};
+use release::{PartitionName, Release};
 use sparse_image::SparseImageError;
 
 use crate::checked_image::CheckedImage;
-use crate::flash_plan::{InstallSteps, RunStep, flash_target};
-use crate::protocol::{Command, download_limit};
-use crate::variable::YesNo;
-use crate::{CheckedPhone, Fastboot, FastbootError, PrepareError, Variable};
+use crate::flash_plan::{InstallStep, InstallSteps, flash_target};
+use crate::protocol::Command;
+use crate::{CheckedPhone, FastbootError, PrepareError, Variable};
 
 const NO_SNAPSHOT_UPDATE: &str = "none";
 
@@ -34,27 +32,12 @@ pub trait ReleaseFiles {
     fn super_empty(&self) -> Result<Rc<dyn ByteSource>, SourceError>;
 }
 
-pub trait InstallHost {
-    type Link: Link;
-
-    /// Opens a new link to the phone after the phone reboots to fastbootd.
-    ///
-    /// # Errors
-    ///
-    /// Returns a link error when the phone does not come back after the reboot.
-    fn reconnect(
-        &mut self,
-    ) -> impl Future<Output = Result<Self::Link, <Self::Link as Link>::Error>>;
-
-    fn report(&mut self, progress: InstallProgress<'_>);
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum InstallProgress<'a> {
     Step {
         index: usize,
         count: usize,
-        step: &'a Step,
+        step: InstallStep<'a>,
     },
     Sent {
         sent: u64,
@@ -66,9 +49,8 @@ pub enum InstallProgress<'a> {
 #[derive(Debug)]
 pub enum InstallEnd<E> {
     InRecovery,
-    /// The reboot into the recovery failed or went unanswered. A bootloader may refuse
-    /// `reboot-recovery`, since whether it takes the command is up to its vendor, and a release
-    /// without a `reboot-fastboot` step ends there.
+    /// The reboot into the recovery, which the install sends to fastbootd, failed or went
+    /// unanswered.
     RebootUnconfirmed(FastbootError<E>),
 }
 
@@ -76,7 +58,7 @@ pub enum InstallEnd<E> {
 /// read and checked.
 pub struct PreparedInstall<'r> {
     release: &'r Release,
-    steps: Vec<(&'r Step, PreparedStep<'r>)>,
+    steps: Vec<(InstallStep<'r>, PreparedStep<'r>)>,
 }
 
 enum PreparedStep<'r> {
@@ -85,7 +67,6 @@ enum PreparedStep<'r> {
         logical: bool,
         image: CheckedImage,
     },
-    RebootFastboot,
     UpdateSuper {
         super_device: &'r PartitionName,
         layout: Rc<dyn ByteSource>,
@@ -94,9 +75,9 @@ enum PreparedStep<'r> {
 
 impl<'r> PreparedStep<'r> {
     /// The step with the file that it writes opened, and an image checked.
-    fn read(step: RunStep<'r>, files: &impl ReleaseFiles) -> Result<Self, PrepareError> {
+    fn read(step: InstallStep<'r>, files: &impl ReleaseFiles) -> Result<Self, PrepareError> {
         Ok(match step {
-            RunStep::Flash { partition, logical } => {
+            InstallStep::Flash { partition, logical } => {
                 let image = files.image(partition).map_err(PrepareError::Read)?;
                 let image = CheckedImage::read(image).map_err(|error| match error {
                     SparseImageError::ReadStart(source) => PrepareError::Read(source),
@@ -111,8 +92,7 @@ impl<'r> PreparedStep<'r> {
                     image,
                 }
             }
-            RunStep::RebootFastboot => Self::RebootFastboot,
-            RunStep::UpdateSuper { super_device } => Self::UpdateSuper {
+            InstallStep::UpdateSuper { super_device } => Self::UpdateSuper {
                 super_device,
                 layout: files.super_empty().map_err(PrepareError::Read)?,
             },
@@ -132,7 +112,7 @@ impl<'r> PreparedInstall<'r> {
         let prepared = steps
             .steps
             .into_iter()
-            .map(|(step, run)| Ok((step, PreparedStep::read(run, files)?)))
+            .map(|step| Ok((step, PreparedStep::read(step, files)?)))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             release: steps.release,
@@ -161,38 +141,45 @@ impl<'r> PreparedInstall<'r> {
     }
 }
 
-/// Runs the prepared steps on the phone that checked as `phone`, then reboots it into the recovery,
-/// and returns how the install ended.
+/// Runs the prepared steps on the checked `phone` in fastbootd, then reboots it into the recovery,
+/// and returns how the install ended. Each image goes out in downloads of the size that fastbootd
+/// reported to the check.
 ///
 /// # Errors
 ///
 /// Returns the [`FastbootError`] that stops a step before the reboot into the recovery: the phone
-/// refuses a command, replies unexpectedly or does not come back in fastbootd, an image cannot be
-/// sent in downloads the phone accepts, a file cannot be read while it is sent, or the link fails.
-pub async fn install<H: InstallHost>(
+/// refuses a command or replies unexpectedly, an image cannot be sent in downloads the phone
+/// accepts, a file cannot be read while it is sent, or the link fails.
+pub async fn install<L: Link>(
     prepared: &PreparedInstall<'_>,
-    phone: &CheckedPhone,
-    mut fastboot: Fastboot<H::Link>,
-    host: &mut H,
-) -> Result<InstallEnd<<H::Link as Link>::Error>, FastbootError<<H::Link as Link>::Error>> {
+    phone: CheckedPhone<L>,
+    on_progress: &mut dyn FnMut(InstallProgress<'_>),
+) -> Result<InstallEnd<L::Error>, FastbootError<L::Error>> {
+    let CheckedPhone {
+        mut fastboot,
+        slot,
+        download_limit,
+    } = phone;
     let count = prepared.steps.len();
     for (index, (step, prepared_step)) in prepared.steps.iter().enumerate() {
-        host.report(InstallProgress::Step { index, count, step });
+        on_progress(InstallProgress::Step {
+            index,
+            count,
+            step: *step,
+        });
         match prepared_step {
             PreparedStep::Flash {
                 partition,
                 logical,
                 image,
             } => {
-                let target = flash_target(prepared.release, partition, &phone.slot);
-                let max_download_size = fastboot.require_size(&Variable::MaxDownloadSize).await?;
-                let max_download = download_limit(max_download_size);
+                let target = flash_target(prepared.release, partition, &slot);
                 let downloads = image
-                    .plan(max_download)
+                    .plan(download_limit)
                     .map_err(FastbootError::Split)?
                     .ok_or(FastbootError::CannotSend {
                         len: image.len(),
-                        max_download: max_download_size,
+                        max_download: u64::from(download_limit),
                     })?;
                 if *logical {
                     fastboot
@@ -206,18 +193,9 @@ pub async fn install<H: InstallHost>(
                 let mut sent = 0;
                 let mut on_sent = |bytes| {
                     sent += bytes;
-                    host.report(InstallProgress::Sent { sent, total });
+                    on_progress(InstallProgress::Sent { sent, total });
                 };
                 fastboot.flash(&target, &downloads, &mut on_sent).await?;
-            }
-            PreparedStep::RebootFastboot => {
-                fastboot.run(Command::RebootFastboot).await?;
-                let link = host.reconnect().await.map_err(FastbootError::Link)?;
-                fastboot = fastboot.reconnected(link);
-                let is_userspace = fastboot.getvar(&Variable::IsUserspace).await?;
-                if is_userspace.parse() != Ok(YesNo::Yes) {
-                    return Err(FastbootError::NotFastbootd { is_userspace });
-                }
             }
             PreparedStep::UpdateSuper {
                 super_device,
@@ -257,6 +235,7 @@ mod tests {
     use sparse_image::{BLOCK_LEN, min_split_len};
 
     use super::*;
+    use crate::Fastboot;
     use crate::test_images::{blocks_len, sparse_image};
 
     const DIGEST: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -274,7 +253,6 @@ mod tests {
     }
 
     struct FakePhone {
-        max_download_size: u64,
         failing: Option<(&'static str, CommandFailure)>,
         sent: Rc<RefCell<Vec<Sent>>>,
         body_left: u64,
@@ -306,8 +284,6 @@ mod tests {
                 return Err(io::ErrorKind::BrokenPipe.into());
             } else if let Some(CommandFailure::Refused) = failure {
                 "FAILunknown command".to_owned()
-            } else if command == "getvar:max-download-size" {
-                format!("OKAY{:#x}", self.max_download_size)
             } else if let Some(len) = command.strip_prefix("download:") {
                 self.body_left = u64::from_str_radix(len, 16).unwrap();
                 format!("DATA{len}")
@@ -348,21 +324,10 @@ mod tests {
         }
     }
 
-    struct Host;
-
-    impl InstallHost for Host {
-        type Link = FakePhone;
-
-        async fn reconnect(&mut self) -> Result<FakePhone, io::Error> {
-            panic!("the release has no reboot-fastboot step")
-        }
-
-        fn report(&mut self, _progress: InstallProgress<'_>) {}
-    }
-
     fn boot_system_and_userdata_wipe_release() -> Release {
         release_with(
             r#"{"step": "flash", "partition": "boot", "logical": false},
+               {"step": "reboot_fastboot"},
                {"step": "flash", "partition": "system", "logical": true},
                {"step": "erase", "partition": "userdata", "if_wipe": true}"#,
         )
@@ -414,35 +379,31 @@ mod tests {
         sent: Vec<Sent>,
     }
 
-    fn run_install(images: &StoredImages, max_download_size: u64) -> Run {
-        run_install_failing(images, max_download_size, None)
+    fn run_install(images: &StoredImages, download_limit: u64) -> Run {
+        run_install_failing(images, download_limit, None)
     }
 
     fn run_install_failing(
         images: &StoredImages,
-        max_download_size: u64,
+        download_limit: u64,
         failing: Option<(&'static str, CommandFailure)>,
     ) -> Run {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let phone = FakePhone {
-            max_download_size,
             failing,
             sent: Rc::clone(&sent),
             body_left: 0,
             replies: VecDeque::new(),
         };
         let checked = CheckedPhone {
+            fastboot: Fastboot::new(phone, Box::new(|_message| {})),
             slot: "a".to_owned(),
+            download_limit: u32::try_from(download_limit).unwrap(),
         };
         let release = boot_system_and_userdata_wipe_release();
         let prepared = PreparedInstall::read(InstallSteps::of(&release).unwrap(), images).unwrap();
-        let mut host = Host;
-        let future = pin!(install(
-            &prepared,
-            &checked,
-            Fastboot::new(phone, Box::new(|_message| {})),
-            &mut host
-        ));
+        let mut on_progress = |_progress: InstallProgress<'_>| {};
+        let future = pin!(install(&prepared, checked, &mut on_progress));
         let Poll::Ready(result) = future.poll(&mut Context::from_waker(Waker::noop())) else {
             panic!("the fake phone replies at once");
         };
@@ -487,6 +448,22 @@ mod tests {
                 .iter()
                 .any(|command| command.starts_with("erase:") || command.starts_with("format:"))
         );
+    }
+
+    #[test]
+    fn the_install_skips_the_restart_into_fastbootd_and_asks_for_no_transfer_size() {
+        let run = run_install(&images(sparse_image(3, 1)), 0x1000_0000);
+        assert!(matches!(run.result.unwrap(), InstallEnd::InRecovery));
+        let commands = commands(&run.sent);
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| command.starts_with("reboot"))
+                .collect::<Vec<_>>(),
+            [&"reboot-recovery"]
+        );
+        assert!(!commands.contains(&"getvar:max-download-size"));
+        assert!(commands.contains(&"flash:system_a"));
     }
 
     #[test]

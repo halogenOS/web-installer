@@ -60,6 +60,7 @@ const PART_OF_STAGE: Record<Stage, RunPart> = {
   [Stage.Connecting]: RunPart.Phone,
   [Stage.OpeningPhone]: RunPart.Phone,
   [Stage.Checking]: RunPart.Phone,
+  [Stage.PhoneRestarting]: RunPart.Phone,
   [Stage.PhoneChecked]: RunPart.Phone,
   [Stage.PhoneRefused]: RunPart.Phone,
   [Stage.Installing]: RunPart.Write,

@@ -19,6 +19,8 @@ use crate::phone_refusal::PhoneRefusal;
 use crate::release_files_failure::{FREE_STORAGE, ReleaseFilesError};
 
 pub(crate) const PHONE_UNCHANGED: &str = "Nothing was written to your phone";
+const PHONE_FAILED_NEXT_STEP: &str =
+    "Leave the phone in fastbootd and plugged in, then run the install again.";
 
 #[derive(Debug)]
 pub(crate) enum InstallError {
@@ -39,7 +41,10 @@ pub fn phone_problem_failure(
     #[wasm_bindgen(unchecked_param_type = "PhoneProblem")] problem: JsValue,
 ) -> Ts<InstallFailure> {
     match serde_wasm_bindgen::from_value(problem) {
-        Ok(problem) => PhoneRefusal::Unavailable(problem).to_page_failure(),
+        Ok(problem) => page_failure(
+            PhoneRefusal::Unavailable(problem),
+            problem.next_step(InstallWay::Flash),
+        ),
         Err(error) => {
             InstallError::Page(HostFailure::contract_violation(error.to_string())).to_page_failure()
         }
@@ -65,9 +70,7 @@ impl InstallError {
             | Self::Prepare(
                 PrepareError::SparseImage { .. } | PrepareError::UserDataPartition(_),
             ) => REPORT_DEFECT,
-            Self::Phone(_) => {
-                "Your phone is in fastboot mode. Keep it plugged in, then run the install again."
-            }
+            Self::Phone(_) => PHONE_FAILED_NEXT_STEP,
             Self::Files(failure) => return failure.next_step(),
         })
     }
@@ -99,7 +102,7 @@ impl fmt::Display for InstallError {
             Self::Page(failure) => write!(f, "The browser failed: {failure}"),
             Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => write!(
                 f,
-                "The phone cannot be used after its restart into fastbootd: {}",
+                "The phone became unusable while the page wrote the images: {}",
                 problem.cause(InstallWay::Flash)
             ),
             Self::Phone(source) => write!(f, "The install stopped, because {source}"),

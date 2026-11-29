@@ -7,6 +7,7 @@ use std::ops::Deref;
 use std::time::Duration;
 
 use byte_io::SourceError;
+use fastboot::PhoneReturn;
 use js_sys::{Promise, Uint8Array};
 use release::ChunkOperationKind;
 use serde::de::DeserializeOwned;
@@ -25,7 +26,7 @@ use crate::host_link::PageLink;
 use crate::host_sink::HostSink;
 use crate::host_source::HostSource;
 use crate::number::integer_of;
-use crate::phone_problem::{OpenFailure, link_of, open_chosen_phone};
+use crate::phone_problem::{OpenFailure, open_chosen_phone, returned_link_of};
 use crate::progress::Progress;
 use crate::range_arrival::RangeArrival;
 use crate::retry::TransferFailure;
@@ -273,8 +274,8 @@ impl Page {
         .await
     }
 
-    pub(crate) async fn reopen_phone(&self) -> Result<PageLink, OpenFailure> {
-        link_of(self.page.reopen_phone()).await
+    pub(crate) async fn reopen_phone(&self) -> Result<PhoneReturn<PageLink>, OpenFailure> {
+        returned_link_of(self.page.reopen_phone()).await
     }
 
     pub(crate) fn show_phone_message(&self, text: &str) {

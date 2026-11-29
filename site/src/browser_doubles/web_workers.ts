@@ -181,6 +181,7 @@ function runPorts(message: PageMessage): MessagePort[] {
     case PageMessageKind.Sideload:
       return [...message.cpuPorts, message.storedFiles];
     case PageMessageKind.PhoneChosen:
+    case PageMessageKind.PhoneNotBack:
     case PageMessageKind.FilesPicked:
     case PageMessageKind.Stop:
       return [];

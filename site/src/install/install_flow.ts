@@ -22,6 +22,7 @@ import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS, type PhoneMethod } from "./install_steps.ts";
 import { useKeptDownloads } from "./kept_downloads_state.ts";
+import { failureOfRefusal } from "./refusal_failure.ts";
 import { emptyReports, recordProgress, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
@@ -55,7 +56,10 @@ const SPOKEN_INTERFACE: Record<PhoneMethod, PhoneInterface> = {
   [InstallMethod.Sideload]: ADB_INTERFACE,
 };
 
-export type PhoneRefusal = Omit<Extract<Progress, { stage: typeof Stage.PhoneRefused }>, "stage">;
+export interface PhoneRefusal {
+  failure: InstallFailure;
+  phoneMayShowInstallResult: boolean;
+}
 
 export interface ConnectScreen {
   method: PhoneMethod;
@@ -152,9 +156,16 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   function followRun(progress: Progress): void {
     if (progress.stage === Stage.PhoneRefused) {
-      connectRefusal.value = { failure: progress.failure, phoneMayShowInstallResult: progress.phoneMayShowInstallResult };
+      connectRefusal.value = {
+        failure: failureOfRefusal(progress.failure),
+        phoneMayShowInstallResult: progress.phoneMayShowInstallResult,
+      };
       chosenPhoneWithRun.value = false;
-    } else if (progress.stage === Stage.Installing || progress.stage === Stage.SendingPackage) {
+    } else if (
+      progress.stage === Stage.PhoneChecked ||
+      progress.stage === Stage.Installing ||
+      progress.stage === Stage.SendingPackage
+    ) {
       connectRefusal.value = undefined;
     } else if (progress.stage === Stage.Done) end(Phase.Installed);
     else if (progress.stage === Stage.SideloadEnded) end(Phase.HandedOver);
@@ -342,6 +353,9 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     saveZip,
     connect,
     choosePhoneAgain: handPhoneToRun,
+    reportPhoneNotBack: () => {
+      session?.reportPhoneNotBack();
+    },
     pickFiles,
     flash,
     sideload,

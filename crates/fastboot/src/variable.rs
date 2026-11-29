@@ -100,14 +100,6 @@ impl<L: Link> Fastboot<L> {
             Err(unreported) => Ok(Err(unreported)),
         }
     }
-
-    pub(crate) async fn require_size(
-        &mut self,
-        variable: &Variable,
-    ) -> Result<u64, FastbootError<L::Error>> {
-        let value = self.getvar(variable).await?;
-        parse_size(variable, value)
-    }
 }
 
 fn parse_size<E>(variable: &Variable, value: String) -> Result<u64, FastbootError<E>> {
@@ -120,7 +112,7 @@ fn parse_size<E>(variable: &Variable, value: String) -> Result<u64, FastbootErro
 
 fn unexpected_reply<E>(variable: &Variable, reply: String) -> FastbootError<E> {
     FastbootError::UnexpectedReply {
-        command: Command::GetVar(variable).text(),
+        command: Command::GetVar(variable).to_string(),
         reply,
     }
 }

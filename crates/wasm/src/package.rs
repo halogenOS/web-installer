@@ -68,11 +68,7 @@ pub(crate) async fn build_package<T: PackageTarget>(
 ) -> Result<Option<InstallFailure>, PackageFailure> {
     storage.report(&Progress::ReadingRelease);
     let (published, release) = read_release_of_tag(storage.site(), release_tag).await?;
-    storage.report(&Progress::ReleaseRead(InstallPlan::of(
-        &release,
-        ImagesFor::Package,
-        release.parts().install.iter().collect(),
-    )));
+    storage.report(&Progress::ReleaseRead(InstallPlan::of_package(&release)));
     let plan = ImagePlan::prepare(storage, &release, &published, ImagesFor::Package).await?;
     let mut graph = plan.step_graph();
     let stored = plan.add_steps(&mut graph);

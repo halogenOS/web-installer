@@ -13,6 +13,7 @@ import {
   askForThePhone,
   flowOnPage,
   NAMED_FAILURE,
+  NAMED_REFUSAL,
   openThePhoneAsk,
   RUN_STOPPED_BY_NAMED_FAILURE,
   RUN_STOPPED_BY_REFUSED_STORAGE,
@@ -62,7 +63,7 @@ test("a phone that the sideload refuses lets the person connect a phone again, a
   await flow.connect();
   takeThePhone(engineWorker, 0);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
-  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: false } });
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PhoneRefused, failure: NAMED_REFUSAL, phoneMayShowInstallResult: false } });
   assert.equal(flow.step.value, InstallStep.Phone);
   assert.deepEqual(flow.connectScreen.value, {
     method: InstallMethod.Sideload,
@@ -75,7 +76,7 @@ test("a phone that the sideload refuses lets the person connect a phone again, a
 
 test("a connection that ended after the whole zip went out shows that the phone may show the result until the next choice or send", async (context) => {
   const { flow, engineWorker } = await sideloadRun(context);
-  const endedAfterZipSent = { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: true } as const;
+  const endedAfterZipSent = { stage: Stage.PhoneRefused, failure: NAMED_REFUSAL, phoneMayShowInstallResult: true } as const;
   askForThePhone(engineWorker);
   flow.riskAccepted.value = true;
   await flow.connect();

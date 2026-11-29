@@ -22,19 +22,24 @@ import {
   AskedFiles,
   AwaitedFileStateKind,
   BuildStepKind,
+  CheckVerdict,
+  PhoneCheckKind,
+  PhoneMode,
   PhoneProblem,
   PickStateKind,
+  RefusalNextStepKind,
   Stage,
-  StepKind,
+  UserspaceReadingKind,
 } from "../wasm/contract_constants.ts";
 import type { AskedGroupReport, AwaitedFileState, InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
-import { InstallMethod, InstallStep } from "./install_steps.ts";
+import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
 import {
   askForThePhone,
   flowOnPage,
   giveUpThePhoneAsk,
   listed,
   NAMED_FAILURE,
+  NAMED_REFUSAL,
   openThePhoneAsk,
   phoneProblemFailure,
   RUN_STOPPED_BY_NAMED_FAILURE,
@@ -372,7 +377,7 @@ test("a second click on Connect before the run takes the chosen phone sends no s
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
   engineWorker.sendToPage({
     kind: WorkerMessageKind.Progress,
-    progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: false },
+    progress: { stage: Stage.PhoneRefused, failure: NAMED_REFUSAL, phoneMayShowInstallResult: false },
   });
   assert.equal(flow.connectScreen.value?.connecting, false);
   await flow.connect();
@@ -404,7 +409,7 @@ test("a phone that the run refuses shows the refusal and lets the person connect
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Checking } });
   engineWorker.sendToPage({
     kind: WorkerMessageKind.Progress,
-    progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: false },
+    progress: { stage: Stage.PhoneRefused, failure: NAMED_REFUSAL, phoneMayShowInstallResult: false },
   });
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.step.value, InstallStep.Phone);
@@ -418,6 +423,20 @@ test("a phone that the run refuses shows the refusal and lets the person connect
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 },
     { kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 1 },
   ]);
+});
+
+test("a phone refused with the zip as the way left shows the next step with the label of the zip way", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  engineWorker.sendToPage({
+    kind: WorkerMessageKind.Progress,
+    progress: {
+      stage: Stage.PhoneRefused,
+      failure: { cause: NAMED_FAILURE.cause, nextStep: { kind: RefusalNextStepKind.UseZip } },
+      phoneMayShowInstallResult: false,
+    },
+  });
+  assert.equal(flow.connectFailure.value?.cause, NAMED_FAILURE.cause);
+  assert.ok(flow.connectFailure.value?.nextStep.includes(`"${METHODS[InstallMethod.Zip].label}"`));
 });
 
 test("a closed phone chooser sends no phone", async (context) => {
@@ -588,12 +607,7 @@ test("picked files and a phone chosen again go to the running install", async (c
 test("choosing the phone again before the run takes the chosen phone sends no second phone, also while the run reports", async (context) => {
   const { flow, usbSystem, engineWorker } = await flashRun(context);
   usbSystem.choose = () => Promise.resolve(fastbootPhone(OTHER_PHONE));
-  const restarting: Progress = {
-    stage: Stage.Installing,
-    index: 1,
-    count: 2,
-    step: { step: StepKind.RebootFastboot },
-  };
+  const restarting: Progress = { stage: Stage.PhoneRestarting, into: PhoneMode.Fastbootd };
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: restarting });
   await Promise.all([flow.choosePhoneAgain(), flow.choosePhoneAgain()]);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: restarting });
@@ -639,15 +653,33 @@ test("choosing the phone again when the browser blocks it shows the problem and 
   assert.equal(engineWorker.pageMessages.length, 1);
 });
 
-test("a failure of choosing the phone again goes once the install moves on to its next step", async (context) => {
+test("a failure of choosing the phone again goes once the phone check reports the phone back", async (context) => {
   const { flow, usbSystem, engineWorker } = await flashRun(context);
+  engineWorker.sendToPage({
+    kind: WorkerMessageKind.Progress,
+    progress: { stage: Stage.PhoneRestarting, into: PhoneMode.Fastbootd },
+  });
   usbSystem.choose = blockedUsb;
   await flow.choosePhoneAgain();
   engineWorker.sendToPage({
     kind: WorkerMessageKind.Progress,
-    progress: { stage: Stage.Installing, index: 1, count: 2, step: { step: StepKind.RebootFastboot } },
+    progress: {
+      stage: Stage.PhoneChecked,
+      verdict: CheckVerdict.Passed,
+      reading: { check: PhoneCheckKind.Fastbootd, isUserspace: { kind: UserspaceReadingKind.Yes } },
+    },
   });
   assert.equal(flow.connectFailure.value, undefined);
+});
+
+test("reporting that the phone did not come back goes to the running install", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  engineWorker.sendToPage({
+    kind: WorkerMessageKind.Progress,
+    progress: { stage: Stage.PhoneRestarting, into: PhoneMode.Fastbootd },
+  });
+  flow.reportPhoneNotBack();
+  assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneNotBack }]);
 });
 
 test("choosing the phone again with the chooser closed sends no phone", async (context) => {

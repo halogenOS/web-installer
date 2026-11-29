@@ -8,7 +8,8 @@ import {
   type PhoneId,
   type UsbSystem,
 } from "../device/usb.ts";
-import type { InstallPage, PhoneOpening } from "../wasm/contract.ts";
+import type { InstallPage, PhoneOpening, PhoneReopening } from "../wasm/contract.ts";
+import { ReopeningKind } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind } from "./messages.ts";
 import { openingOf, openPhoneLink } from "./phone_opening.ts";
 import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
@@ -16,6 +17,7 @@ import { WorkerStoragePage, type StoragePorts } from "./worker_storage_page.ts";
 export interface WorkerPorts extends StoragePorts {
   usbSystem: UsbSystem;
   phoneChosen: (choiceGivenUp: AbortSignal) => Promise<PhoneId>;
+  phoneNotBack: (waitGivenUp: AbortSignal) => Promise<void>;
 }
 
 const NEVER_ABORTED = new AbortController().signal;
@@ -54,22 +56,27 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
     return openingOf(opened);
   }
 
-  async reopenPhone(): Promise<PhoneOpening> {
+  async reopenPhone(): Promise<PhoneReopening> {
     const open = this.#open;
     if (open === undefined) throw new Error("The phone was reopened before it was opened.");
-    await open.link.close();
-    const choiceGivenUp = new AbortController();
-    let phone: PhoneId;
+    const waitGivenUp = new AbortController();
+    // The wait for the report begins before the link closes, so that a report sent while it closes ends the wait.
+    const notBack = this.#ports.phoneNotBack(waitGivenUp.signal).then(() => undefined);
+    let phone: PhoneId | undefined;
     try {
-      phone = await Promise.race([
-        open.watch.returned().then(() => open.phone),
-        this.#phoneChosenAfterLeaving(open, choiceGivenUp.signal),
-      ]);
+      phone = await Promise.race([notBack, this.#phoneAfterClosing(open, waitGivenUp.signal)]);
     } finally {
-      choiceGivenUp.abort();
+      waitGivenUp.abort();
       open.watch.stop();
     }
-    return this.openPhone(phone);
+    if (phone === undefined) return { [ReopeningKind.DidNotComeBack]: {} };
+    return { [ReopeningKind.CameBack]: await this.openPhone(phone) };
+  }
+
+  async #phoneAfterClosing(open: OpenPhone, waitGivenUp: AbortSignal): Promise<PhoneId> {
+    await open.link.close();
+    waitGivenUp.throwIfAborted();
+    return Promise.race([open.watch.returned().then(() => open.phone), this.#phoneChosenAfterLeaving(open, waitGivenUp)]);
   }
 
   // The restarting phone stays listed in its old mode until it leaves, so a choice of it before then waits for its return.

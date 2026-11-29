@@ -3,15 +3,14 @@
 
 use std::fmt;
 
-use fastboot::{FastbootError, PhoneCheckFailure};
+use fastboot::{CheckRefusal, FastbootError};
 use release::ReleaseName;
-use tsify::Ts;
 
 use crate::host_link::LinkFailure;
 use crate::install_failure::{InstallError, PHONE_UNCHANGED};
-use crate::page_failure::{InstallFailure, page_failure};
-use crate::phone_check_failure::{PhoneUnfit, RESTART_INTO_FASTBOOT};
+use crate::phone_check_failure::{NOT_IN_FASTBOOT_MODE, PhoneUnfit, RESTART_INTO_FASTBOOT};
 use crate::phone_problem::{InstallWay, PhoneProblem};
+use crate::refusal_failure::{RefusalFailure, RefusalNextStep};
 
 /// Why the run does not install on the phone that the person connected. The run waits for the
 /// next phone.
@@ -19,25 +18,24 @@ use crate::phone_problem::{InstallWay, PhoneProblem};
 pub(crate) enum PhoneRefusal {
     Unavailable(PhoneProblem),
     Phone(FastbootError<LinkFailure>),
+    /// The phone still runs fastbootd after its restart into fastboot mode, or did not come back
+    /// from that restart.
+    NotInFastbootMode,
     Unfit(PhoneUnfit),
 }
 
 impl PhoneRefusal {
-    pub(crate) fn to_install_failure(&self) -> InstallFailure {
-        InstallFailure::new(self, self.next_step())
+    pub(crate) fn to_refusal_failure(&self) -> RefusalFailure {
+        RefusalFailure::new(self, self.next_step())
     }
 
-    pub(crate) fn to_page_failure(&self) -> Ts<InstallFailure> {
-        page_failure(self, self.next_step())
-    }
-
-    fn next_step(&self) -> &'static str {
+    fn next_step(&self) -> RefusalNextStep {
         match self {
             Self::Unavailable(problem)
             | Self::Phone(FastbootError::Link(LinkFailure::Unavailable(problem))) => {
-                problem.next_step(InstallWay::Flash)
+                problem.next_step(InstallWay::Flash).into()
             }
-            Self::Phone(_) => RESTART_INTO_FASTBOOT,
+            Self::Phone(_) | Self::NotInFastbootMode => RESTART_INTO_FASTBOOT.into(),
             Self::Unfit(unfit) => unfit.next_step(),
         }
     }
@@ -57,6 +55,7 @@ impl fmt::Display for PhoneRefusal {
                     "The check of the phone stopped, because {source}. {PHONE_UNCHANGED}"
                 )
             }
+            Self::NotInFastbootMode => write!(f, "{NOT_IN_FASTBOOT_MODE} {PHONE_UNCHANGED}"),
             Self::Unfit(unfit) => write!(f, "{unfit} {PHONE_UNCHANGED}"),
         }
     }
@@ -65,12 +64,13 @@ impl fmt::Display for PhoneRefusal {
 /// The phone that passed the checks for the release of `device`, or why the run refuses it. A link
 /// that breaks its contract with the page is a defect, which ends the run.
 pub(crate) fn checked_phone_or_refusal<P>(
-    checked: Result<Result<P, PhoneCheckFailure>, FastbootError<LinkFailure>>,
+    checked: Result<Result<P, CheckRefusal>, FastbootError<LinkFailure>>,
     device: &ReleaseName,
 ) -> Result<Result<P, PhoneRefusal>, InstallError> {
     match checked {
         Ok(Ok(phone)) => Ok(Ok(phone)),
-        Ok(Err(failure)) => Ok(Err(PhoneRefusal::Unfit(PhoneUnfit {
+        Ok(Err(CheckRefusal::NotInFastbootMode)) => Ok(Err(PhoneRefusal::NotInFastbootMode)),
+        Ok(Err(CheckRefusal::Failed(failure))) => Ok(Err(PhoneRefusal::Unfit(PhoneUnfit {
             device: device.clone(),
             failure,
         }))),
@@ -81,6 +81,8 @@ pub(crate) fn checked_phone_or_refusal<P>(
 
 #[cfg(test)]
 mod tests {
+    use fastboot::PhoneCheckFailure;
+
     use crate::host::HostFailure;
 
     use super::*;
@@ -90,7 +92,7 @@ mod tests {
     }
 
     fn refusal(
-        checked: Result<Result<(), PhoneCheckFailure>, FastbootError<LinkFailure>>,
+        checked: Result<Result<(), CheckRefusal>, FastbootError<LinkFailure>>,
     ) -> PhoneRefusal {
         checked_phone_or_refusal(checked, &device())
             .expect("the run goes on")
@@ -99,7 +101,7 @@ mod tests {
 
     fn link_failed(
         failure: LinkFailure,
-    ) -> Result<Result<(), PhoneCheckFailure>, FastbootError<LinkFailure>> {
+    ) -> Result<Result<(), CheckRefusal>, FastbootError<LinkFailure>> {
         Err(FastbootError::Link(failure))
     }
 
@@ -128,7 +130,10 @@ mod tests {
     fn an_unavailable_phone_is_refused_with_the_next_step_of_its_problem() {
         let problem = PhoneProblem::InterfaceBusy;
         let refused = refusal(link_failed(LinkFailure::Unavailable(problem)));
-        assert_eq!(refused.next_step(), problem.next_step(InstallWay::Flash));
+        assert_eq!(
+            refused.next_step(),
+            problem.next_step(InstallWay::Flash).into()
+        );
     }
 
     #[test]
@@ -137,7 +142,7 @@ mod tests {
             command: "getvar:product".to_owned(),
             message: "unknown command".to_owned(),
         }));
-        assert_eq!(refused.next_step(), RESTART_INTO_FASTBOOT);
+        assert_eq!(refused.next_step(), RESTART_INTO_FASTBOOT.into());
         assert_eq!(
             refused.to_string(),
             format!(
@@ -149,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_phone_that_fails_a_check_is_refused_as_unfit_for_the_release() {
-        let refused = refusal(Ok(Err(PhoneCheckFailure::BatteryLow)));
+        let refused = refusal(Ok(Err(CheckRefusal::Failed(PhoneCheckFailure::BatteryLow))));
         let PhoneRefusal::Unfit(unfit) = &refused else {
             panic!("the refusal names the failed check");
         };
@@ -157,6 +162,16 @@ mod tests {
         assert_eq!(unfit.device, device());
         assert_eq!(refused.next_step(), unfit.next_step());
         assert_eq!(refused.to_string(), format!("{unfit} {PHONE_UNCHANGED}"));
+    }
+
+    #[test]
+    fn a_phone_still_in_fastbootd_after_the_restart_is_refused_with_a_restart_into_fastboot() {
+        let refused = refusal(Ok(Err(CheckRefusal::NotInFastbootMode)));
+        assert_eq!(refused.next_step(), RESTART_INTO_FASTBOOT.into());
+        assert_eq!(
+            refused.to_string(),
+            format!("{NOT_IN_FASTBOOT_MODE} {PHONE_UNCHANGED}")
+        );
     }
 
     #[test]

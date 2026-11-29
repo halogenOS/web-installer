@@ -6,10 +6,11 @@ import type {
   InstallFailure,
   InstallPlan,
   PhoneCheck,
+  PhoneMode,
   PickId,
+  PlanStep,
   Progress,
   ShownPick,
-  Step,
 } from "../wasm/contract.ts";
 import { rowOfStep, type RowStep } from "./build_rows.ts";
 import { InstallStep } from "./install_steps.ts";
@@ -81,13 +82,14 @@ export type InstallEnd = Omit<Extract<Progress, { stage: typeof Stage.Done }>, "
 export interface StepReport {
   index: number;
   count: number;
-  step: Step;
+  step: PlanStep;
 }
 
 export interface RunReports {
   stage: Stage;
   plan: InstallPlan | undefined;
   phoneChecks: PhoneCheck[];
+  restarting: PhoneMode | undefined;
   fileWait: FileWait | undefined;
   stockFirmware: StockFirmwareReport | undefined;
   shipped: FetchedImagesReport | undefined;
@@ -108,6 +110,7 @@ export function emptyReports(): RunReports {
     stage: Stage.ReadingRelease,
     plan: undefined,
     phoneChecks: [],
+    restarting: undefined,
     fileWait: undefined,
     stockFirmware: undefined,
     shipped: undefined,
@@ -202,18 +205,23 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       reports.filesKept = progress.filesKept;
       break;
     case Stage.ReleaseRead: {
-      const { device, build, shipped, built, sources, stockFiles, install } = progress;
-      reports.plan = { device, build, shipped, built, sources, stockFiles, install };
+      const { device, build, shipped, built, sources, stockFiles, install, erasesOnWipe } = progress;
+      reports.plan = { device, build, shipped, built, sources, stockFiles, install, erasesOnWipe };
       break;
     }
+    case Stage.PhoneRestarting:
+      reports.restarting = progress.into;
+      break;
     case Stage.PhoneRefused:
       reports.phoneChecks = [];
+      reports.restarting = undefined;
       break;
     case Stage.Done:
       reports.end = { rebootUnconfirmed: progress.rebootUnconfirmed, filesKept: progress.filesKept };
       break;
     case Stage.PhoneChecked:
       reports.phoneChecks.push({ verdict: progress.verdict, reading: progress.reading });
+      reports.restarting = undefined;
       break;
     case Stage.ChoosingFiles:
       reports.fileWait = { groups: progress.groups, picks: progress.picks, checked: reports.fileWait?.checked ?? {} };

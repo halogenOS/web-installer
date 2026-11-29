@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::fmt;
+
 use bulk_link::Link;
 use byte_io::{ByteSource, clamp_len, to_len};
 
@@ -16,25 +18,27 @@ pub(crate) enum Command<'a> {
     Download(u32),
     Flash(&'a str),
     RebootRecovery,
+    RebootBootloader,
     RebootFastboot,
     ResizeLogicalPartition { partition: &'a str, size: u64 },
     UpdateSuper(&'a str),
     CancelSnapshotUpdate,
 }
 
-impl Command<'_> {
-    pub(crate) fn text(self) -> String {
+impl fmt::Display for Command<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::GetVar(variable) => format!("getvar:{variable}"),
-            Self::Download(len) => format!("download:{len:08x}"),
-            Self::Flash(partition) => format!("flash:{partition}"),
-            Self::RebootRecovery => "reboot-recovery".to_owned(),
-            Self::RebootFastboot => "reboot-fastboot".to_owned(),
+            Self::GetVar(variable) => write!(f, "getvar:{variable}"),
+            Self::Download(len) => write!(f, "download:{len:08x}"),
+            Self::Flash(partition) => write!(f, "flash:{partition}"),
+            Self::RebootRecovery => f.write_str("reboot-recovery"),
+            Self::RebootBootloader => f.write_str("reboot-bootloader"),
+            Self::RebootFastboot => f.write_str("reboot-fastboot"),
             Self::ResizeLogicalPartition { partition, size } => {
-                format!("resize-logical-partition:{partition}:{size}")
+                write!(f, "resize-logical-partition:{partition}:{size}")
             }
-            Self::UpdateSuper(partition) => format!("update-super:{partition}"),
-            Self::CancelSnapshotUpdate => "snapshot-update:cancel".to_owned(),
+            Self::UpdateSuper(partition) => write!(f, "update-super:{partition}"),
+            Self::CancelSnapshotUpdate => f.write_str("snapshot-update:cancel"),
         }
     }
 }
@@ -106,7 +110,7 @@ impl<L: Link> Fastboot<L> {
             Completion::Data(announced) if announced == len => {}
             other => {
                 return Err(FastbootError::UnexpectedReply {
-                    command: command.text(),
+                    command: command.to_string(),
                     reply: other.reply(),
                 });
             }
@@ -125,7 +129,7 @@ impl<L: Link> Fastboot<L> {
         match self.reply(command).await? {
             Completion::Okay(_) => Ok(()),
             other @ Completion::Data(_) => Err(FastbootError::UnexpectedReply {
-                command: command.text(),
+                command: command.to_string(),
                 reply: other.reply(),
             }),
         }
@@ -135,7 +139,7 @@ impl<L: Link> Fastboot<L> {
         match self.complete(command).await? {
             Completion::Okay(text) => Ok(text),
             other @ Completion::Data(_) => Err(FastbootError::UnexpectedReply {
-                command: command.text(),
+                command: command.to_string(),
                 reply: other.reply(),
             }),
         }
@@ -146,7 +150,7 @@ impl<L: Link> Fastboot<L> {
         command: Command<'_>,
     ) -> Result<Completion, FastbootError<L::Error>> {
         self.link
-            .send(command.text().as_bytes())
+            .send(command.to_string().as_bytes())
             .await
             .map_err(FastbootError::Link)?;
         self.reply(command).await
@@ -163,7 +167,7 @@ impl<L: Link> Fastboot<L> {
                 .trim_end_matches('\0')
                 .to_owned();
             let unexpected = || FastbootError::UnexpectedReply {
-                command: command.text(),
+                command: command.to_string(),
                 reply: String::from_utf8_lossy(&reply).into_owned(),
             };
             return match reply.get(..REPLY_CODE_LEN) {
@@ -173,7 +177,7 @@ impl<L: Link> Fastboot<L> {
                     continue;
                 }
                 Some(b"FAIL") => Err(FastbootError::Failed {
-                    command: command.text(),
+                    command: command.to_string(),
                     message: text,
                 }),
                 Some(b"DATA") => u32::from_str_radix(&text, 16)
@@ -185,7 +189,7 @@ impl<L: Link> Fastboot<L> {
     }
 
     #[must_use]
-    pub fn reconnected(self, link: L) -> Self {
+    pub(crate) fn reconnected(self, link: L) -> Self {
         Self {
             link,
             on_message: self.on_message,

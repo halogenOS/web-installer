@@ -16,7 +16,6 @@ pub enum FastbootError<E> {
     Read(SourceError),
     Split(SparseImageError),
     CannotSend { len: u64, max_download: u64 },
-    NotFastbootd { is_userspace: String },
 }
 
 impl<E: fmt::Display> fmt::Display for FastbootError<E> {
@@ -44,10 +43,6 @@ impl<E: fmt::Display> fmt::Display for FastbootError<E> {
                 "an image of {len} bytes cannot be sent in downloads of at most {max_download} \
                  bytes"
             ),
-            Self::NotFastbootd { is_userspace } => write!(
-                f,
-                "the phone did not restart into fastbootd: is-userspace is {is_userspace:?}"
-            ),
         }
     }
 }
@@ -58,10 +53,7 @@ impl<E: Error + 'static> Error for FastbootError<E> {
             Self::Link(source) => Some(source),
             Self::Read(source) => Some(source),
             Self::Split(source) => Some(source),
-            Self::Failed { .. }
-            | Self::UnexpectedReply { .. }
-            | Self::CannotSend { .. }
-            | Self::NotFastbootd { .. } => None,
+            Self::Failed { .. } | Self::UnexpectedReply { .. } | Self::CannotSend { .. } => None,
         }
     }
 }

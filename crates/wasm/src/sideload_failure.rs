@@ -13,6 +13,7 @@ use crate::host_link::LinkFailure;
 use crate::package_failure::PackageFailure;
 use crate::page_failure::{InstallFailure, REPORT_DEFECT, page_failure};
 use crate::phone_problem::{InstallWay, PhoneProblem};
+use crate::refusal_failure::RefusalFailure;
 use crate::release_files_failure::ReleaseFilesError;
 
 const UNREADY: &str = "The phone cannot take the zip";
@@ -68,8 +69,8 @@ impl PhoneUnready {
         }
     }
 
-    pub(crate) fn to_install_failure(&self) -> InstallFailure {
-        InstallFailure::new(self, self.next_step())
+    pub(crate) fn to_refusal_failure(&self) -> RefusalFailure {
+        RefusalFailure::new(self, self.next_step().into())
     }
 
     pub(crate) fn phone_may_show_install_result(&self) -> bool {
