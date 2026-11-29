@@ -9,6 +9,7 @@ export const AttemptLoad = {
   Delivered: "delivered",
   HostBusy: "host_busy",
   RequestFailed: "request_failed",
+  ReachedHost: "reached_host",
 } as const;
 export type AttemptLoad = (typeof AttemptLoad)[keyof typeof AttemptLoad];
 
@@ -16,11 +17,14 @@ export type ScheduledWork<R> = (endRequest: () => void) => Promise<{ value: R; l
 
 export interface AttemptScheduler {
   run<R>(origin: string, work: ScheduledWork<R>): Promise<R>;
-  runAlone<R>(origin: string, work: ScheduledWork<R>): Promise<R>;
 }
 
+// The requests that Chromium sends to one host at a time, g_max_sockets_per_group in
+// https://chromium.googlesource.com/chromium/src/+/main/net/socket/client_socket_pool_manager.cc (read 2026-11-29).
+export const BROWSER_CONNECTIONS_PER_HOST = 6;
+
 class Window {
-  #size = 1;
+  #size = BROWSER_CONNECTIONS_PER_HOST;
   #started = 0;
   #running = 0;
   #roundFrom = 0;
@@ -31,10 +35,6 @@ class Window {
 
   hasRoom(): boolean {
     return this.#running < this.#size;
-  }
-
-  isIdle(): boolean {
-    return this.#running === 0;
   }
 
   begin(): number {
@@ -81,7 +81,7 @@ class AllHostsWindow extends Window {
 
 interface AnsweredRequest {
   time: number;
-  ranAlone: boolean;
+  startedWithNoAnswerPending: boolean;
   requesting: number;
 }
 
@@ -106,18 +106,22 @@ class RequestDelay {
   #requesting = 0;
   #timeWithoutWaiting: number | undefined;
 
+  hasAnswerPending(): boolean {
+    return this.#requesting > 0;
+  }
+
   requestStarted(): void {
     this.#requesting += 1;
   }
 
-  requestAnswered(time: number, ranAlone: boolean): AnsweredRequest {
-    const answered = { time, ranAlone, requesting: this.#requesting };
+  requestAnswered(time: number, startedWithNoAnswerPending: boolean): AnsweredRequest {
+    const answered = { time, startedWithNoAnswerPending, requesting: this.#requesting };
     this.#requesting -= 1;
     return answered;
   }
 
   record(request: AnsweredRequest): void {
-    if (request.ranAlone) this.#timeWithoutWaiting = request.time;
+    if (request.startedWithNoAnswerPending) this.#timeWithoutWaiting = request.time;
   }
 
   verdictOf(round: AnsweredRequest[]): WindowVerdict {
@@ -137,14 +141,14 @@ class AttemptRequest {
   readonly #now: () => number;
   readonly #startedAt: number;
   readonly #delay: RequestDelay;
-  readonly #ranAlone: boolean;
+  readonly #startedWithNoAnswerPending: boolean;
   #answered: AnsweredRequest | undefined;
 
-  constructor(now: () => number, delay: RequestDelay, ranAlone: boolean) {
+  constructor(now: () => number, delay: RequestDelay) {
     this.#now = now;
     this.#startedAt = now();
     this.#delay = delay;
-    this.#ranAlone = ranAlone;
+    this.#startedWithNoAnswerPending = !delay.hasAnswerPending();
     delay.requestStarted();
   }
 
@@ -157,7 +161,7 @@ class AttemptRequest {
   }
 
   #answer(): AnsweredRequest {
-    return this.#delay.requestAnswered(this.#now() - this.#startedAt, this.#ranAlone);
+    return this.#delay.requestAnswered(this.#now() - this.#startedAt, this.#startedWithNoAnswerPending);
   }
 }
 
@@ -166,6 +170,20 @@ class HostAttempts {
   readonly delay = new RequestDelay();
   readonly waiting = new StartQueue();
   #round: AnsweredRequest[] = [];
+  #lastTurn = 0;
+
+  get lastTurn(): number {
+    return this.#lastTurn;
+  }
+
+  canStart(): boolean {
+    return !this.waiting.isEmpty() && this.window.hasRoom();
+  }
+
+  takeTurn(turn: number): void {
+    this.#lastTurn = turn;
+    this.waiting.startOldest();
+  }
 
   adjustToRequest(attemptNumber: number, request: AnsweredRequest): void {
     this.delay.record(request);
@@ -202,6 +220,7 @@ const ADJUST_WINDOWS: Record<AttemptLoad, (attempt: RunningAttempt, request: Ans
     attempt.host.halve(attempt.hostNumber);
     attempt.all.shrink(attempt.allNumber);
   },
+  [AttemptLoad.ReachedHost]: () => undefined,
 };
 
 class StartQueue {
@@ -230,57 +249,37 @@ class StartQueue {
 export class RequestScheduler implements AttemptScheduler {
   readonly #hosts = new Map<string, HostAttempts>();
   readonly #all = new AllHostsWindow();
-  readonly #aloneWaiting = new StartQueue();
-  #aloneRequest: AttemptRequest | undefined;
   readonly #now: () => number;
+  #turns = 0;
 
   constructor(now: () => number) {
     this.#now = now;
   }
 
-  run<R>(origin: string, work: ScheduledWork<R>): Promise<R> {
+  async run<R>(origin: string, work: ScheduledWork<R>): Promise<R> {
     const host = this.#hostAt(origin);
-    return this.#schedule(host, host.waiting, false, work);
-  }
-
-  runAlone<R>(origin: string, work: ScheduledWork<R>): Promise<R> {
-    return this.#schedule(this.#hostAt(origin), this.#aloneWaiting, true, work);
-  }
-
-  async #schedule<R>(
-    host: HostAttempts,
-    queue: StartQueue,
-    alone: boolean,
-    work: ScheduledWork<R>,
-  ): Promise<R> {
     const attempt = await new Promise<RunningAttempt>((started) => {
-      queue.push(() => {
-        const request = new AttemptRequest(this.#now, host.delay, alone || host.window.size === 1);
-        if (alone) this.#aloneRequest = request;
+      host.waiting.push(() => {
         started({
           host,
           hostNumber: host.window.begin(),
           all: this.#all,
           allNumber: this.#all.begin(),
-          request,
+          request: new AttemptRequest(this.#now, host.delay),
         });
       });
       this.#startWaiting();
     });
-    const endRequest = (): void => {
-      attempt.request.end();
-      if (this.#aloneRequest !== attempt.request) return;
-      this.#aloneRequest = undefined;
-      this.#startWaiting();
-    };
     try {
-      const { value, load } = await work(endRequest);
+      const { value, load } = await work(() => {
+        attempt.request.end();
+      });
       ADJUST_WINDOWS[load](attempt, attempt.request.answered());
       return value;
     } finally {
       host.window.end();
       this.#all.end();
-      endRequest();
+      attempt.request.end();
       this.#startWaiting();
     }
   }
@@ -295,19 +294,18 @@ export class RequestScheduler implements AttemptScheduler {
   }
 
   #startWaiting(): void {
-    if (this.#aloneRequest !== undefined) return;
-    if (!this.#aloneWaiting.isEmpty()) {
-      if (this.#all.isIdle()) this.#aloneWaiting.startOldest();
-      return;
+    for (let host = this.#hostOfNextStart(); host !== undefined; host = this.#hostOfNextStart()) {
+      this.#turns += 1;
+      host.takeTurn(this.#turns);
     }
-    let started = true;
-    while (started) {
-      started = false;
-      for (const host of this.#hosts.values()) {
-        if (host.waiting.isEmpty() || !host.window.hasRoom() || !this.#all.hasRoom()) continue;
-        host.waiting.startOldest();
-        started = true;
-      }
+  }
+
+  #hostOfNextStart(): HostAttempts | undefined {
+    if (!this.#all.hasRoom()) return undefined;
+    let next: HostAttempts | undefined;
+    for (const host of this.#hosts.values()) {
+      if (host.canStart() && (next === undefined || host.lastTurn < next.lastTurn)) next = host;
     }
+    return next;
   }
 }

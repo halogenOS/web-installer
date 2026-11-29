@@ -15,7 +15,7 @@ import {
 } from "../browser_doubles/web_requests.ts";
 import type { PauseBeforeRetry, TransferFailure } from "../wasm/contract.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
-import { RequestScheduler } from "./request_scheduler.ts";
+import { AttemptLoad, RequestScheduler, type AttemptScheduler, type ScheduledWork } from "./request_scheduler.ts";
 import {
   fetchRangeWithRetries,
   fetchWithRetries,
@@ -80,6 +80,18 @@ function collectBody(wanted = Infinity): CollectedBody {
       end: async () => bytes,
     },
     begun: () => begun,
+  };
+}
+
+function recordLoads(scheduler: AttemptScheduler, loads: AttemptLoad[]): AttemptScheduler {
+  return {
+    run<R>(origin: string, work: ScheduledWork<R>): Promise<R> {
+      return scheduler.run(origin, async (endRequest) => {
+        const attempt = await work(endRequest);
+        loads.push(attempt.load);
+        return attempt;
+      });
+    },
   };
 }
 
@@ -190,39 +202,37 @@ test("a sink that has all it needs ends the transfer and cancels the rest of the
   assert.equal(cancelled, true);
 });
 
-test("a GET that fails where a no-cors HEAD reaches the host counts as refused across origins, and runs again alone", async () => {
-  const { ports, sent, failures } = network(
-    replyInTurn(lostConnection, statusReply(HttpStatus.Ok), lostConnection, servedFile(FILE)),
-    {},
-  );
+test("a GET that fails where a no-cors HEAD reaches the host counts as refused across origins, which without a pause from the engine ends the transfer", async () => {
+  const { ports, sent, failures } = network(replyInTurn(lostConnection, statusReply(HttpStatus.Ok), lostConnection), {});
   const { sink } = collectBody();
   const result = await fetchWithRetries({ href: FILE_HREF, headers: () => ({}), sink, reportRetry: () => undefined }, ports);
-  assert.deepEqual(result, { kind: TransferEnd.Received, value: [...FILE] });
+  assert.deepEqual(result, { kind: TransferEnd.Failed, failure: { kind: TransferFailureKind.CrossOriginRefused } });
   assert.deepEqual(failures, [{ kind: TransferFailureKind.CrossOriginRefused }]);
   assert.deepEqual(methodsAndModes(sent), [
     ["GET", "cors"],
     ["HEAD", "no-cors"],
     ["GET", "cors"],
-    ["GET", "cors"],
   ]);
 });
 
-test("a refusal across origins without a pause from the engine ends the transfer as refused, after the run alone", async () => {
-  const { ports, sent } = network(
-    replyInTurn(
-      lostConnection,
-      statusReply(HttpStatus.Ok),
-      lostConnection,
-      lostConnection,
-      statusReply(HttpStatus.Ok),
-      lostConnection,
-    ),
-    {},
-  );
-  const { sink } = collectBody();
-  const result = await fetchWithRetries({ href: FILE_HREF, headers: () => ({}), sink, reportRetry: () => undefined }, ports);
-  assert.deepEqual(result, { kind: TransferEnd.Failed, failure: { kind: TransferFailureKind.CrossOriginRefused } });
-  assert.equal(sent.length, 6);
+test("a refusal across origins tells the scheduler that the request reached the host, and a lost connection tells it of a failed request", async () => {
+  const refused = network(replyInTurn(lostConnection, statusReply(HttpStatus.Ok), lostConnection), {});
+  const lost = network(replyInTurn(lostConnection, lostConnection, servedFile(FILE)), {
+    [TransferFailureKind.Connection]: 0,
+  });
+  const loads: AttemptLoad[][] = [];
+  for (const { ports } of [refused, lost]) {
+    const attemptLoads: AttemptLoad[] = [];
+    loads.push(attemptLoads);
+    await fetchWithRetries(
+      { href: FILE_HREF, headers: () => ({}), sink: collectBody().sink, reportRetry: () => undefined },
+      { ...ports, scheduler: recordLoads(ports.scheduler, attemptLoads) },
+    );
+  }
+  assert.deepEqual(loads, [
+    [AttemptLoad.ReachedHost],
+    [AttemptLoad.RequestFailed, AttemptLoad.Delivered],
+  ]);
 });
 
 test("a lost connection without a pause from the engine is a fault of the engine", async () => {

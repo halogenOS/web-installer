@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { PARTIAL_CONTENT } from "./byte_range.ts";
-import { AttemptLoad, type AttemptScheduler, type ScheduledWork } from "./request_scheduler.ts";
+import { AttemptLoad, type AttemptScheduler } from "./request_scheduler.ts";
 import type { FinalFailure, PauseBeforeRetry, TransferFailure, TransferResult } from "../wasm/contract.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 
@@ -124,8 +124,9 @@ function loadOf<T>(tried: TriedAttempt<T>): AttemptLoad {
     case TransferFailureKind.Status:
       return tried.pause === undefined ? AttemptLoad.Delivered : AttemptLoad.HostBusy;
     case TransferFailureKind.Connection:
-    case TransferFailureKind.CrossOriginRefused:
       return AttemptLoad.RequestFailed;
+    case TransferFailureKind.CrossOriginRefused:
+      return AttemptLoad.ReachedHost;
   }
 }
 
@@ -148,13 +149,6 @@ async function tryAttempt<T>(
   return { value: tried, load: loadOf(tried) };
 }
 
-function isRefused<T>(tried: TriedAttempt<T>): boolean {
-  return (
-    tried.kind === TransferEnd.Failed &&
-    tried.failure.kind === TransferFailureKind.CrossOriginRefused
-  );
-}
-
 async function sendWithRetries<T>(
   href: string,
   send: SendRequest,
@@ -165,10 +159,9 @@ async function sendWithRetries<T>(
   const origin = new URL(href).origin;
   let failedAttempts = 0;
   for (;;) {
-    const work: ScheduledWork<TriedAttempt<T>> = (endRequest) =>
-      tryAttempt(send, readResponse, ports, failedAttempts, endRequest);
-    const first = await ports.scheduler.run(origin, work);
-    const tried = isRefused(first) ? await ports.scheduler.runAlone(origin, work) : first;
+    const tried = await ports.scheduler.run(origin, (endRequest) =>
+      tryAttempt(send, readResponse, ports, failedAttempts, endRequest),
+    );
     if (tried.kind === TransferEnd.Received) return tried;
     if (tried.pause === undefined) {
       return { kind: TransferEnd.Failed, failure: convertToFinalFailure(tried.failure) };
