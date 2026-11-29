@@ -9,6 +9,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
 use crate::images_for::ImagesFor;
+use crate::non_empty::NonEmpty;
 use crate::page_failure::InstallFailure;
 use crate::phone_check_report::PhoneCheck;
 use crate::pick_screen::{PickId, ShownPick};
@@ -144,8 +145,23 @@ pub(crate) struct AskedGroupReport<'a> {
 #[derive(Debug, Serialize, Tsify)]
 pub(crate) struct AwaitedFile<'a> {
     pub(crate) file: &'a AskedFile<'a>,
-    pub(crate) picked: bool,
+    pub(crate) state: AwaitedFileState,
 }
+
+#[derive(Debug, PartialEq, Eq, Serialize, Tsify)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum AwaitedFileState {
+    Open,
+    /// The picks under check of the size of the file, each of which may turn out to be it.
+    Checking {
+        picks: NonEmpty<PickId>,
+    },
+    Chosen,
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const AWAITED_FILE_STATE_KIND_DECLARATION: &str =
+    r#"export type AwaitedFileStateKind = AwaitedFileState["kind"];"#;
 
 #[derive(Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]

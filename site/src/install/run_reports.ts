@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { BuildStepKind, Stage } from "../wasm/contract_constants.ts";
+import { AwaitedFileStateKind, BuildStepKind, Stage } from "../wasm/contract_constants.ts";
 import type {
   AskedGroupReport,
   InstallFailure,
@@ -51,7 +51,7 @@ export interface ChosenCount {
 
 export function chosenOfAsked(groups: readonly AskedGroupReport[]): ChosenCount {
   const files = groups.flatMap((group) => group.files);
-  return { chosen: files.filter((awaited) => awaited.picked).length, total: files.length };
+  return { chosen: files.filter((awaited) => awaited.state.kind === AwaitedFileStateKind.Chosen).length, total: files.length };
 }
 
 export type FetchedImagesReport =

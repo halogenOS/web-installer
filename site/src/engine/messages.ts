@@ -4,6 +4,7 @@ import { isPhoneId, type PhoneId } from "../device/usb.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import {
   AskedFiles,
+  AwaitedFileStateKind,
   BlockEdge,
   BuildStepKind,
   CheckVerdict,
@@ -121,6 +122,10 @@ function isTextList(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+function isNonEmptyNumberList(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "number");
+}
+
 function isRecordList(value: unknown, check: (item: Record<string, unknown>) => boolean): boolean {
   return Array.isArray(value) && value.every((item) => isRecord(item) && check(item));
 }
@@ -154,11 +159,26 @@ function isBuildStep(value: unknown): boolean {
 }
 
 const ASKED_FILES: readonly unknown[] = Object.values(AskedFiles);
+const AWAITED_FILE_STATE_KINDS: readonly unknown[] = Object.values(AwaitedFileStateKind);
+
+function isAwaitedFileStateKind(value: unknown): value is AwaitedFileStateKind {
+  return AWAITED_FILE_STATE_KINDS.includes(value);
+}
+
+const AWAITED_FILE_STATE_FIELDS: Record<AwaitedFileStateKind, (state: Record<string, unknown>) => boolean> = {
+  [AwaitedFileStateKind.Open]: () => true,
+  [AwaitedFileStateKind.Checking]: (state) => isNonEmptyNumberList(state.picks),
+  [AwaitedFileStateKind.Chosen]: () => true,
+};
+
+function isAwaitedFileState(state: unknown): boolean {
+  return isRecord(state) && isAwaitedFileStateKind(state.kind) && AWAITED_FILE_STATE_FIELDS[state.kind](state);
+}
 
 function isAskedGroup(group: Record<string, unknown>): boolean {
   return (
     ASKED_FILES.includes(group.asked) &&
-    isRecordList(group.files, (awaited) => isAskedFile(awaited.file) && typeof awaited.picked === "boolean")
+    isRecordList(group.files, (awaited) => isAskedFile(awaited.file) && isAwaitedFileState(awaited.state))
   );
 }
 

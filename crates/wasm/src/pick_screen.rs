@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use tsify::Tsify;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+use crate::non_empty::NonEmpty;
 use crate::pick_refusal::PickRefusal;
 use crate::picked_files::{AskedFile, AskedFiles, AskedGroup, PickedContent};
-use crate::progress::{AskedGroupReport, AwaitedFile, Progress};
+use crate::progress::{AskedGroupReport, AwaitedFile, AwaitedFileState, Progress};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, Tsify)]
 #[serde(transparent)]
@@ -37,7 +40,7 @@ pub(crate) enum PickState {
 #[wasm_bindgen(typescript_custom_section)]
 const PICK_STATE_KIND_DECLARATION: &str = r#"export type PickStateKind = PickState["kind"];"#;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AskedPlace {
     pub(crate) group: AskedFiles,
     pub(crate) index: usize,
@@ -49,44 +52,31 @@ pub(crate) enum PickTaken {
     ContentToRead(PickId),
 }
 
-pub(crate) struct PickScreen<'g> {
-    groups: &'g [AskedGroup<'g>],
-    asked: Vec<(AskedPlace, &'g AskedFile<'g>)>,
-    chosen: Vec<bool>,
+#[derive(Default)]
+pub(crate) struct PickScreen<'a> {
+    groups: Vec<AskedGroup<'a>>,
+    chosen: BTreeSet<AskedPlace>,
     shown: Vec<ShownPick>,
     picks: u32,
+    every_group_asked: bool,
 }
 
-impl<'g> PickScreen<'g> {
-    pub(crate) fn new(groups: &'g [AskedGroup<'g>]) -> Self {
-        let asked: Vec<_> = groups
-            .iter()
-            .flat_map(|group| {
-                group.files.iter().enumerate().map(|(index, file)| {
-                    let place = AskedPlace {
-                        group: group.kind,
-                        index,
-                    };
-                    (place, file)
-                })
-            })
-            .collect();
-        Self {
-            groups,
-            chosen: vec![false; asked.len()],
-            asked,
-            shown: Vec::new(),
-            picks: 0,
-        }
+impl<'a> PickScreen<'a> {
+    pub(crate) fn ask(&mut self, group: AskedGroup<'a>) {
+        self.groups.push(group);
+    }
+
+    pub(crate) fn mark_every_group_asked(&mut self) {
+        self.every_group_asked = true;
     }
 
     pub(crate) fn every_file_chosen(&self) -> bool {
-        !self.chosen.contains(&false)
+        self.every_group_asked && self.asked().all(|(place, _)| self.chosen.contains(&place))
     }
 
-    pub(crate) fn progress(&self) -> Progress<'_> {
-        let mut chosen = self.chosen.iter();
-        Progress::ChoosingFiles {
+    /// The report of the groups asked so far, or `None` before the first group is asked.
+    pub(crate) fn progress(&self) -> Option<Progress<'_>> {
+        (!self.groups.is_empty()).then(|| Progress::ChoosingFiles {
             groups: self
                 .groups
                 .iter()
@@ -95,13 +85,22 @@ impl<'g> PickScreen<'g> {
                     files: group
                         .files
                         .iter()
-                        .zip(chosen.by_ref())
-                        .map(|(file, &picked)| AwaitedFile { file, picked })
+                        .enumerate()
+                        .map(|(index, file)| {
+                            let place = AskedPlace {
+                                group: group.kind,
+                                index,
+                            };
+                            AwaitedFile {
+                                file,
+                                state: self.awaited_state(place, file.size.0),
+                            }
+                        })
                         .collect(),
                 })
                 .collect(),
             picks: &self.shown,
-        }
+        })
     }
 
     pub(crate) fn open_dialog(&mut self) {
@@ -113,16 +112,14 @@ impl<'g> PickScreen<'g> {
         if self.is_checking(&name, len) {
             return None;
         }
-        match (
-            self.asked_of_size(len).as_slice(),
-            self.open_of_size(len).as_slice(),
-        ) {
+        let asked: Vec<AskedPlace> = self.asked_of_size(len).map(|(place, _)| place).collect();
+        match (asked.as_slice(), self.open_of_size(len).len()) {
             ([], _) => {
                 self.refuse(name, PickRefusal::NoAskedFileOfSize { len });
                 None
             }
-            (_, []) => None,
-            (&[only], _) if self.asked[only].0.group.known_by_size() => {
+            (_, 0) => None,
+            (&[only], _) if self.every_group_asked && only.group.known_by_size() => {
                 self.choose(only).map(PickTaken::Chosen)
             }
             _ => Some(PickTaken::ContentToRead(
@@ -147,9 +144,9 @@ impl<'g> PickScreen<'g> {
             .expect("a pick stays listed as being checked while its content is read");
         let refusal = match content {
             PickedContent::Read { sha256 } => {
-                if let Some(index) = self.asked_of_content(len, sha256) {
+                if let Some(place) = self.asked_of_content(len, sha256) {
                     let _recognized: ShownPick = self.shown.remove(entry);
-                    return self.choose(index);
+                    return self.choose(place);
                 }
                 self.refusal_of_content(len)
             }
@@ -178,38 +175,57 @@ impl<'g> PickScreen<'g> {
         pick
     }
 
-    fn choose(&mut self, index: usize) -> Option<AskedPlace> {
-        let chosen_before = std::mem::replace(&mut self.chosen[index], true);
-        (!chosen_before).then_some(self.asked[index].0)
+    fn choose(&mut self, place: AskedPlace) -> Option<AskedPlace> {
+        self.chosen.insert(place).then_some(place)
     }
 
-    fn asked_of_size(&self, len: u64) -> Vec<usize> {
-        self.asked
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, file))| file.size.0 == len)
-            .map(|(index, _)| index)
+    fn awaited_state(&self, place: AskedPlace, len: u64) -> AwaitedFileState {
+        if self.chosen.contains(&place) {
+            return AwaitedFileState::Chosen;
+        }
+        NonEmpty::collect_from(
+            self.shown
+                .iter()
+                .filter(|shown| matches!(shown.state, PickState::Checking { len: checked } if checked == len))
+                .map(|shown| shown.pick),
+        )
+        .map_or(AwaitedFileState::Open, |picks| AwaitedFileState::Checking { picks })
+    }
+
+    fn asked(&self) -> impl Iterator<Item = (AskedPlace, &AskedFile<'a>)> {
+        self.groups.iter().flat_map(|group| {
+            group.files.iter().enumerate().map(|(index, file)| {
+                let place = AskedPlace {
+                    group: group.kind,
+                    index,
+                };
+                (place, file)
+            })
+        })
+    }
+
+    fn asked_of_size(&self, len: u64) -> impl Iterator<Item = (AskedPlace, &AskedFile<'a>)> {
+        self.asked().filter(move |(_, file)| file.size.0 == len)
+    }
+
+    fn open_of_size(&self, len: u64) -> Vec<&AskedFile<'a>> {
+        self.asked_of_size(len)
+            .filter(|(place, _)| !self.chosen.contains(place))
+            .map(|(_, file)| file)
             .collect()
     }
 
-    fn open_of_size(&self, len: u64) -> Vec<usize> {
+    fn asked_of_content(&self, len: u64, found: Sha256Digest) -> Option<AskedPlace> {
         self.asked_of_size(len)
-            .into_iter()
-            .filter(|&index| !self.chosen[index])
-            .collect()
-    }
-
-    fn asked_of_content(&self, len: u64, found: Sha256Digest) -> Option<usize> {
-        self.asked_of_size(len)
-            .into_iter()
-            .find(|&index| self.asked[index].1.sha256 == found)
+            .find(|(_, file)| file.sha256 == found)
+            .map(|(place, _)| place)
     }
 
     fn refusal_of_content(&self, len: u64) -> Option<PickRefusal> {
         match self.open_of_size(len).as_slice() {
             [] => None,
-            &[only] => Some(PickRefusal::ContentDiffers {
-                asked: self.asked[only].1.file_name.to_owned(),
+            [only] => Some(PickRefusal::ContentDiffers {
+                asked: only.file_name.to_owned(),
             }),
             _ => Some(PickRefusal::ContentMatchesNoneOfSize { len }),
         }
@@ -233,20 +249,23 @@ mod tests {
         }
     }
 
-    fn groups<'a>(
-        release: &'a [AskedFile<'a>],
-        firmware: &'a [AskedFile<'a>],
-    ) -> [AskedGroup<'a>; 2] {
-        [
-            AskedGroup {
-                kind: AskedFiles::ReleaseFiles,
-                files: release,
-            },
-            AskedGroup {
-                kind: AskedFiles::StockFirmware,
-                files: firmware,
-            },
-        ]
+    fn screen_asking(
+        release: &[AskedFile<'static>],
+        firmware: &[AskedFile<'static>],
+    ) -> PickScreen<'static> {
+        let mut screen = PickScreen::default();
+        let groups = [
+            (AskedFiles::ReleaseFiles, release),
+            (AskedFiles::StockFirmware, firmware),
+        ];
+        for (kind, files) in groups.into_iter().filter(|(_, files)| !files.is_empty()) {
+            screen.ask(AskedGroup {
+                kind,
+                files: files.to_vec(),
+            });
+        }
+        screen.mark_every_group_asked();
+        screen
     }
 
     fn release_place(index: usize) -> AskedPlace {
@@ -270,7 +289,23 @@ mod tests {
     }
 
     fn shown(screen: &PickScreen<'_>) -> Value {
-        serde_json::to_value(screen.progress()).unwrap()["picks"].take()
+        serde_json::to_value(screen.progress().expect("a group is asked")).unwrap()["picks"].take()
+    }
+
+    fn awaited_states(screen: &PickScreen<'_>) -> Value {
+        let progress = serde_json::to_value(screen.progress().expect("a group is asked")).unwrap();
+        progress["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| {
+                let states = group["files"].as_array().unwrap().iter();
+                json!([
+                    group["asked"],
+                    states.map(|file| &file["state"]).collect::<Vec<_>>()
+                ])
+            })
+            .collect()
     }
 
     fn content_to_read(taken: Option<PickTaken>) -> PickId {
@@ -286,8 +321,7 @@ mod tests {
             [file("vendor.img.zst", 10)],
             [file("logical.7z", 20), file("firmware.7z", 30)],
         );
-        let groups = groups(&release, &firmware);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &firmware);
 
         screen.open_dialog();
         let vendor = content_to_read(screen.take("vendor.img.zst".to_owned(), 10));
@@ -318,8 +352,7 @@ mod tests {
             [file("vendor.img.zst", 20)],
             [file("logical.7z", 20), file("firmware.7z", 30)],
         );
-        let groups = groups(&release, &firmware);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &firmware);
 
         let logical = content_to_read(screen.take("logical.7z".to_owned(), 20));
         assert_eq!(
@@ -335,8 +368,7 @@ mod tests {
     #[test]
     fn a_wrong_pick_shows_its_refusal_and_the_other_picks_of_its_dialog_are_chosen() {
         let (release, firmware) = ([file("vendor.img.zst", 10)], [file("firmware.7z", 30)]);
-        let groups = groups(&release, &firmware);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &firmware);
 
         assert_eq!(screen.take("notes.txt".to_owned(), 5), None);
         let other = content_to_read(screen.take("other.img.zst".to_owned(), 10));
@@ -376,8 +408,7 @@ mod tests {
             file("vendor.img.zst", 643_000_000),
             file("odm.img.zst", 643_000_000),
         ];
-        let groups = groups(&release, &[]);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &[]);
 
         let other = content_to_read(screen.take("other.img.zst".to_owned(), 643_000_000));
         assert_eq!(screen.end_check(other, content_of("other")), None);
@@ -394,8 +425,7 @@ mod tests {
     #[test]
     fn an_unreadable_pick_becomes_a_refusal_that_asks_to_choose_it_again() {
         let release = [file("vendor.img.zst", 10)];
-        let groups = groups(&release, &[]);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &[]);
         let fault = || {
             PickReadFault::of_fixable(&byte_io::SourceError::Host {
                 name: "NotReadableError".to_owned(),
@@ -430,8 +460,7 @@ mod tests {
     #[test]
     fn a_pick_of_the_size_of_only_chosen_files_is_dropped_without_a_refusal() {
         let firmware = [file("logical.7z", 20)];
-        let groups = groups(&[], &firmware);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&[], &firmware);
 
         assert_eq!(
             screen.take("logical.7z".to_owned(), 20),
@@ -445,8 +474,7 @@ mod tests {
     #[test]
     fn a_pick_whose_content_differs_is_refused_against_the_files_of_its_size_not_chosen_yet() {
         let release = [file("vendor.img.zst", 10), file("odm.img.zst", 10)];
-        let groups = groups(&release, &[]);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &[]);
 
         let vendor = content_to_read(screen.take("vendor.img.zst".to_owned(), 10));
         assert_eq!(
@@ -465,8 +493,7 @@ mod tests {
     #[test]
     fn a_pick_whose_content_is_a_file_already_chosen_is_dropped_without_a_refusal() {
         let release = [file("vendor.img.zst", 10), file("odm.img.zst", 10)];
-        let groups = groups(&release, &[]);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &[]);
 
         let vendor = content_to_read(screen.take("vendor.img.zst".to_owned(), 10));
         assert_eq!(
@@ -482,8 +509,7 @@ mod tests {
     #[test]
     fn the_next_dialog_clears_the_refusals_and_keeps_the_picks_still_being_checked() {
         let (release, firmware) = ([file("vendor.img.zst", 10)], [file("firmware.7z", 30)]);
-        let groups = groups(&release, &firmware);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &firmware);
 
         screen.open_dialog();
         assert_eq!(screen.take("notes.txt".to_owned(), 5), None);
@@ -499,13 +525,115 @@ mod tests {
     #[test]
     fn a_pick_with_the_name_and_size_of_a_pick_being_checked_is_ignored() {
         let release = [file("vendor.img.zst", 10)];
-        let groups = groups(&release, &[]);
-        let mut screen = PickScreen::new(&groups);
+        let mut screen = screen_asking(&release, &[]);
 
         let _vendor = content_to_read(screen.take("vendor.img.zst".to_owned(), 10));
         screen.open_dialog();
 
         assert_eq!(screen.take("vendor.img.zst".to_owned(), 10), None);
         assert_eq!(shown(&screen).as_array().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn a_group_asked_later_joins_the_screen_beside_the_files_already_chosen() {
+        let mut screen = PickScreen::default();
+        assert!(screen.progress().is_none());
+
+        screen.ask(AskedGroup {
+            kind: AskedFiles::StockFirmware,
+            files: vec![file("firmware.7z", 30)],
+        });
+        let firmware = content_to_read(screen.take("firmware.7z".to_owned(), 30));
+        assert_eq!(
+            screen.end_check(firmware, content_of("firmware.7z")),
+            Some(firmware_place(0))
+        );
+        assert!(!screen.every_file_chosen());
+
+        screen.ask(AskedGroup {
+            kind: AskedFiles::ReleaseFiles,
+            files: vec![file("vendor.img.zst", 10)],
+        });
+        screen.mark_every_group_asked();
+        assert!(!screen.every_file_chosen());
+        assert_eq!(
+            awaited_states(&screen),
+            json!([
+                ["stock_firmware", [{ "kind": "chosen" }]],
+                ["release_files", [{ "kind": "open" }]],
+            ])
+        );
+        let vendor = content_to_read(screen.take("vendor.img.zst".to_owned(), 10));
+        assert_eq!(
+            screen.end_check(vendor, content_of("vendor.img.zst")),
+            Some(release_place(0))
+        );
+        assert!(screen.every_file_chosen());
+    }
+
+    #[test]
+    fn a_firmware_part_is_read_while_a_group_with_a_file_of_its_size_may_still_be_asked() {
+        let mut screen = PickScreen::default();
+        screen.ask(AskedGroup {
+            kind: AskedFiles::StockFirmware,
+            files: vec![file("logical.7z", 20)],
+        });
+        let vendor = content_to_read(screen.take("vendor.img.zst".to_owned(), 20));
+
+        screen.ask(AskedGroup {
+            kind: AskedFiles::ReleaseFiles,
+            files: vec![file("vendor.img.zst", 20)],
+        });
+        screen.mark_every_group_asked();
+        assert_eq!(
+            screen.end_check(vendor, content_of("vendor.img.zst")),
+            Some(release_place(0))
+        );
+        let logical = content_to_read(screen.take("logical.7z".to_owned(), 20));
+        assert_eq!(
+            screen.end_check(logical, content_of("logical.7z")),
+            Some(firmware_place(0))
+        );
+        assert!(screen.every_file_chosen());
+    }
+
+    #[test]
+    fn each_open_file_of_the_size_of_a_pick_under_check_lists_that_pick() {
+        let firmware = [
+            file("logical.7z.001", 2_098),
+            file("logical.7z.002", 2_098),
+            file("logical.7z.003", 551),
+            file("firmware.7z", 89),
+        ];
+        let mut screen = screen_asking(&[], &firmware);
+
+        let first = content_to_read(screen.take("logical.7z.001".to_owned(), 2_098));
+        let second = content_to_read(screen.take("logical.7z.002".to_owned(), 2_098));
+        let _third = screen.take("logical.7z.003".to_owned(), 551);
+        assert_eq!(
+            awaited_states(&screen),
+            json!([
+                ["stock_firmware", [
+                    { "kind": "checking", "picks": [first, second] },
+                    { "kind": "checking", "picks": [first, second] },
+                    { "kind": "chosen" },
+                    { "kind": "open" },
+                ]],
+            ])
+        );
+
+        assert_eq!(
+            screen.end_check(second, content_of("logical.7z.001")),
+            Some(firmware_place(0))
+        );
+        assert_eq!(
+            awaited_states(&screen)[0][1],
+            json!([
+                { "kind": "chosen" },
+                { "kind": "checking", "picks": [first] },
+                { "kind": "chosen" },
+                { "kind": "open" },
+            ])
+        );
     }
 }

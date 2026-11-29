@@ -45,6 +45,7 @@ mod install_failure;
 mod kept_images;
 mod kept_stores;
 mod keyed_picks;
+mod non_empty;
 mod number;
 mod package;
 mod package_failure;

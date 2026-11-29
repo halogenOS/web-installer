@@ -9,6 +9,7 @@ import { RELEASE_BUILD, RELEASE_TAG } from "../engine_doubles/contract_fixtures.
 import { FileChoice } from "../store/package_file.ts";
 import {
   AskedFiles,
+  AwaitedFileStateKind,
   BlockEdge,
   BuildStepKind,
   CheckVerdict,
@@ -48,7 +49,13 @@ test("a progress message is read when it has the fields of its stage", () => {
       stage: Stage.ChoosingFiles,
       groups: [
         { asked: AskedFiles.ReleaseFiles, files: [] },
-        { asked: AskedFiles.StockFirmware, files: [{ file: ASKED_FILE, picked: false }] },
+        {
+          asked: AskedFiles.StockFirmware,
+          files: [
+            { file: ASKED_FILE, state: { kind: AwaitedFileStateKind.Checking, picks: [0] } },
+            { file: ASKED_FILE, state: { kind: AwaitedFileStateKind.Chosen } },
+          ],
+        },
       ],
       picks: [
         { pick: 0, name: "vendor.img.zst", state: { kind: PickStateKind.Checking } },
@@ -99,6 +106,18 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
       picks: [{ pick: 0, name: "notes.txt", state: { kind: PickStateKind.Refused, refusal: { cause: "lost" } } }],
     },
     { stage: Stage.ChoosingFiles, groups: [{ asked: "spare", files: [] }], picks: [] },
+    {
+      stage: Stage.ChoosingFiles,
+      groups: [{ asked: AskedFiles.StockFirmware, files: [{ file: ASKED_FILE, state: { kind: AwaitedFileStateKind.Checking } }] }],
+      picks: [],
+    },
+    {
+      stage: Stage.ChoosingFiles,
+      groups: [
+        { asked: AskedFiles.StockFirmware, files: [{ file: ASKED_FILE, state: { kind: AwaitedFileStateKind.Checking, picks: [] } }] },
+      ],
+      picks: [],
+    },
     { stage: Stage.CheckingPickedFile, done: 1, total: 4 },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Image }, awaited: { kind: BuildStepKind.StockFirmware } },
     { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: { kind: "nap" } },

@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::collections::BTreeMap;
+use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, Scratch, SourceBody, SourceError, to_len, visit_pieces};
-use futures_util::future::{Either, LocalBoxFuture, select};
-use futures_util::stream::FuturesUnordered;
-use futures_util::{FutureExt, StreamExt};
+use futures_util::future::LocalBoxFuture;
+use futures_util::stream::{FusedStream, FuturesUnordered};
+use futures_util::{FutureExt, Stream, StreamExt};
 use release::StockPackage;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
@@ -24,7 +27,7 @@ use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::shown_size::ShownSize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Tsify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Tsify)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AskedFiles {
     StockFirmware,
@@ -40,7 +43,7 @@ impl AskedFiles {
     }
 }
 
-#[derive(Debug, Serialize, Tsify)]
+#[derive(Clone, Debug, Serialize, Tsify)]
 pub(crate) struct AskedFile<'a> {
     pub(crate) file_name: &'a str,
     pub(crate) address: &'a str,
@@ -63,8 +66,16 @@ impl<'a> From<&'a StockPackage> for AskedFile<'a> {
 
 pub(crate) struct AskedGroup<'a> {
     pub(crate) kind: AskedFiles,
-    pub(crate) files: &'a [AskedFile<'a>],
+    pub(crate) files: Vec<AskedFile<'a>>,
 }
+
+/// An asked group with what takes each of its files once chosen, by its index in the group.
+pub(crate) struct GroupToPick<'a> {
+    pub(crate) group: AskedGroup<'a>,
+    pub(crate) on_chosen: ChosenFileTaker<'a>,
+}
+
+pub(crate) type ChosenFileTaker<'a> = Box<dyn FnMut(usize, Picked) + 'a>;
 
 pub(crate) struct Picked {
     pub(crate) name: String,
@@ -85,32 +96,49 @@ type ContentCheck<'s> = LocalBoxFuture<'s, CheckedPick>;
 
 type CheckedPick = (PickId, Picked, Result<PickedContent, ReleaseFilesError>);
 
-enum PickEvent {
+enum PickEvent<'a> {
+    Asked(Option<Result<GroupToPick<'a>, ReleaseFilesError>>),
     Dialog(Result<Vec<PickedPageFile>, HostFailure>),
     Checked(CheckedPick),
 }
 
-pub(crate) async fn pick_asked_files(
+/// Shows each group of `asked` as it arrives, and lets the person pick files of the groups shown
+/// while later groups are still checked. Ends once `asked` ended and every asked file is chosen.
+pub(crate) async fn pick_asked_files<'a>(
     storage: &Storage,
-    groups: &[AskedGroup<'_>],
-    mut on_chosen: impl FnMut(AskedPlace, Picked),
+    asked: impl Stream<Item = Result<GroupToPick<'a>, ReleaseFilesError>>,
 ) -> Result<(), ReleaseFilesError> {
-    let mut screen = PickScreen::new(groups);
+    let mut asked = pin!(asked.fuse());
+    let mut screen = PickScreen::default();
+    let mut takers = BTreeMap::new();
     let mut checks = FuturesUnordered::<ContentCheck<'_>>::new();
     let mut dialog = pin!(storage.picked_files());
-    while !screen.every_file_chosen() {
-        storage.report(&screen.progress());
-        let event = if checks.is_empty() {
-            PickEvent::Dialog(dialog.as_mut().await)
-        } else {
-            match select(dialog.as_mut(), checks.next()).await {
-                Either::Left((picks, _checks_go_on)) => PickEvent::Dialog(picks),
-                Either::Right((checked, _dialog_stays_open)) => {
-                    PickEvent::Checked(checked.expect("a set of running checks yields a check"))
-                }
+    loop {
+        if let Some(progress) = screen.progress() {
+            storage.report(&progress);
+        }
+        if screen.every_file_chosen() {
+            break;
+        }
+        let event = poll_fn(|context| {
+            if !asked.is_terminated()
+                && let Poll::Ready(group) = asked.as_mut().poll_next(context)
+            {
+                return Poll::Ready(PickEvent::Asked(group));
             }
-        };
+            if let Poll::Ready(Some(checked)) = checks.poll_next_unpin(context) {
+                return Poll::Ready(PickEvent::Checked(checked));
+            }
+            dialog.as_mut().poll(context).map(PickEvent::Dialog)
+        })
+        .await;
         match event {
+            PickEvent::Asked(None) => screen.mark_every_group_asked(),
+            PickEvent::Asked(Some(group)) => {
+                let GroupToPick { group, on_chosen } = group?;
+                let _no_earlier_group_of_kind = takers.insert(group.kind, on_chosen);
+                screen.ask(group);
+            }
             PickEvent::Dialog(picks) => {
                 dialog.set(storage.picked_files());
                 screen.open_dialog();
@@ -127,7 +155,7 @@ pub(crate) async fn pick_asked_files(
                     };
                     let picked = Picked { name, file, bytes };
                     match screen.take(picked.name.clone(), picked.bytes.len()) {
-                        Some(PickTaken::Chosen(place)) => on_chosen(place, picked),
+                        Some(PickTaken::Chosen(place)) => take_chosen(&mut takers, place, picked),
                         Some(PickTaken::ContentToRead(pick)) => {
                             checks.push(check_content(storage, pick, picked));
                         }
@@ -137,7 +165,7 @@ pub(crate) async fn pick_asked_files(
             }
             PickEvent::Checked((pick, picked, content)) => {
                 if let Some(place) = screen.end_check(pick, content?) {
-                    on_chosen(place, picked);
+                    take_chosen(&mut takers, place, picked);
                 }
             }
         }
@@ -145,6 +173,17 @@ pub(crate) async fn pick_asked_files(
     drop(checks);
     storage.report(&Progress::PickedFilesAccepted);
     Ok(())
+}
+
+fn take_chosen(
+    takers: &mut BTreeMap<AskedFiles, ChosenFileTaker<'_>>,
+    place: AskedPlace,
+    picked: Picked,
+) {
+    let take = takers
+        .get_mut(&place.group)
+        .expect("a file is chosen only in a group that was asked");
+    take(place.index, picked);
 }
 
 fn check_content(storage: &Storage, pick: PickId, picked: Picked) -> ContentCheck<'_> {

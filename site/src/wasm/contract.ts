@@ -19,6 +19,7 @@ import type {
 export type {
   AskedGroupReport,
   AwaitedFile,
+  AwaitedFileState,
   BlockDownload,
   BuildStep,
   compressChunk,
