@@ -124,11 +124,21 @@ fn reading_stock_files<'a>(
     built: &'a PartitionName,
     total: u64,
 ) -> impl Fn(u64) -> Progress<'a> + use<'a> {
-    move |done| Progress::ReadingStockFiles {
-        partition: built.as_str(),
-        done,
-        total,
+    move |done| {
+        Progress::ReadingStockFiles(StockFilesCopied {
+            partition: built.clone(),
+            done,
+            total,
+        })
     }
+}
+
+/// How many bytes of the stock files of the built image of `partition` are copied, of `total`.
+#[derive(Debug, Deserialize, Serialize, Tsify)]
+pub(crate) struct StockFilesCopied {
+    pub(crate) partition: PartitionName,
+    pub(crate) done: u64,
+    pub(crate) total: u64,
 }
 
 async fn read_package_files(
@@ -317,14 +327,14 @@ pub(crate) struct StockFile {
     pub(crate) span: Option<StockSpan>,
 }
 
+/// The copy of `files`, in their order, from the stock image of `partition`, which reports the
+/// bytes it copied of them for the built image `built`.
 #[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct StockFilesRead {
     pub(crate) built: PartitionName,
     pub(crate) parts: Vec<JobFile>,
     pub(crate) partition: PartitionName,
     pub(crate) files: Vec<StockFile>,
-    pub(crate) copied_before: u64,
-    pub(crate) total: u64,
 }
 
 impl ArchiveDecode for StockFilesRead {
@@ -332,11 +342,11 @@ impl ArchiveDecode for StockFilesRead {
 
     async fn decode(self, page: &CpuStorage, from: DecodeStart) -> Result<(), ReleaseFilesError> {
         let archive = JobArchive::open(page, &self.parts)?;
-        let progress = reading_stock_files(&self.built, self.total);
-        page.report(&progress(self.copied_before));
+        let progress = reading_stock_files(&self.built, total_size(&self.files));
+        page.report(&progress(0));
         archive
             .read_files(page, &self.partition, &self.files, from, &|done| {
-                page.report(&progress(self.copied_before + done));
+                page.report(&progress(done));
             })
             .await
     }

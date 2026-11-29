@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use byte_io::{ByteSource, READ_PIECE_LEN, SourceCursor, to_len};
-use image_archive::{ArchiveError, Decoded, ImageArchive};
+use image_archive::{ArchiveError, Decoded, ImageArchive, WalkedStarts};
 use release::PartitionName;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
@@ -73,9 +73,20 @@ impl JobArchive {
     ) -> Result<(), ReleaseFilesError> {
         let (readers, partition_name) = (readers(&self.parts), partition.as_str());
         let reader = match from {
-            DecodeStart::BlockStart => self.archive.image_reader(readers, partition_name),
-            DecodeStart::Walked(starts) => self.archive.image_reader_from_walk(readers, &starts),
-            DecodeStart::Reset(start) => self.archive.image_reader_from(readers, &start),
+            DecodeStart::BlockStart {
+                walked: Some(starts),
+            }
+            | DecodeStart::Reset {
+                walked: Some(starts),
+                ..
+            } => self.archive.image_reader_from_walk(readers, &starts),
+            DecodeStart::BlockStart { walked: None } => {
+                self.archive.image_reader(readers, partition_name)
+            }
+            DecodeStart::Reset {
+                start,
+                walked: None,
+            } => self.archive.image_reader_from(readers, &start),
         }?
         .with_packed_piece_len(STORED_READ_BATCH);
         let image = PackedImage::of(&self.archive, partition_name, reader)?;
@@ -91,6 +102,32 @@ impl JobArchive {
         Ok(())
     }
 
+    /// The decoder starts of the image of `partition` that a walk from `from` passes, `None` for
+    /// an image in a block without resets of the dictionary.
+    pub(crate) fn walk_starts(
+        &self,
+        partition: &PartitionName,
+        from: DecodeStart,
+    ) -> Result<Option<WalkedStarts>, ReleaseFilesError> {
+        let start = match from {
+            DecodeStart::BlockStart {
+                walked: Some(starts),
+            }
+            | DecodeStart::Reset {
+                walked: Some(starts),
+                ..
+            } => return Ok(Some(starts)),
+            DecodeStart::BlockStart { walked: None } => {
+                self.archive.block_start(partition.as_str())?
+            }
+            DecodeStart::Reset {
+                start,
+                walked: None,
+            } => start,
+        };
+        Ok(self.archive.walk_starts(readers(&self.parts), &start)?)
+    }
+
     pub(crate) fn unpack(
         &self,
         partition: &PartitionName,
@@ -102,10 +139,10 @@ impl JobArchive {
         write_image(sink, report, built, |sink, progress| {
             let (readers, partition) = (readers(&self.parts), partition.as_str());
             match from {
-                DecodeStart::BlockStart | DecodeStart::Walked(_) => self
+                DecodeStart::BlockStart { .. } => self
                     .archive
                     .extract_image(readers, partition, sink, progress),
-                DecodeStart::Reset(start) => self
+                DecodeStart::Reset { start, .. } => self
                     .archive
                     .extract_image_from(readers, start, sink, progress),
             }
@@ -130,10 +167,9 @@ pub(crate) fn files_by_partition(
     by_partition
 }
 
-/// Copies each of `files` from the filesystem of `image` right after finding it, so the first file
-/// is copied before the last one is found. The files go in the order of their paths, which keeps
-/// the files of one directory together. A file whose span the release lists is opened by its inode,
-/// any other file is found by its path.
+/// Copies each of `files`, in their order, from the filesystem of `image` right after finding it,
+/// so the first file is copied before the last one is found. A file whose span the release lists
+/// is opened by its inode, any other file is found by its path.
 pub(crate) async fn copy_partition_files<S: StockFileSink>(
     image: PackedImage,
     partition: &PartitionName,
@@ -144,10 +180,8 @@ pub(crate) async fn copy_partition_files<S: StockFileSink>(
     let image_file_failure = |error| ReleaseFilesError::StockImageFile(Box::new(error));
     let mut image_files = PartitionFiles::open(partition.as_str(), Rc::new(image), READ_PIECE_LEN)
         .map_err(image_file_failure)?;
-    let mut in_path_order = files.to_vec();
-    in_path_order.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     let mut done = 0;
-    for file in in_path_order {
+    for file in files {
         let path = file.path.as_str();
         let found = match file.span {
             Some(span) => image_files.file_by_inode(InodeNumber::new(span.inode()), path),

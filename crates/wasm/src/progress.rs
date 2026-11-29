@@ -18,6 +18,7 @@ use crate::phone_check_report::PhoneCheck;
 use crate::pick_screen::{PickId, ShownPick};
 use crate::picked_files::{AskedFile, AskedFiles};
 use crate::refusal_failure::RefusalFailure;
+use crate::stock_files::StockFilesCopied;
 
 #[derive(Debug, Serialize, Tsify)]
 #[serde(
@@ -65,11 +66,7 @@ pub(crate) enum Progress<'a> {
         total: u64,
     },
     FetchedImagesChecked,
-    ReadingStockFiles {
-        partition: &'a str,
-        done: u64,
-        total: u64,
-    },
+    ReadingStockFiles(StockFilesCopied),
     FetchingFiles {
         partition: &'a str,
         done: u64,

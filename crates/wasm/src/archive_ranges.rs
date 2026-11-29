@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use byte_io::{ByteSource, SourceCursor, clamp_len};
 use futures_util::future::try_join_all;
-use image_archive::{ForwardWalk, ImageArchive, ImageRanges, PieceLen};
+use image_archive::{DecoderStart, ForwardWalk, ImageArchive, ImageRanges, PieceLen, WalkedStarts};
 use release::{PartitionName, SourceIndex};
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -21,7 +21,8 @@ use crate::page::Storage;
 use crate::progress::{BlockEdge, Progress};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::reset_decode::{ArchiveDecode, FromBlockStart, FromReset, ResetDecode};
-use crate::stock_files::{StockFile, StockFilesRead, StockImageUnpack, total_size};
+use crate::stock_file_jobs::{JobsProgress, StockFileJobs};
+use crate::stock_files::{StockFile, StockImageUnpack, total_size};
 use crate::stock_firmware_picks::PickedParts;
 use crate::stored_parts::{
     StockPart, block_download, drop_part_records_on_difference, fill_parts, part_starts,
@@ -93,15 +94,20 @@ pub(crate) async fn read_archive_files(
     let total = total_size(stock_files);
     let mut copied_before = 0;
     for (partition, files) in files_by_partition(stock_files) {
-        decode_from_ranges(storage, archive, partition, |parts| StockFilesRead {
-            built: built.clone(),
-            parts,
-            partition: partition.clone(),
-            files: files.iter().copied().cloned().collect(),
-            copied_before,
-            total,
-        })
-        .await?;
+        let jobs = StockFileJobs {
+            storage,
+            archive,
+            built,
+            partition,
+            files: &files,
+            progress: Rc::new(JobsProgress::reported_to(
+                storage,
+                built,
+                copied_before,
+                total,
+            )),
+        };
+        decode_from_ranges(storage, archive, partition, &jobs).await?;
         copied_before += files.iter().map(|file| file.size).sum::<u64>();
     }
     Ok(())
@@ -113,31 +119,86 @@ pub(crate) async fn unpack_from_ranges(
     partition: &PartitionName,
     built: &PartitionName,
 ) -> Result<WrittenBytes, ReleaseFilesError> {
-    decode_from_ranges(storage, archive, partition, |parts| StockImageUnpack {
-        partition: built.clone(),
-        stock_partition: partition.clone(),
-        parts,
-    })
-    .await
+    let unpack = OneJob {
+        storage,
+        archive,
+        work: |parts| StockImageUnpack {
+            partition: built.clone(),
+            stock_partition: partition.clone(),
+            parts,
+        },
+    };
+    decode_from_ranges(storage, archive, partition, &unpack).await
 }
 
-async fn decode_from_ranges<W>(
-    storage: &Storage,
-    archive: &StockArchive,
-    partition: &PartitionName,
-    work: impl Fn(Vec<JobFile>) -> W,
-) -> Result<W::Decoded, ReleaseFilesError>
+/// The decode of the image of a partition, from the start of its block or from a reset that the
+/// reset search found.
+pub(crate) trait ImageDecode {
+    type Decoded;
+
+    /// The decode from the start of the block, with the decoder starts that the walk to the
+    /// image passed, `None` where the engine walked no chunk headers.
+    async fn decode_from_block_start(
+        &self,
+        walked: Option<WalkedStarts>,
+    ) -> Result<Self::Decoded, ReleaseFilesError>;
+
+    /// The decode from `start`, [`ResetDecode::NoResetHere`] where `start` turns out to be no
+    /// reset.
+    async fn decode_from_reset(
+        &self,
+        start: DecoderStart,
+    ) -> Result<ResetDecode<Self::Decoded>, ReleaseFilesError>;
+}
+
+/// The decode of an image in one job, the work that `work` gives for the parts of `archive`.
+struct OneJob<'s, F> {
+    storage: &'s Storage,
+    archive: &'s StockArchive,
+    work: F,
+}
+
+impl<W, F> ImageDecode for OneJob<'_, F>
 where
+    F: Fn(Vec<JobFile>) -> W,
     W: ArchiveDecode,
     FromBlockStart<W>: CpuWork<Reply = W::Decoded>,
     FromReset<W>: CpuWork<Reply = ResetDecode<W::Decoded>>,
 {
-    if let Some(parts) = archive.picked_files() {
+    type Decoded = W::Decoded;
+
+    async fn decode_from_block_start(
+        &self,
+        walked: Option<WalkedStarts>,
+    ) -> Result<W::Decoded, ReleaseFilesError> {
         let decode = FromBlockStart {
-            walked: None,
-            work: work(parts),
+            walked,
+            work: (self.work)(self.archive.job_parts()),
         };
-        return run_on_cpu(storage, decode).await;
+        run_on_cpu(self.storage, decode).await
+    }
+
+    async fn decode_from_reset(
+        &self,
+        start: DecoderStart,
+    ) -> Result<ResetDecode<W::Decoded>, ReleaseFilesError> {
+        let decode = FromReset {
+            start,
+            walked: None,
+            work: (self.work)(self.archive.job_parts()),
+        };
+        run_on_cpu(self.storage, decode).await
+    }
+}
+
+async fn decode_from_ranges<D: ImageDecode>(
+    storage: &Storage,
+    archive: &StockArchive,
+    partition: &PartitionName,
+    decode: &D,
+) -> Result<D::Decoded, ReleaseFilesError> {
+    if archive.picked_files().is_some() {
+        return decode.decode_from_block_start(None).await;
     }
     let ranges = archive.archive.image_ranges(partition.as_str())?;
     match ranges {
@@ -148,11 +209,8 @@ where
             let walk = Rc::new(RefCell::new(walk));
             fetch_range(storage, &archive.parts, range, Some(&walk), &arrived).await?;
             report_checked(storage, download, &arrived);
-            let decode = FromBlockStart {
-                walked: walk.borrow().walked_starts(),
-                work: work(archive.job_parts()),
-            };
-            run_on_cpu(storage, decode).await
+            let walked = walk.borrow().walked_starts();
+            decode.decode_from_block_start(walked).await
         }
         ImageRanges::ToBlockEnd(mut search) => {
             let block = search.range();
@@ -168,11 +226,7 @@ where
                     elapsed_since(started),
                 );
                 for start in search.read_piece(read_range(&archive.parts, &range)?) {
-                    let from_reset = FromReset {
-                        start,
-                        work: work(archive.job_parts()),
-                    };
-                    if let ResetDecode::Decoded(decoded) = run_on_cpu(storage, from_reset).await? {
+                    if let ResetDecode::Decoded(decoded) = decode.decode_from_reset(start).await? {
                         report_checked(storage, download, &arrived);
                         return Ok(decoded);
                     }

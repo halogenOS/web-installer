@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_the_stock_files_of_a_partition_in_the_order_of_their_paths() {
+    fn copies_the_stock_files_of_a_partition_in_their_order() {
         let (vendor, first, second) = two_plain_files();
         let stock_files = [
             stock_file("b-stored-before", &second, first.len(), None),
@@ -351,8 +351,8 @@ mod tests {
             copy_into_store(&vendor, &stock_files, first.len() + second.len());
 
         assert_eq!(copied.unwrap(), to_len(first.len() + second.len()));
-        let in_path_order = [&stock_files[1], &stock_files[0]].map(|file| file.to.clone());
-        assert_eq!(copied_to, in_path_order);
+        let in_given_order = stock_files.map(|file| file.to);
+        assert_eq!(copied_to, in_given_order);
         assert_eq!(store, [first, second].concat());
     }
 

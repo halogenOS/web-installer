@@ -98,6 +98,9 @@ extern "C" {
         report: &Closure<dyn Fn(JsValue)>,
     ) -> Result<Promise, JsValue>;
 
+    #[wasm_bindgen(method, js_name = stockReaders)]
+    fn stock_readers(this: &StoragePage) -> JsValue;
+
     #[wasm_bindgen(method, catch, js_name = readByteByRange)]
     fn read_byte_by_range(
         this: &StoragePage,
@@ -403,6 +406,12 @@ impl Storage {
         Ok(CpuJobRun::new(outcome, abort, report))
     }
 
+    /// The reader jobs on a stock archive that the processor workers run at once now: the readers,
+    /// and one more where another reader may join.
+    pub(crate) fn stock_readers(&self) -> Result<NonZeroUsize, HostFailure> {
+        count_of(&self.0.stock_readers(), "stockReaders")
+    }
+
     /// The byte at `offset` of the file at `address`, `None` where the address does not answer a
     /// range of it with that byte.
     pub(crate) async fn read_byte_by_range(
@@ -479,17 +488,7 @@ impl ChunkCompressors {
     }
 
     pub(crate) fn count(&self) -> Result<NonZeroUsize, HostFailure> {
-        let not_a_count =
-            || HostFailure::contract_violation("chunkCompressors must give a whole number above 0");
-        let number = self
-            .0
-            .chunk_compressors()
-            .as_f64()
-            .ok_or_else(not_a_count)?;
-        usize::try_from(integer_of(number)?)
-            .ok()
-            .and_then(NonZeroUsize::new)
-            .ok_or_else(not_a_count)
+        count_of(&self.0.chunk_compressors(), "chunkCompressors")
     }
 
     pub(crate) fn start(
@@ -543,6 +542,17 @@ pub(crate) async fn settle<T: DeserializeOwned>(
     called: Result<Promise, JsValue>,
 ) -> Result<T, HostFailure> {
     read_value(settle_value(called).await?)
+}
+
+/// The count that the page method `method` gave as `value`.
+fn count_of(value: &JsValue, method: &str) -> Result<NonZeroUsize, HostFailure> {
+    let not_a_count =
+        || HostFailure::contract_violation(format!("{method} must give a whole number above 0"));
+    let number = value.as_f64().ok_or_else(not_a_count)?;
+    usize::try_from(integer_of(number)?)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .ok_or_else(not_a_count)
 }
 
 fn read_value<T: DeserializeOwned>(value: JsValue) -> Result<T, HostFailure> {

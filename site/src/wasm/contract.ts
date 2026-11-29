@@ -132,6 +132,7 @@ export interface StoragePage extends ReleaseSite {
     signal: AbortSignal,
     report: (progress: Progress) => void,
   ): Promise<CpuJobOutcome>;
+  stockReaders(): number;
   readByteByRange(address: string, offset: number): Promise<number | undefined>;
   canDownload(address: string): Promise<boolean>;
   pickedFiles(): Promise<PickedPageFile[]>;

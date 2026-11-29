@@ -83,6 +83,10 @@ export class CpuPorts {
     return this.#ports.length;
   }
 
+  readersAtOnce(): number {
+    return this.#readers.readersAtOnce();
+  }
+
   compress(operation: ChunkOperationKind, bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
       this.#start({

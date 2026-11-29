@@ -69,6 +69,18 @@ test("a reader whose memory grow failed leaves, and no more readers join", () =>
   assert.deepEqual([ledger.isReader("second"), ledger.readers(), ledger.mayAdd()], [false, 1, false]);
 });
 
+test("the readers run at once with one more where one may join, one at least, and fewer after a failed grow", () => {
+  const ledger = new ReaderLedger<string>(4);
+  assert.equal(ledger.readersAtOnce(), 1);
+  ledger.add("first", 0);
+  assert.equal(ledger.readersAtOnce(), 1);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
+  assert.equal(ledger.readersAtOnce(), 2);
+  ledger.add("second", 10);
+  ledger.growFailed("second");
+  assert.equal(ledger.readersAtOnce(), 1);
+});
+
 test("no more readers join than the limit", () => {
   const ledger = new ReaderLedger<string>(1);
   ledger.add("first", 0);

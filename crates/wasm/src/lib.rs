@@ -73,14 +73,13 @@ mod releases;
 mod remote_file;
 mod reset_decode;
 mod retry;
-// Built into the copy of stock files once releases list the spans of the files and image-archive
-// gives the runs of a block.
-#[cfg(test)]
 mod run_jobs;
+mod run_starts_walk;
 mod shown_size;
 mod sideload;
 mod sideload_failure;
 mod step_graph;
+mod stock_file_jobs;
 mod stock_file_sink;
 mod stock_files;
 mod stock_firmware_picks;

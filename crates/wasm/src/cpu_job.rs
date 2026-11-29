@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use byte_io::SourceError;
+use image_archive::WalkedStarts;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
@@ -17,6 +18,7 @@ use crate::page::Storage;
 use crate::picked_files::{PickedContent, PickedFileRead};
 use crate::release_files_failure::{CpuFailure, ReleaseFilesError};
 use crate::reset_decode::{FromBlockStart, FromReset, ResetDecode};
+use crate::run_starts_walk::RunStartsWalk;
 use crate::stock_files::{PackageFilesCopy, PackageFilesRead, StockFilesRead, StockImageUnpack};
 use crate::stored_files::StoredFileUnreadable;
 
@@ -60,6 +62,8 @@ cpu_jobs!(
     CheckPickedFile(PickedFileRead) on Any -> PickedContent,
     ReadStockFiles(FromBlockStart<StockFilesRead>) on Readers -> (),
     ReadStockFilesFromReset(FromReset<StockFilesRead>) on Readers -> ResetDecode<()>,
+    WalkRunStarts(FromBlockStart<RunStartsWalk>) on Any -> Option<WalkedStarts>,
+    WalkRunStartsFromReset(FromReset<RunStartsWalk>) on Any -> ResetDecode<Option<WalkedStarts>>,
     UnpackStockImage(FromBlockStart<StockImageUnpack>) on Readers -> WrittenBytes,
     UnpackStockImageFromReset(FromReset<StockImageUnpack>) on Readers -> ResetDecode<WrittenBytes>,
     ReadPackageFiles(PackageFilesRead) on Any -> PackageFilesCopy,

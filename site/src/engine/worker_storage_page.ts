@@ -167,6 +167,10 @@ export class WorkerStoragePage implements StoragePage {
     return this.cpu.run(job, workers, signal, report);
   }
 
+  stockReaders(): number {
+    return this.cpu.readersAtOnce();
+  }
+
   readByteByRange(address: string, offset: number): Promise<number | undefined> {
     return readByteByRange(address, offset, this.#ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
   }

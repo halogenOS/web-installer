@@ -13,7 +13,7 @@ import { CpuPorts } from "./cpu_ports.ts";
 const JOB: CpuJob = {
   read_stock_files: {
     walked: undefined,
-    work: { built: "vendor", parts: [], partition: "vendor", files: [], copied_before: 0, total: 0 },
+    work: { built: "vendor", parts: [], partition: "vendor", files: [] },
   },
 };
 const DONE: CpuJobOutcome = { kind: JobOutcomeKind.Done, reply: undefined };
@@ -101,6 +101,10 @@ function bytesOf(task: CpuTask): Uint8Array | undefined {
 
 test("the ports count one compressor for each port", (context) => {
   assert.equal(cpuChannels(context, 3).ports.count(), 3);
+});
+
+test("the ports run one reader job at once before the first reader joins", (context) => {
+  assert.equal(cpuChannels(context, 3).ports.readersAtOnce(), 1);
 });
 
 test("each worker works on one task at a time, and a task waits for the first worker that is free", async (context) => {
@@ -341,6 +345,7 @@ test("a worker that cannot grow to the memory of the readers leaves, its job goe
   clock.now = 10;
   first.reply({ kind: CpuReplyKind.JobDone, reply: DONE, readBytes: 100, heldMemory: 500 });
   await read;
+  assert.equal(ports.readersAtOnce(), 2);
   const reads = [readerJob(ports), readerJob(ports)];
   await first.next();
   await second.next();
@@ -350,7 +355,7 @@ test("a worker that cannot grow to the memory of the readers leaves, its job goe
   first.reply(jobDone(100));
   await Promise.all(reads);
   assert.deepEqual(
-    [first.received, second.received, third.received, ports.count(), record.recorded],
-    [3, 1, 0, 2, [1, 2, 1]],
+    [first.received, second.received, third.received, ports.count(), record.recorded, ports.readersAtOnce()],
+    [3, 1, 0, 2, [1, 2, 1], 1],
   );
 });

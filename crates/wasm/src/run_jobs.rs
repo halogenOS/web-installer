@@ -10,39 +10,15 @@
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-/// A place in the LZMA2 stream of a block: its offset in the archive and in the decoded block.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StreamPlace {
-    pub(crate) packed: u64,
-    pub(crate) unpacked: u64,
-}
-
-/// The bytes of an image that the copy of a stock file reads, from its first byte, the inode and
-/// index of the file, to its last data byte, as offsets in the image.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StockFileSpan {
-    pub(crate) first: u64,
-    pub(crate) last: u64,
-}
+use image_archive::{StreamPosition, WalkedStarts};
+use release::StockSpan;
 
 /// The runs of the block of an image, from the last reset at or before the image to its end.
 pub(crate) struct ImageRuns {
     /// The offset of the image in the decoded block.
     image_start: u64,
     /// The start of each run, then the end of the last one.
-    borders: Vec<StreamPlace>,
-}
-
-/// A job of [`ImageRuns::plan_jobs`].
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct RunJob<'f, F> {
-    /// The run whose reset the job decodes from first.
-    pub(crate) first_run: usize,
-    /// The files that the job copies, in the order of their spans in the image.
-    pub(crate) files: Vec<&'f F>,
-    /// The packed bytes that the job decodes, from the reset of each run it reads to the last
-    /// byte it reads there.
-    pub(crate) packed: u64,
+    borders: Vec<StreamPosition>,
 }
 
 /// A file of a plan with the bytes of the decoded block that its copy reads.
@@ -52,20 +28,18 @@ struct PlannedFile<'f, F> {
 }
 
 impl ImageRuns {
-    /// The runs that start at `starts` and end at `end`, for the image at `image` in the decoded
-    /// block. `None` where the starts do not ascend or the runs do not cover the image.
-    pub(crate) fn new(
-        image: Range<u64>,
-        starts: Vec<StreamPlace>,
-        end: StreamPlace,
-    ) -> Option<Self> {
-        let mut borders = starts;
+    /// The runs between the decoder starts of `walked`. `None` where the starts do not ascend or
+    /// the runs do not cover the image.
+    pub(crate) fn of_walk(walked: &WalkedStarts) -> Option<Self> {
+        let (image, end) = (walked.image(), walked.end());
+        let mut borders = walked.positions().to_vec();
         borders.push(end);
-        let ascending = borders
-            .windows(2)
-            .all(|pair| pair[0].packed < pair[1].packed && pair[0].unpacked < pair[1].unpacked);
-        let covered =
-            borders.len() > 1 && borders[0].unpacked <= image.start && image.end <= end.unpacked;
+        let ascending = borders.windows(2).all(|pair| {
+            pair[0].packed() < pair[1].packed() && pair[0].unpacked() < pair[1].unpacked()
+        });
+        let covered = borders.len() > 1
+            && borders[0].unpacked() <= image.start
+            && image.end <= end.unpacked();
         (ascending && covered).then_some(Self {
             image_start: image.start,
             borders,
@@ -75,26 +49,23 @@ impl ImageRuns {
     /// Splits the copies of `files`, whose spans `span_of` gives, into up to `jobs` jobs, each of
     /// the files whose last byte lies in neighbouring runs, so that the largest decode of a job is
     /// as small as the borders of the runs allow. A span counts as read from its first byte to its
-    /// last, so a span that starts in an earlier run counts that run from there to its end.
+    /// last, so a span that starts in an earlier run counts that run from there to its end. Each
+    /// job lists its files in the order of their spans in the image.
     pub(crate) fn plan_jobs<'f, F>(
         &self,
         files: &'f [F],
-        span_of: impl Fn(&F) -> StockFileSpan,
+        span_of: impl Fn(&F) -> StockSpan,
         jobs: NonZeroUsize,
-    ) -> Vec<RunJob<'f, F>> {
+    ) -> Vec<Vec<&'f F>> {
         let by_run = self.files_by_last_run(files, span_of);
         let decodes = self.decodes_of_neighbours(&by_run);
         split_evenly(&decodes, jobs)
             .into_iter()
             .map(|listed| {
                 let mut planned: Vec<&PlannedFile<'f, F>> =
-                    by_run[listed.clone()].iter().flatten().collect();
+                    by_run[listed].iter().flatten().collect();
                 planned.sort_by_key(|file| (file.read.start, file.read.end));
-                RunJob {
-                    first_run: self.run_of(planned[0].read.start),
-                    files: planned.iter().map(|file| file.file).collect(),
-                    packed: decodes[listed.start][listed.end - 1 - listed.start],
-                }
+                planned.iter().map(|file| file.file).collect()
             })
             .collect()
     }
@@ -103,13 +74,13 @@ impl ImageRuns {
     fn files_by_last_run<'f, F>(
         &self,
         files: &'f [F],
-        span_of: impl Fn(&F) -> StockFileSpan,
+        span_of: impl Fn(&F) -> StockSpan,
     ) -> Vec<Vec<PlannedFile<'f, F>>> {
         let mut by_run: Vec<Vec<PlannedFile<'f, F>>> =
             (0..self.run_count()).map(|_| Vec::new()).collect();
         for file in files {
             let span = span_of(file);
-            let read = self.image_start + span.first..self.image_start + span.last + 1;
+            let read = self.image_start + span.start()..self.image_start + span.end() + 1;
             by_run[self.run_of(read.end - 1)].push(PlannedFile { file, read });
         }
         by_run.retain(|files| !files.is_empty());
@@ -142,7 +113,7 @@ impl ImageRuns {
             let end = if run == *runs.end() {
                 read.end
             } else {
-                self.borders[run + 1].unpacked
+                self.borders[run + 1].unpacked()
             };
             *reach = (*reach).max(Some(end));
         }
@@ -161,9 +132,9 @@ impl ImageRuns {
     /// block, taken as spread evenly over the run.
     fn packed_until(&self, run: usize, end: u64) -> u64 {
         let (start, next) = (self.borders[run], self.borders[run + 1]);
-        let packed_len = u128::from(next.packed - start.packed);
-        let unpacked_len = u128::from(next.unpacked - start.unpacked);
-        let share = packed_len * u128::from(end - start.unpacked) / unpacked_len;
+        let packed_len = u128::from(next.packed() - start.packed());
+        let unpacked_len = u128::from(next.unpacked() - start.unpacked());
+        let share = packed_len * u128::from(end - start.unpacked()) / unpacked_len;
         u64::try_from(share).expect("a part of a run is no longer than the run")
     }
 
@@ -175,7 +146,7 @@ impl ImageRuns {
     fn run_of(&self, unpacked: u64) -> usize {
         let after = self
             .borders
-            .partition_point(|border| border.unpacked <= unpacked);
+            .partition_point(|border| border.unpacked() <= unpacked);
         after.saturating_sub(1).min(self.run_count() - 1)
     }
 }
@@ -214,6 +185,8 @@ fn split_evenly(decodes: &[Vec<u64>], jobs: NonZeroUsize) -> Vec<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     const MB: u64 = 1_000_000;
@@ -223,60 +196,70 @@ mod tests {
     /// LZMA2 block with a reset every 256 MiB, from the native probe of 2026-11-28.
     const PONG_VENDOR_RUNS: [u64; 11] = [235, 268, 267, 219, 156, 118, 177, 132, 215, 179, 20];
 
+    fn position(packed: u64, unpacked: u64) -> Value {
+        json!({ "packed": packed, "unpacked": unpacked })
+    }
+
+    /// The runs of a walk that starts at `starts` and ends at `end`, for the image at `image` in
+    /// the decoded block.
+    fn walked_runs(image: Range<u64>, starts: &[Value], end: &Value) -> Option<ImageRuns> {
+        let walked: WalkedStarts = serde_json::from_value(json!({
+            "partition": "vendor",
+            "image": { "start": image.start, "end": image.end },
+            "positions": starts,
+            "end": end,
+        }))
+        .unwrap();
+        ImageRuns::of_walk(&walked)
+    }
+
     /// Runs of 256 MiB each that pack to `packed_mb` megabytes each, over an image that fills them.
     fn runs_of(packed_mb: &[u64]) -> ImageRuns {
-        let mut end = StreamPlace {
-            packed: 0,
-            unpacked: 0,
-        };
-        let starts = packed_mb
+        let (mut packed, mut unpacked) = (0, 0);
+        let starts: Vec<Value> = packed_mb
             .iter()
             .map(|len| {
-                let start = end;
-                end = StreamPlace {
-                    packed: start.packed + len * MB,
-                    unpacked: start.unpacked + RUN,
-                };
+                let start = position(packed, unpacked);
+                (packed, unpacked) = (packed + len * MB, unpacked + RUN);
                 start
             })
             .collect();
-        ImageRuns::new(0..end.unpacked, starts, end).unwrap()
+        walked_runs(0..unpacked, &starts, &position(packed, unpacked)).unwrap()
     }
 
     /// The span of a file that reads the image from `first` up to `end`.
-    fn span(first: u64, end: u64) -> StockFileSpan {
-        StockFileSpan {
-            first,
-            last: end - 1,
-        }
+    fn span(first: u64, end: u64) -> StockSpan {
+        StockSpan::new(0, first, end - 1).unwrap()
     }
 
-    fn plan<'f>(
-        runs: &ImageRuns,
-        files: &'f [StockFileSpan],
-        jobs: usize,
-    ) -> Vec<RunJob<'f, StockFileSpan>> {
+    fn plan<'f>(runs: &ImageRuns, files: &'f [StockSpan], jobs: usize) -> Vec<Vec<&'f StockSpan>> {
         runs.plan_jobs(files, |file| *file, NonZeroUsize::new(jobs).unwrap())
     }
 
     /// The runs that hold the last bytes of the files of each job.
-    fn runs_of_jobs(runs: &ImageRuns, jobs: &[RunJob<'_, StockFileSpan>]) -> Vec<Vec<usize>> {
+    fn runs_of_jobs(runs: &ImageRuns, jobs: &[Vec<&StockSpan>]) -> Vec<Vec<usize>> {
         jobs.iter()
-            .map(|job| {
-                let mut held: Vec<usize> = job
-                    .files
-                    .iter()
-                    .map(|file| runs.run_of(file.last))
-                    .collect();
+            .map(|files| {
+                let mut held: Vec<usize> =
+                    files.iter().map(|file| runs.run_of(file.end())).collect();
                 held.dedup();
                 held
             })
             .collect()
     }
 
+    /// The packed bytes that a job that copies `files` decodes.
+    fn decode_of(runs: &ImageRuns, files: &[&StockSpan]) -> u64 {
+        let mut reached = vec![None; runs.run_count()];
+        for file in files {
+            runs.reach(&mut reached, &(file.start()..file.end() + 1));
+        }
+        runs.packed_decode(&reached)
+    }
+
     /// The vendor read of the draft: files in the first half of run 0 and through runs 3 to 9,
     /// none in runs 1, 2 and 10.
-    fn pong_vendor_files() -> Vec<StockFileSpan> {
+    fn pong_vendor_files() -> Vec<StockSpan> {
         let mut files = vec![span(0, RUN / 2)];
         files.extend((3..10).map(|run| span(run * RUN, (run + 1) * RUN)));
         files
@@ -296,7 +279,7 @@ mod tests {
             runs_of_jobs(&runs, &jobs),
             [vec![0, 3], vec![4, 5], vec![6, 7], vec![8, 9]]
         );
-        let packed: Vec<u64> = jobs.iter().map(|job| job.packed).collect();
+        let packed: Vec<u64> = jobs.iter().map(|files| decode_of(&runs, files)).collect();
         assert_eq!(packed, [336_500_000, 274 * MB, 309 * MB, 394 * MB]);
     }
 
@@ -311,7 +294,7 @@ mod tests {
             runs_of_jobs(&runs, &jobs),
             [[0], [3], [4], [5], [6], [7], [8], [9]]
         );
-        let decoded: u64 = jobs.iter().map(|job| job.packed).sum();
+        let decoded: u64 = jobs.iter().map(|files| decode_of(&runs, files)).sum();
         assert_eq!(
             decoded,
             117_500_000 + (219 + 156 + 118 + 177 + 132 + 215 + 179) * MB
@@ -319,15 +302,15 @@ mod tests {
     }
 
     #[test]
-    fn a_job_starts_at_the_reset_before_the_inode_of_its_first_file_and_counts_that_run() {
+    fn a_job_decodes_the_run_of_the_inode_of_its_first_file_from_its_reset() {
         let runs = runs_of(&PONG_VENDOR_RUNS);
         let inode_in_run_3 = span(3 * RUN + RUN / 2, 4 * RUN + RUN / 4);
         let files = [span(0, RUN), inode_in_run_3];
 
         let jobs = plan(&runs, &files, 2);
 
-        assert_eq!(jobs[1].first_run, 3);
-        assert_eq!(jobs[1].packed, 219 * MB + 39 * MB);
+        assert_eq!(jobs[1], [&files[1]]);
+        assert_eq!(decode_of(&runs, &jobs[1]), 219 * MB + 39 * MB);
     }
 
     #[test]
@@ -341,8 +324,7 @@ mod tests {
 
         let jobs = plan(&runs, &files, 1);
 
-        assert_eq!(jobs[0].files, [&files[1], &files[2], &files[0]]);
-        assert_eq!(jobs[0].first_run, 0);
+        assert_eq!(jobs, [[&files[1], &files[2], &files[0]]]);
     }
 
     #[test]
@@ -356,12 +338,12 @@ mod tests {
 
     #[test]
     fn runs_that_do_not_ascend_or_do_not_cover_the_image_are_refused() {
-        let place = |packed, unpacked| StreamPlace { packed, unpacked };
+        let two_runs = [position(0, 0), position(5, 5)];
 
-        assert!(ImageRuns::new(0..10, vec![place(0, 0), place(5, 5)], place(9, 10)).is_some());
-        assert!(ImageRuns::new(0..10, vec![place(0, 0), place(5, 5)], place(4, 10)).is_none());
-        assert!(ImageRuns::new(2..10, vec![place(0, 3)], place(9, 10)).is_none());
-        assert!(ImageRuns::new(0..11, vec![place(0, 0)], place(9, 10)).is_none());
-        assert!(ImageRuns::new(0..10, Vec::new(), place(9, 10)).is_none());
+        assert!(walked_runs(0..10, &two_runs, &position(9, 10)).is_some());
+        assert!(walked_runs(0..10, &two_runs, &position(4, 10)).is_none());
+        assert!(walked_runs(2..10, &[position(0, 3)], &position(9, 10)).is_none());
+        assert!(walked_runs(0..11, &[position(0, 0)], &position(9, 10)).is_none());
+        assert!(walked_runs(0..10, &[], &position(9, 10)).is_none());
     }
 }

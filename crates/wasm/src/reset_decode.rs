@@ -25,14 +25,16 @@ pub(crate) trait ArchiveDecode {
     ) -> Result<Self::Decoded, ReleaseFilesError>;
 }
 
-/// Where the decode of an image starts, and what is known of the runs from there.
+/// Where the decode of an image starts, with the decoder starts that a walk from there to the
+/// image passed, `None` where the decode reads the chunk headers itself.
 pub(crate) enum DecodeStart {
-    /// The start of the block, from which the decode reads the chunk headers itself.
-    BlockStart,
-    /// The start of the block, with the decoder starts that the walk to the image passed.
-    Walked(WalkedStarts),
+    /// The start of the block.
+    BlockStart { walked: Option<WalkedStarts> },
     /// A reset of the dictionary that the reset search found.
-    Reset(DecoderStart),
+    Reset {
+        start: DecoderStart,
+        walked: Option<WalkedStarts>,
+    },
 }
 
 #[derive(Deserialize, Serialize, Tsify)]
@@ -45,6 +47,8 @@ pub(crate) struct FromBlockStart<W> {
 #[derive(Deserialize, Serialize, Tsify)]
 pub(crate) struct FromReset<W> {
     pub(crate) start: DecoderStart,
+    /// `None` where the decode reads the chunk headers from `start` itself.
+    pub(crate) walked: Option<WalkedStarts>,
     pub(crate) work: W,
 }
 
@@ -62,9 +66,9 @@ where
     type Reply = W::Decoded;
 
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError> {
-        let from = self
-            .walked
-            .map_or(DecodeStart::BlockStart, DecodeStart::Walked);
+        let from = DecodeStart::BlockStart {
+            walked: self.walked,
+        };
         self.work.decode(page, from).await
     }
 }
@@ -77,7 +81,11 @@ where
     type Reply = ResetDecode<W::Decoded>;
 
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError> {
-        reset_decode_of(self.work.decode(page, DecodeStart::Reset(self.start)).await)
+        let from = DecodeStart::Reset {
+            start: self.start,
+            walked: self.walked,
+        };
+        reset_decode_of(self.work.decode(page, from).await)
     }
 }
 

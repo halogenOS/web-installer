@@ -29,6 +29,10 @@ export class ReaderLedger<Worker> {
     this.#limit = limit;
   }
 
+  readersAtOnce(): number {
+    return Math.max(1, this.#lastJobs.size + (this.mayAdd() ? 1 : 0));
+  }
+
   isReader(worker: Worker): boolean {
     return this.#lastJobs.has(worker);
   }
