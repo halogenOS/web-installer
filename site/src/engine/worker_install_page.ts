@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
   FASTBOOT_INTERFACE,
+  isSamePhone,
   PhoneLink,
   PhoneWatch,
   type PhoneId,
@@ -62,13 +63,20 @@ export class WorkerInstallPage extends WorkerStoragePage implements InstallPage 
     try {
       phone = await Promise.race([
         open.watch.returned().then(() => open.phone),
-        this.#ports.phoneChosen(choiceGivenUp.signal),
+        this.#phoneChosenAfterLeaving(open, choiceGivenUp.signal),
       ]);
     } finally {
       choiceGivenUp.abort();
       open.watch.stop();
     }
     return this.openPhone(phone);
+  }
+
+  // The restarting phone stays listed in its old mode until it leaves, so a choice of it before then waits for its return.
+  async #phoneChosenAfterLeaving(open: OpenPhone, choiceGivenUp: AbortSignal): Promise<PhoneId> {
+    const chosen = await this.#ports.phoneChosen(choiceGivenUp);
+    if (isSamePhone(chosen, open.phone) && !open.watch.hasLeft) await open.watch.returned();
+    return chosen;
   }
 
   showPhoneMessage(text: string): void {

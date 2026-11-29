@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import {
   DeviceStep,
   OTHER_PHONE,
@@ -121,6 +122,36 @@ test("a phone chosen again while the page waits is the phone that opens", async 
   await linkOf(await reopened).send(new Uint8Array([3]));
   assert.deepEqual(other.sent.map(({ bytes }) => [...bytes]), [[3]]);
   assert.equal(phone.opened, false);
+});
+
+test("the same phone chosen again before it left waits for its return and opens the phone that came back", async () => {
+  const phone = fastbootPhone();
+  const usb = new UsbSystemDouble([phone]);
+  const { page, choosePhone } = pageOnUsb(usb);
+  linkOf(await openChosenPhone(page));
+  const reopened = page.reopenPhone();
+  await phone.closed();
+  choosePhone(PHONE_ID);
+  await waitForEventLoopTurn();
+  assert.equal(phone.opened, false);
+  usb.unplug(phone);
+  const returned = fastbootPhone();
+  usb.plug(returned);
+  await linkOf(await reopened).send(new Uint8Array([5]));
+  assert.deepEqual(returned.sent.map(({ bytes }) => [...bytes]), [[5]]);
+  assert.deepEqual(phone.sent, []);
+});
+
+test("the same phone chosen again after it left opens at once", async () => {
+  const phone = fastbootPhone();
+  const usb = new UsbSystemDouble([phone]);
+  const { page, choosePhone } = pageOnUsb(usb);
+  linkOf(await openChosenPhone(page));
+  const reopened = page.reopenPhone();
+  await phone.closed();
+  usb.unplug(phone);
+  choosePhone(PHONE_ID);
+  assert.deepEqual(await reopened, { [OpeningKind.Unavailable]: PhoneProblem.NotFound });
 });
 
 test("a message of the phone goes to the page", () => {

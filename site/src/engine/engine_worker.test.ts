@@ -361,6 +361,7 @@ test("a phone chosen for a reopen that the phone ended by coming back by itself 
   const other = fastbootPhone(OTHER_PHONE);
   const usb = new UsbSystemDouble([phone, other]);
   const back = fastbootPhone();
+  const backAgain = fastbootPhone();
   const scope: EngineWorkerScopeDouble = await installWorker(context, usb, {
     install: async (page) => {
       linkOf(await openChosenPhone(page));
@@ -373,6 +374,9 @@ test("a phone chosen for a reopen that the phone ended by coming back by itself 
       const reopenedAgain = page.reopenPhone();
       await waitForEventLoopTurn();
       scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 2 });
+      await waitForEventLoopTurn();
+      usb.unplug(back);
+      usb.plug(backAgain);
       await linkOf(await reopenedAgain).send(new Uint8Array([5]));
       page.report(INSTALLED);
     },
@@ -389,7 +393,8 @@ test("a phone chosen for a reopen that the phone ended by coming back by itself 
     progress(INSTALLED),
   ]);
   assert.deepEqual(other.sent, []);
-  assert.deepEqual(back.sent.map(({ bytes }) => [...bytes]), [[5]]);
+  assert.deepEqual(back.sent, []);
+  assert.deepEqual(backAgain.sent.map(({ bytes }) => [...bytes]), [[5]]);
 });
 
 interface StoredPackage {

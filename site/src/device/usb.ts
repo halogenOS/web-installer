@@ -216,11 +216,14 @@ function idOf(device: UsbDevice): PhoneId {
   };
 }
 
-function hasId(device: UsbDevice, id: PhoneId): boolean {
-  const { vendorId, productId, serialNumber } = idOf(device);
+export function isSamePhone(phone: PhoneId, other: PhoneId): boolean {
   return (
-    vendorId === id.vendorId && productId === id.productId && serialNumber === id.serialNumber
+    phone.vendorId === other.vendorId && phone.productId === other.productId && phone.serialNumber === other.serialNumber
   );
+}
+
+function hasId(device: UsbDevice, id: PhoneId): boolean {
+  return isSamePhone(idOf(device), id);
 }
 
 export interface ChosenPhone {
