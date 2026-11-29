@@ -26,6 +26,7 @@ mod claim_record;
 mod cpu_job;
 mod cpu_job_run;
 mod cpu_page;
+mod engine_memory;
 mod file_digest;
 mod file_fetches;
 mod file_store_records;

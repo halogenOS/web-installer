@@ -11,6 +11,8 @@ export class CpuEngineDouble implements CpuEngineExports {
   readonly loadedEngines: WebAssembly.Module[] = [];
   readonly compressedKinds: ChunkOperationKind[] = [];
   failure: Error | string | undefined;
+  held = 0;
+  room: number | undefined;
   job: (page: CpuPage, job: CpuJob) => Promise<CpuJobOutcome> = () => Promise.reject(new Error("The test does not run a job."));
 
   init = (engine: WebAssembly.Module): Promise<void> => {
@@ -29,15 +31,26 @@ export class CpuEngineDouble implements CpuEngineExports {
     if (this.loadedEngines.length === 0) throw new Error("The engine was called before it was loaded.");
     return this.job(page, job);
   };
+
+  heldMemory = (): number => this.held;
+
+  growMemoryTo = (bytes: number): boolean => {
+    if (this.room !== undefined && bytes > this.room) return false;
+    this.held = Math.max(this.held, bytes);
+    return true;
+  };
 }
 
-export function cpuWorkerPort(context: TestContext, engine: CpuEngineDouble): MessagePort {
+export function cpuWorkerPort(
+  context: TestContext,
+  engine: CpuEngineDouble,
+  scope = new WorkerScopeDouble<never>(),
+): MessagePort {
   const tasks = new MessageChannel();
   const storedFiles = new MessageChannel();
   context.after(() => {
     for (const port of [tasks.port1, tasks.port2, storedFiles.port1, storedFiles.port2]) port.close();
   });
-  const scope = new WorkerScopeDouble<never>();
   runCpuWorker(scope, engine);
   const start: CpuWorkerStart = { tasks: tasks.port1, storedFiles: storedFiles.port1, engine: COMPILED_ENGINE };
   scope.receive(start);

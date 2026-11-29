@@ -26,6 +26,8 @@ export type {
   CpuJob,
   CpuJobOutcome,
   DownloadTarget,
+  growMemoryTo,
+  heldMemory,
   InitOutput,
   install,
   InstallFailure,

@@ -16,6 +16,7 @@ const ENDS: readonly CpuReply["kind"][] = [
   CpuReplyKind.Compressed,
   CpuReplyKind.JobDone,
   CpuReplyKind.Failed,
+  CpuReplyKind.MemoryRefused,
 ];
 
 class EngineWorkerEnd {
@@ -48,12 +49,16 @@ class EngineWorkerEnd {
   }
 }
 
-function workerOnChannel(context: TestContext, engine: CpuEngineDouble): EngineWorkerEnd {
-  return new EngineWorkerEnd(cpuWorkerPort(context, engine));
+function workerOnChannel(
+  context: TestContext,
+  engine: CpuEngineDouble,
+  scope = new WorkerScopeDouble<never>(),
+): EngineWorkerEnd {
+  return new EngineWorkerEnd(cpuWorkerPort(context, engine, scope));
 }
 
 function compress(operation: ChunkOperationKind, bytes: number[]): object {
-  return { kind: CpuTaskKind.Compress, operation, bytes: new Uint8Array(bytes) };
+  return { kind: CpuTaskKind.Compress, operation, bytes: new Uint8Array(bytes), memoryToHold: 0 };
 }
 
 test("each chunk sent on a port comes back compressed by the engine", async (context) => {
@@ -103,6 +108,7 @@ test("a task that the worker cannot read comes back failed, and the engine works
     kind: CpuTaskKind.Compress,
     operation: "deflate",
     bytes: new Uint8Array([1]),
+    memoryToHold: 0,
   });
   assert.ok(reply?.kind === CpuReplyKind.Failed);
   assert.equal(reply.name, "UnreadableMessageError");
@@ -116,9 +122,39 @@ test("a job runs on the engine and comes back with its reply", async (context) =
     jobs.push(job);
     return Promise.resolve({ kind: JobOutcomeKind.Done, reply: "built" });
   };
-  const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "built" }, readBytes: 0 }]);
+  const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB, memoryToHold: 0 });
+  assert.deepEqual(replies, [
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "built" }, readBytes: 0, heldMemory: 0 },
+  ]);
   assert.deepEqual(jobs, [JOB]);
+});
+
+test("a job starts once the engine holds the memory the task asks for, and its reply tells the memory held after it", async (context) => {
+  const engine = new CpuEngineDouble();
+  const heldAtStart: number[] = [];
+  engine.job = () => {
+    heldAtStart.push(engine.held);
+    engine.held = 900;
+    return Promise.resolve({ kind: JobOutcomeKind.Done, reply: undefined });
+  };
+  const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB, memoryToHold: 500 });
+  assert.deepEqual(
+    [heldAtStart, replies],
+    [[500], [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: undefined }, readBytes: 0, heldMemory: 900 }]],
+  );
+});
+
+test("a worker whose engine cannot grow to the memory the task asks for refuses the task without running it, and closes", async (context) => {
+  const engine = new CpuEngineDouble();
+  engine.room = 400;
+  const jobs: object[] = [];
+  engine.job = (_page, job) => {
+    jobs.push(job);
+    return Promise.resolve({ kind: JobOutcomeKind.Done, reply: undefined });
+  };
+  const scope = new WorkerScopeDouble<never>();
+  const replies = await workerOnChannel(context, engine, scope).send({ kind: CpuTaskKind.Job, job: JOB, memoryToHold: 500 });
+  assert.deepEqual([replies, jobs, scope.closed], [[{ kind: CpuReplyKind.MemoryRefused }], [], true]);
 });
 
 test("anything but the ports with the compiled engine sent to the worker makes the worker throw, and the engine is still unloaded", () => {

@@ -85,7 +85,7 @@ function cpuChannels(context: TestContext, count: number, readersOfLastRun?: num
 }
 
 function jobDone(readBytes: number): CpuReply {
-  return { kind: CpuReplyKind.JobDone, reply: DONE, readBytes };
+  return { kind: CpuReplyKind.JobDone, reply: DONE, readBytes, heldMemory: 0 };
 }
 
 function compressed(bytes: number[]): CpuReply {
@@ -109,7 +109,12 @@ test("each worker works on one task at a time, and a task waits for the first wo
   assert.deepEqual(bytesOf(await second.next()), new Uint8Array([2]));
   first.reply(compressed([10]));
   const third = await first.next();
-  assert.deepEqual(third, { kind: CpuTaskKind.Compress, operation: ChunkOperationKind.ReplaceXz, bytes: new Uint8Array([3]) });
+  assert.deepEqual(third, {
+    kind: CpuTaskKind.Compress,
+    operation: ChunkOperationKind.ReplaceXz,
+    bytes: new Uint8Array([3]),
+    memoryToHold: 0,
+  });
   second.reply(compressed([20]));
   first.reply(compressed([30]));
   assert.deepEqual(await Promise.all(results), [new Uint8Array([10]), new Uint8Array([20]), new Uint8Array([30])]);
@@ -144,7 +149,7 @@ test("a job settles with the reply of its worker, and the progress it sent befor
   const [worker] = workers;
   assert.ok(worker !== undefined);
   const run = ports.run(JOB, JobWorkers.Any, new AbortController().signal);
-  assert.deepEqual(await worker.next(), { kind: CpuTaskKind.Job, job: JOB });
+  assert.deepEqual(await worker.next(), { kind: CpuTaskKind.Job, job: JOB, memoryToHold: 0 });
   const progress: Progress = { stage: Stage.ReadingStockFiles, partition: "vendor", done: 3, total: 6 };
   worker.reply({ kind: CpuReplyKind.Report, progress });
   worker.reply(jobDone(0));
@@ -280,4 +285,47 @@ test("a reader job whose reader cannot be recorded fails with the refusal, and t
   worker.reply(jobDone(1));
   await read;
   assert.deepEqual([worker.received, record.recorded], [1, [1]]);
+});
+
+function memoryToHoldOf(task: CpuTask): number {
+  return task.memoryToHold;
+}
+
+test("a worker that joins the readers first grows to the most memory that a reader held after a job", async (context) => {
+  const { ports, workers, clock } = cpuChannels(context, 2);
+  const [first, second] = workers;
+  assert.ok(first !== undefined && second !== undefined);
+  const read = readerJob(ports);
+  assert.equal(memoryToHoldOf(await first.next()), 0);
+  clock.now = 10;
+  first.reply({ kind: CpuReplyKind.JobDone, reply: DONE, readBytes: 100, heldMemory: 500 });
+  await read;
+  const reads = [readerJob(ports), readerJob(ports)];
+  assert.deepEqual([memoryToHoldOf(await first.next()), memoryToHoldOf(await second.next())], [0, 500]);
+  first.reply(jobDone(100));
+  second.reply(jobDone(100));
+  await Promise.all(reads);
+});
+
+test("a worker that cannot grow to the memory of the readers leaves, its job goes to a reader, and no more readers join", async (context) => {
+  const { ports, workers, record, clock } = cpuChannels(context, 3);
+  const [first, second, third] = workers;
+  assert.ok(first !== undefined && second !== undefined && third !== undefined);
+  const read = readerJob(ports);
+  await first.next();
+  clock.now = 10;
+  first.reply({ kind: CpuReplyKind.JobDone, reply: DONE, readBytes: 100, heldMemory: 500 });
+  await read;
+  const reads = [readerJob(ports), readerJob(ports)];
+  await first.next();
+  await second.next();
+  second.reply({ kind: CpuReplyKind.MemoryRefused });
+  first.reply(jobDone(100));
+  await first.next();
+  first.reply(jobDone(100));
+  await Promise.all(reads);
+  assert.deepEqual(
+    [first.received, second.received, third.received, ports.count(), record.recorded],
+    [3, 1, 0, 2, [1, 2, 1]],
+  );
 });

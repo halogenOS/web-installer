@@ -9,9 +9,11 @@ export const CpuTaskKind = {
   Job: "job",
 } as const;
 
-export type CpuTask =
+export type CpuWork =
   | { kind: typeof CpuTaskKind.Compress; operation: ChunkOperationKind; bytes: Uint8Array }
   | { kind: typeof CpuTaskKind.Job; job: CpuJob };
+
+export type CpuTask = CpuWork & { memoryToHold: number };
 
 const OPERATIONS: readonly unknown[] = Object.values(ChunkOperationKind);
 
@@ -52,13 +54,18 @@ function isJobOutcome(value: unknown): value is CpuJobOutcome {
   }
 }
 
+function isByteCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function readCpuTask(data: unknown): CpuTask | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, operation, bytes, job } = data;
+  const { kind, operation, bytes, job, memoryToHold } = data;
+  if (!isByteCount(memoryToHold)) return undefined;
   if (kind === CpuTaskKind.Compress && isChunkOperationKind(operation) && bytes instanceof Uint8Array) {
-    return { kind, operation, bytes };
+    return { kind, operation, bytes, memoryToHold };
   }
-  if (kind === CpuTaskKind.Job && isCpuJob(job)) return { kind, job };
+  if (kind === CpuTaskKind.Job && isCpuJob(job)) return { kind, job, memoryToHold };
   return undefined;
 }
 
@@ -66,27 +73,31 @@ export const CpuReplyKind = {
   Compressed: "compressed",
   JobDone: "job_done",
   Failed: "failed",
+  MemoryRefused: "memory_refused",
   Report: "report",
 } as const;
 
 export type CpuReply =
   | { kind: typeof CpuReplyKind.Compressed; bytes: Uint8Array }
-  | { kind: typeof CpuReplyKind.JobDone; reply: CpuJobOutcome; readBytes: number }
+  | { kind: typeof CpuReplyKind.JobDone; reply: CpuJobOutcome; readBytes: number; heldMemory: number }
   | { kind: typeof CpuReplyKind.Failed; name: string; message: string }
+  | { kind: typeof CpuReplyKind.MemoryRefused }
   | { kind: typeof CpuReplyKind.Report; progress: Progress };
 
 export function readCpuReply(data: unknown): CpuReply | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, bytes, reply, readBytes, name, message, progress } = data;
+  const { kind, bytes, reply, readBytes, heldMemory, name, message, progress } = data;
   switch (kind) {
     case CpuReplyKind.Compressed:
       return bytes instanceof Uint8Array ? { kind, bytes } : undefined;
     case CpuReplyKind.JobDone:
-      return isJobOutcome(reply) && typeof readBytes === "number" && Number.isSafeInteger(readBytes)
-        ? { kind, reply, readBytes }
+      return isJobOutcome(reply) && isByteCount(readBytes) && isByteCount(heldMemory)
+        ? { kind, reply, readBytes, heldMemory }
         : undefined;
     case CpuReplyKind.Failed:
       return typeof name === "string" && typeof message === "string" ? { kind, name, message } : undefined;
+    case CpuReplyKind.MemoryRefused:
+      return { kind };
     case CpuReplyKind.Report:
       return isProgress(progress) ? { kind, progress } : undefined;
     default:
@@ -94,4 +105,4 @@ export function readCpuReply(data: unknown): CpuReply | undefined {
   }
 }
 
-export type TaskEnd = Exclude<CpuReply, { kind: typeof CpuReplyKind.Report }>;
+export type TaskEnd = Exclude<CpuReply, { kind: typeof CpuReplyKind.Report | typeof CpuReplyKind.MemoryRefused }>;

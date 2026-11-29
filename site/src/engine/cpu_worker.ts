@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { StoredFileClient } from "../store/stored_file_client.ts";
-import type { compressChunk, CpuPage, PageFile, PageSink, Progress, runCpuJob } from "../wasm/contract.ts";
+import type {
+  compressChunk,
+  CpuPage,
+  growMemoryTo,
+  heldMemory,
+  PageFile,
+  PageSink,
+  Progress,
+  runCpuJob,
+} from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
 import { loadOnce, type InitEngine, type LoadEngine } from "./load_once.ts";
 import { UnreadableMessageError, isRecord } from "./messages.ts";
@@ -12,10 +21,13 @@ export interface CpuEngineExports {
   init: InitEngine;
   compressChunk: typeof compressChunk;
   runCpuJob: typeof runCpuJob;
+  heldMemory: typeof heldMemory;
+  growMemoryTo: typeof growMemoryTo;
 }
 
 export interface CpuWorkerScope {
   onmessage: ((event: MessageEvent<unknown>) => void) | null;
+  close(): void;
 }
 
 export interface CpuWorkerStart {
@@ -107,6 +119,7 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
       throw new UnreadableMessageError("The engine worker sent a message that the processor worker cannot read.");
     }
     await loadEngine();
+    if (!engine.growMemoryTo(task.memoryToHold)) return { reply: { kind: CpuReplyKind.MemoryRefused }, transfer: [] };
     switch (task.kind) {
       case CpuTaskKind.Compress: {
         const bytes = engine.compressChunk(task.operation, task.bytes);
@@ -115,7 +128,10 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
       case CpuTaskKind.Job: {
         const page = new WorkerCpuPage(port, storedFiles);
         const reply = await engine.runCpuJob(page, task.job);
-        return { reply: { kind: CpuReplyKind.JobDone, reply, readBytes: page.readBytes() }, transfer: [] };
+        return {
+          reply: { kind: CpuReplyKind.JobDone, reply, readBytes: page.readBytes(), heldMemory: engine.heldMemory() },
+          transfer: [],
+        };
       }
     }
   }
@@ -125,6 +141,7 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
       perform(event.data, port, storedFiles, loadEngine).then(
         ({ reply, transfer }) => {
           port.postMessage(reply, transfer);
+          if (reply.kind === CpuReplyKind.MemoryRefused) scope.close();
         },
         (cause: unknown) => {
           const reply: CpuReply = { kind: CpuReplyKind.Failed, ...reportOf(cause) };

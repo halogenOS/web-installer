@@ -16,7 +16,7 @@ test("the first reader joins at once, and the next one only after the newest end
   assert.ok(ledger.mayAdd());
   ledger.add("first", 0);
   assert.ok(!ledger.mayAdd());
-  ledger.jobEnded("first", 100, 0, 10);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
   assert.ok(ledger.mayAdd());
   assert.deepEqual([ledger.isReader("first"), ledger.isReader("second"), ledger.readers()], [true, false, 1]);
 });
@@ -24,15 +24,15 @@ test("the first reader joins at once, and the next one only after the newest end
 test("readers join while each newest one raises the packed bytes per second of all readers", () => {
   const ledger = new ReaderLedger<string>(4);
   ledger.add("first", 0);
-  ledger.jobEnded("first", 100, 0, 10);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
   ledger.add("second", 10);
-  ledger.jobEnded("second", 90, 10, 20);
-  ledger.jobEnded("first", 90, 10, 20);
+  ledger.jobEnded("second", { packedBytes: 90, started: 10, ended: 20, heldMemory: 0 });
+  ledger.jobEnded("first", { packedBytes: 90, started: 10, ended: 20, heldMemory: 0 });
   assert.ok(ledger.mayAdd());
   ledger.add("third", 20);
-  ledger.jobEnded("first", 40, 20, 30);
-  ledger.jobEnded("second", 40, 20, 30);
-  ledger.jobEnded("third", 10, 20, 30);
+  ledger.jobEnded("first", { packedBytes: 40, started: 20, ended: 30, heldMemory: 0 });
+  ledger.jobEnded("second", { packedBytes: 40, started: 20, ended: 30, heldMemory: 0 });
+  ledger.jobEnded("third", { packedBytes: 10, started: 20, ended: 30, heldMemory: 0 });
   assert.ok(!ledger.mayAdd());
   assert.equal(ledger.readers(), 3);
 });
@@ -40,38 +40,48 @@ test("readers join while each newest one raises the packed bytes per second of a
 test("the rate of all readers counts only jobs that started after the newest reader joined", () => {
   const ledger = new ReaderLedger<string>(4);
   ledger.add("first", 0);
-  ledger.jobEnded("first", 100, 0, 10);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
   ledger.add("second", 15);
-  ledger.jobEnded("first", 100, 10, 20);
-  ledger.jobEnded("second", 10, 15, 25);
+  ledger.jobEnded("first", { packedBytes: 100, started: 10, ended: 20, heldMemory: 0 });
+  ledger.jobEnded("second", { packedBytes: 10, started: 15, ended: 25, heldMemory: 0 });
   assert.ok(!ledger.mayAdd());
-  ledger.jobEnded("first", 100, 20, 30);
+  ledger.jobEnded("first", { packedBytes: 100, started: 20, ended: 30, heldMemory: 0 });
   assert.ok(ledger.mayAdd());
 });
 
 test("no more readers join after a newest one that left the packed bytes per second as they were", () => {
   const ledger = new ReaderLedger<string>(4);
   ledger.add("first", 0);
-  ledger.jobEnded("first", 100, 0, 10);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
   ledger.add("second", 10);
-  ledger.jobEnded("first", 50, 10, 20);
-  ledger.jobEnded("second", 50, 10, 20);
+  ledger.jobEnded("first", { packedBytes: 50, started: 10, ended: 20, heldMemory: 0 });
+  ledger.jobEnded("second", { packedBytes: 50, started: 10, ended: 20, heldMemory: 0 });
   assert.ok(!ledger.mayAdd());
 });
 
 test("a reader whose memory grow failed leaves, and no more readers join", () => {
   const ledger = new ReaderLedger<string>(4);
   ledger.add("first", 0);
-  ledger.jobEnded("first", 100, 0, 10);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
   ledger.add("second", 10);
   ledger.growFailed("second");
-  ledger.jobEnded("first", 100, 10, 20);
+  ledger.jobEnded("first", { packedBytes: 100, started: 10, ended: 20, heldMemory: 0 });
   assert.deepEqual([ledger.isReader("second"), ledger.readers(), ledger.mayAdd()], [false, 1, false]);
 });
 
 test("no more readers join than the limit", () => {
   const ledger = new ReaderLedger<string>(1);
   ledger.add("first", 0);
-  ledger.jobEnded("first", 100, 0, 10);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 0 });
   assert.ok(!ledger.mayAdd());
+});
+
+test("a joining reader grows to the most memory that a reader held after a job", () => {
+  const ledger = new ReaderLedger<string>(4);
+  assert.equal(ledger.largestReaderMemory(), 0);
+  ledger.add("first", 0);
+  ledger.jobEnded("first", { packedBytes: 100, started: 0, ended: 10, heldMemory: 500 });
+  ledger.add("second", 10);
+  ledger.jobEnded("second", { packedBytes: 100, started: 10, ended: 20, heldMemory: 300 });
+  assert.equal(ledger.largestReaderMemory(), 500);
 });

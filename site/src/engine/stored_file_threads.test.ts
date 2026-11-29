@@ -57,7 +57,7 @@ function runCopy(tasks: MessagePort, job: StoredFileCopy): Promise<(CpuReply | u
       if (reply?.kind !== CpuReplyKind.Report) resolve(replies);
     };
   });
-  tasks.postMessage({ kind: CpuTaskKind.Job, job: { [CpuJobKind.BuildImage]: job } });
+  tasks.postMessage({ kind: CpuTaskKind.Job, job: { [CpuJobKind.BuildImage]: job }, memoryToHold: 0 });
   return failWhenIdle(replied);
 }
 
@@ -79,8 +79,8 @@ test("processor workers on threads of their own read and write stored files at t
   assert.deepEqual(
     [vendor, odm],
     [
-      [building("vendor.img", 4), { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "4 3 2 1" }, readBytes: 4 }],
-      [building("odm.img", 3), { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "3 2 1" }, readBytes: 3 }],
+      [building("vendor.img", 4), { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "4 3 2 1" }, readBytes: 4, heldMemory: 0 }],
+      [building("odm.img", 3), { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "3 2 1" }, readBytes: 3, heldMemory: 0 }],
     ],
   );
   assert.deepEqual(

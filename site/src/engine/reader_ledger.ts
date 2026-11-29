@@ -5,6 +5,13 @@ export function readerLimit(workers: number, unendedRunReaders: number | undefin
   return unendedRunReaders === undefined ? workers : Math.max(1, Math.min(workers, unendedRunReaders - 1));
 }
 
+export interface ReaderJobEnd {
+  packedBytes: number;
+  started: number;
+  ended: number;
+  heldMemory: number;
+}
+
 interface ReaderJob {
   packedBytesPerMillisecond: number;
   started: number;
@@ -16,6 +23,7 @@ export class ReaderLedger<Worker> {
   #unmeasuredNewestJoined: number | undefined;
   #rateBeforeNewest = 0;
   #grows = true;
+  #largestReaderMemory = 0;
 
   constructor(limit: number) {
     this.#limit = limit;
@@ -29,6 +37,10 @@ export class ReaderLedger<Worker> {
     return this.#lastJobs.size;
   }
 
+  largestReaderMemory(): number {
+    return this.#largestReaderMemory;
+  }
+
   mayAdd(): boolean {
     return this.#grows && this.#unmeasuredNewestJoined === undefined && this.#lastJobs.size < this.#limit;
   }
@@ -38,7 +50,8 @@ export class ReaderLedger<Worker> {
     this.#unmeasuredNewestJoined = at;
   }
 
-  jobEnded(worker: Worker, packedBytes: number, started: number, ended: number): void {
+  jobEnded(worker: Worker, { packedBytes, started, ended, heldMemory }: ReaderJobEnd): void {
+    this.#largestReaderMemory = Math.max(this.#largestReaderMemory, heldMemory);
     this.#lastJobs.set(worker, { packedBytesPerMillisecond: packedBytes / (ended - started), started });
     if (this.#unmeasuredNewestJoined === undefined) return;
     const rate = this.#rateOfJobsStartedSince(this.#unmeasuredNewestJoined);

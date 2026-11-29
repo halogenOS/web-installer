@@ -34,7 +34,12 @@ engine.job = (page, job) => {
   return Promise.resolve({ kind: JobOutcomeKind.Done, reply: bytes.join(" ") });
 };
 
-const scope: CpuWorkerScope = { onmessage: null };
+const scope: CpuWorkerScope = {
+  onmessage: null,
+  close: () => {
+    parentPort?.close();
+  },
+};
 runCpuWorker(scope, engine);
 parentPort?.on("message", (data: unknown) => {
   scope.onmessage?.(new MessageEvent("message", { data }));

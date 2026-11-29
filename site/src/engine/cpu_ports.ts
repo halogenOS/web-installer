@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { JobWorkers, type ChunkOperationKind } from "../wasm/contract_constants.ts";
 import type { CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
-import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuTask, type TaskEnd } from "./cpu_messages.ts";
+import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuTask, type CpuWork, type TaskEnd } from "./cpu_messages.ts";
 import { ReaderLedger, readerLimit } from "./reader_ledger.ts";
 import { errorOf, reportOf } from "./reported_error.ts";
 
@@ -12,7 +12,7 @@ export interface ReaderRecord {
 }
 
 interface WaitingTask {
-  task: CpuTask;
+  work: CpuWork;
   transfer: Transferable[];
   workers: JobWorkers;
   end: (end: TaskEnd) => void;
@@ -41,7 +41,7 @@ function failureOf(end: TaskEnd): Error {
 }
 
 export class CpuPorts {
-  readonly #ports: readonly MessagePort[];
+  readonly #ports: MessagePort[];
   readonly #waiting: WaitingTask[] = [];
   readonly #running = new Map<MessagePort, RunningTask>();
   readonly #readers: ReaderLedger<MessagePort>;
@@ -54,7 +54,7 @@ export class CpuPorts {
     record: ReaderRecord,
     clock: () => number,
   ) {
-    this.#ports = ports;
+    this.#ports = [...ports];
     this.#readers = new ReaderLedger(readerLimit(ports.length, record.readersOfLastRun));
     this.#record = record;
     this.#clock = clock;
@@ -68,6 +68,9 @@ export class CpuPorts {
         switch (reply.kind) {
           case CpuReplyKind.Report:
             if (this.#running.get(port)?.waiting.signal?.aborted !== true) report(reply.progress);
+            break;
+          case CpuReplyKind.MemoryRefused:
+            this.#dropWorkerThatRefusedMemory(port);
             break;
           case CpuReplyKind.Compressed:
           case CpuReplyKind.JobDone:
@@ -85,7 +88,7 @@ export class CpuPorts {
   compress(operation: ChunkOperationKind, bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
       this.#start({
-        task: { kind: CpuTaskKind.Compress, operation, bytes },
+        work: { kind: CpuTaskKind.Compress, operation, bytes },
         transfer: [bytes.buffer],
         workers: JobWorkers.Any,
         end: (end) => {
@@ -106,7 +109,7 @@ export class CpuPorts {
         reject(signal.reason);
       };
       const waiting: WaitingTask = {
-        task: { kind: CpuTaskKind.Job, job },
+        work: { kind: CpuTaskKind.Job, job },
         transfer: [],
         workers,
         end: (end) => {
@@ -135,10 +138,39 @@ export class CpuPorts {
     const running = this.#running.get(port);
     this.#running.delete(port);
     if (running?.waiting.workers === JobWorkers.Readers && end.kind === CpuReplyKind.JobDone) {
-      this.#readers.jobEnded(port, end.readBytes, running.started, this.#clock());
+      this.#readers.jobEnded(port, {
+        packedBytes: end.readBytes,
+        started: running.started,
+        ended: this.#clock(),
+        heldMemory: end.heldMemory,
+      });
     }
     running?.waiting.end(end);
     this.#handOverWaiting();
+  }
+
+  #dropWorkerThatRefusedMemory(port: MessagePort): void {
+    const running = this.#running.get(port);
+    this.#running.delete(port);
+    this.#ports.splice(this.#ports.indexOf(port), 1);
+    port.onmessage = null;
+    port.close();
+    this.#readers.growFailed(port);
+    if (running !== undefined && running.waiting.signal?.aborted !== true) {
+      if (this.#recordReaders(this.#readers.readers(), running.waiting)) this.#waiting.unshift(running.waiting);
+    }
+    this.#handOverWaiting();
+  }
+
+  #recordReaders(readers: number, waiting: WaitingTask): boolean {
+    try {
+      this.#record.recordReaders(readers);
+      return true;
+    } catch (cause) {
+      if (!(cause instanceof DOMException)) throw cause;
+      waiting.end({ kind: CpuReplyKind.Failed, ...reportOf(cause) });
+      return false;
+    }
   }
 
   #handOverWaiting(): void {
@@ -162,17 +194,14 @@ export class CpuPorts {
   #handOver(port: MessagePort, waiting: WaitingTask): void {
     this.#dropWaiting(waiting);
     const started = this.#clock();
+    let memoryToHold = 0;
     if (waiting.workers === JobWorkers.Readers && !this.#readers.isReader(port)) {
-      try {
-        this.#record.recordReaders(this.#readers.readers() + 1);
-      } catch (cause) {
-        if (!(cause instanceof DOMException)) throw cause;
-        waiting.end({ kind: CpuReplyKind.Failed, ...reportOf(cause) });
-        return;
-      }
+      if (!this.#recordReaders(this.#readers.readers() + 1, waiting)) return;
       this.#readers.add(port, started);
+      memoryToHold = this.#readers.largestReaderMemory();
     }
     this.#running.set(port, { waiting, started });
-    port.postMessage(waiting.task, waiting.transfer);
+    const task: CpuTask = { ...waiting.work, memoryToHold };
+    port.postMessage(task, waiting.transfer);
   }
 }
