@@ -44,7 +44,7 @@ const erasesForOtherSystems = computed(
     <template v-if="saved !== undefined">
       <p class="text-[1.0625rem]">
         Restart your phone into the recovery of this release, then send the zip with
-        <span class="font-mono text-code">adb sideload</span>.
+        <span class="font-mono text-code whitespace-nowrap">adb sideload</span>.
       </p>
       <p v-if="erasesForOtherSystems" class="text-[1.0625rem]">
         If your phone runs another system, format the data in the recovery before you send the zip.

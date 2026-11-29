@@ -24,7 +24,7 @@ const hosts = computed(() => hostsOfFetches(props.release.fetches));
   <section class="grid gap-[0.9rem]" aria-labelledby="hosts-title">
     <h2 id="hosts-title" class="font-semibold">Where the files come from</h2>
     <p class="text-on-surface-secondary">
-      For <span class="font-mono text-code">{{ release.build }}</span>, the page downloads from these hosts:
+      For <span class="font-mono text-code wrap-anywhere">{{ release.build }}</span>, the page downloads from these hosts:
     </p>
     <dl class="grid gap-2">
       <div

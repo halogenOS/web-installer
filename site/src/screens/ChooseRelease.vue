@@ -27,10 +27,12 @@ const emit = defineEmits<{ saveZip: []; flash: []; sideload: []; reload: []; del
 
 const unlistedReleaseNotice = (tag: string): string =>
   `No release to install matches ${tag}. Choose a release from the list below.`;
+
+const FULL_PANEL_HEIGHT = "rail:h-dvh";
 </script>
 
 <template>
-  <ScreenFrame title="Choose a release">
+  <ScreenFrame :class="FULL_PANEL_HEIGHT" title="Choose a release">
     <WaitingNote v-if="listing === undefined">
       <span>Loading releases</span>
       <span v-if="retries !== undefined" class="text-sm text-on-surface-secondary">
@@ -68,8 +70,8 @@ const unlistedReleaseNotice = (tag: string): string =>
             :value="release"
           >
           <span
-            class="row-span-2 grid size-5 place-items-center rounded-[5px] border-[1.5px] border-on-surface-secondary
-                   group-has-checked:border-accent after:size-2.5 after:scale-0 after:rounded-[2px] after:bg-accent
+            class="row-span-2 grid size-5 place-items-center rounded-full border-[1.5px] border-on-surface-secondary
+                   group-has-checked:border-accent after:size-2.5 after:scale-0 after:rounded-full after:bg-accent
                    after:transition-transform after:duration-150 group-has-checked:after:scale-100"
             aria-hidden="true"
           />

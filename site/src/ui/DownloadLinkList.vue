@@ -25,11 +25,11 @@ function hostOf(address: string): string {
     <li
       v-for="{ file, row } in rows"
       :key="file.address"
-      class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-[0.9rem] py-[0.55rem] pr-[0.55rem] pl-[0.95rem]
+      class="flex flex-wrap items-center justify-end gap-x-[0.9rem] py-[0.55rem] pr-[0.55rem] pl-[0.95rem]
              transition-colors duration-150"
       :class="{ 'bg-accent/10': row.kind === AwaitedFileStateKind.Chosen }"
     >
-      <div class="grid min-w-0 gap-[0.15rem]">
+      <div class="grid min-w-0 grow gap-[0.15rem]">
         <span class="font-mono text-code wrap-anywhere">{{ file.file_name }}</span>
         <span class="text-[0.8125rem] text-on-surface-secondary">
           {{ file.shown_size }} · {{ hostOf(file.address) }}
