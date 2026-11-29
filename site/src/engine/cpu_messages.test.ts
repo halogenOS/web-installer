@@ -35,10 +35,11 @@ test("a task is read only with a known kind and the fields of that kind", () => 
 test("a reply of a processor worker is read with the fields of its kind", () => {
   const replies = [
     { kind: CpuReplyKind.Compressed, bytes: new Uint8Array([9]) },
-    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null }, readBytes: 4096 },
     {
       kind: CpuReplyKind.JobDone,
       reply: { kind: JobOutcomeKind.Refused, failure: { cause: "The disk is full.", next_step: { kind: NextStepKind.FreeStorage }, read_fault: ReadFault.Other } },
+      readBytes: 0,
     },
     { kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is too large." },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, partition: "vendor", done: 1, total: 4 } },
@@ -53,6 +54,8 @@ test("a reply without the fields of its kind is not read", () => {
     { kind: CpuReplyKind.JobDone, reply: { reply: null } },
     { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done } },
     { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Refused } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null } },
+    { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null }, readBytes: 1.5 },
     { kind: CpuReplyKind.Failed, name: "RangeError" },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, done: 1, total: 4 } },
     { kind: "half_done", bytes: new Uint8Array([9]) },

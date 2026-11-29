@@ -32,21 +32,52 @@ export function readCpuWorkerStart(data: unknown): CpuWorkerStart | undefined {
     : undefined;
 }
 
+class CountedReads implements PageFile {
+  readonly #file: PageFile;
+  readonly #counted: (bytes: number) => void;
+
+  constructor(file: PageFile, counted: (bytes: number) => void) {
+    this.#file = file;
+    this.#counted = counted;
+  }
+
+  size(): number {
+    return this.#file.size();
+  }
+
+  read(offset: number, length: number): Uint8Array {
+    const bytes = this.#file.read(offset, length);
+    this.#counted(bytes.length);
+    return bytes;
+  }
+}
+
 class WorkerCpuPage implements CpuPage {
   readonly #port: MessagePort;
   readonly #storedFiles: StoredFileClient;
+  #readBytes = 0;
 
   constructor(port: MessagePort, storedFiles: StoredFileClient) {
     this.#port = port;
     this.#storedFiles = storedFiles;
   }
 
+  readBytes(): number {
+    return this.#readBytes;
+  }
+
   readFile(file: File): PageFile {
-    return new PickedFile(file);
+    return this.#counted(new PickedFile(file));
   }
 
   file(name: string): PageFile {
-    return this.#storedFiles.file(name);
+    return this.#counted(this.#storedFiles.file(name));
+  }
+
+  #counted(file: PageFile): PageFile {
+    return new CountedReads(file, (bytes) => {
+      this.#readBytes += bytes;
+    });
   }
 
   fileFrom(name: string, offset: number): PageSink {
@@ -82,8 +113,9 @@ export function runCpuWorker(scope: CpuWorkerScope, engine: CpuEngineExports): v
         return { reply: { kind: CpuReplyKind.Compressed, bytes }, transfer: [bytes.buffer] };
       }
       case CpuTaskKind.Job: {
-        const reply = await engine.runCpuJob(new WorkerCpuPage(port, storedFiles), task.job);
-        return { reply: { kind: CpuReplyKind.JobDone, reply }, transfer: [] };
+        const page = new WorkerCpuPage(port, storedFiles);
+        const reply = await engine.runCpuJob(page, task.job);
+        return { reply: { kind: CpuReplyKind.JobDone, reply, readBytes: page.readBytes() }, transfer: [] };
       }
     }
   }

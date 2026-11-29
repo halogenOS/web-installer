@@ -229,6 +229,22 @@ class FileDouble implements FileSystemFileHandle {
 
 type EntryDouble = DirectoryDouble | FileDouble;
 
+export const EntryOperation = {
+  GetFileHandle: "getFileHandle",
+  RemoveEntry: "removeEntry",
+} as const;
+export type EntryOperation = (typeof EntryOperation)[keyof typeof EntryOperation];
+
+interface OperationHold {
+  reach: () => void;
+  released: Promise<void>;
+}
+
+export interface HeldOperation {
+  whenReached(): Promise<void>;
+  release(): void;
+}
+
 class DirectoryDouble implements FileSystemDirectoryHandle {
   readonly kind = "directory";
   readonly name: string;
@@ -250,12 +266,14 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
   }
 
   async getFileHandle(name: string, options?: FileSystemGetFileOptions): Promise<FileSystemFileHandle> {
+    await this.#files.waitWhileHeld(EntryOperation.GetFileHandle, name);
     return this.#child(name, options?.create, FileDouble, () => new FileDouble(name, this.#files));
   }
 
   // The standard leaves the refusal of a file with an open access handle to the file system. Chromium refuses it with
   // NoModificationAllowedError.
   async removeEntry(name: string, options?: FileSystemRemoveOptions): Promise<void> {
+    await this.#files.waitWhileHeld(EntryOperation.RemoveEntry, name);
     const entry = this.#entries.get(name);
     if (this.#removed || entry === undefined) throw refusal(FileSystemRefusal.NotFound, `${name} does not exist.`);
     if (entry instanceof DirectoryDouble && entry.#entries.size > 0 && options?.recursive !== true) {
@@ -348,6 +366,10 @@ export class OriginPrivateFiles {
   persistRequests = 0;
   readonly #directory: DirectoryDouble;
   readonly #quota: number;
+  readonly #holds: Record<EntryOperation, Map<string, OperationHold>> = {
+    [EntryOperation.GetFileHandle]: new Map(),
+    [EntryOperation.RemoveEntry]: new Map(),
+  };
 
   constructor(quota: number) {
     this.#quota = quota;
@@ -357,6 +379,28 @@ export class OriginPrivateFiles {
 
   room(): number {
     return this.#quota - this.#directory.size();
+  }
+
+  // The next such operation on an entry of that name, in any folder, waits until the test releases it.
+  hold(operation: EntryOperation, name: string): HeldOperation {
+    let reach: () => void = () => undefined;
+    const reached = new Promise<void>((resolve) => {
+      reach = resolve;
+    });
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#holds[operation].set(name, { reach, released });
+    return { whenReached: () => failWhenIdle(reached), release };
+  }
+
+  async waitWhileHeld(operation: EntryOperation, name: string): Promise<void> {
+    const hold = this.#holds[operation].get(name);
+    if (hold === undefined) return;
+    this.#holds[operation].delete(name);
+    hold.reach();
+    await hold.released;
   }
 }
 

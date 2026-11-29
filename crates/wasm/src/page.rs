@@ -16,6 +16,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::carrier::Carrier;
+use crate::cpu_job::JobWorkers;
 use crate::cpu_job_run::{AbortController, CpuJobRun};
 use crate::file_digest::FileDigest;
 use crate::host::{HostFailure, page_number};
@@ -87,7 +88,12 @@ extern "C" {
     fn read_file(this: &StoragePage, file: &JsValue) -> Result<JsValue, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = runOnCpu)]
-    fn run_on_cpu(this: &StoragePage, job: JsValue, signal: JsValue) -> Result<Promise, JsValue>;
+    fn run_on_cpu(
+        this: &StoragePage,
+        job: JsValue,
+        workers: JsValue,
+        signal: JsValue,
+    ) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = canReadByRange)]
     fn can_read_by_range(this: &StoragePage, address: &str) -> Result<Promise, JsValue>;
@@ -348,9 +354,15 @@ impl Storage {
         HostSource::opened(self.0.read_file(file))
     }
 
-    pub(crate) fn start_cpu_job(&self, job: JsValue) -> Result<CpuJobRun, HostFailure> {
+    pub(crate) fn start_cpu_job(
+        &self,
+        job: JsValue,
+        workers: JobWorkers,
+    ) -> Result<CpuJobRun, HostFailure> {
+        let workers =
+            serde_wasm_bindgen::to_value(&workers).expect("serde writes a unit variant as text");
         let abort = AbortController::new();
-        let outcome = self.0.run_on_cpu(job, abort.signal())?;
+        let outcome = self.0.run_on_cpu(job, workers, abort.signal())?;
         Ok(CpuJobRun::new(outcome, abort))
     }
 

@@ -15,6 +15,7 @@ import {
 } from "../browser_doubles/web_requests.ts";
 import type { FileDigest, PauseBeforeRetry, RangeArrival } from "../wasm/contract.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
+import { ReaderRecordDouble } from "../engine_doubles/reader_record_double.ts";
 import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { WorkerStoragePage } from "./worker_storage_page.ts";
@@ -86,6 +87,7 @@ function pageOnHost(context: TestContext, reply: Reply): StoragePageOnHost {
     pauseBeforeRetry: PAUSE_ON_LOST_CONNECTION,
     post: (message) => posted.push(message),
     cpuPorts: [],
+    readerRecord: new ReaderRecordDouble(),
     storedFiles: servedStoredFiles(),
   });
   return { page, sent, posted };

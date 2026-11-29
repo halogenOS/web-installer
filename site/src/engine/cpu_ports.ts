@@ -1,15 +1,27 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import type { ChunkOperationKind } from "../wasm/contract_constants.ts";
+import { JobWorkers, type ChunkOperationKind } from "../wasm/contract_constants.ts";
 import type { CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuReply, type CpuTask, type TaskEnd } from "./cpu_messages.ts";
-import { errorOf } from "./reported_error.ts";
+import { ReaderLedger, readerLimit } from "./reader_ledger.ts";
+import { errorOf, reportOf } from "./reported_error.ts";
+
+export interface ReaderRecord {
+  readonly readersOfLastRun: number | undefined;
+  recordReaders(readers: number): void;
+}
 
 interface WaitingTask {
   task: CpuTask;
   transfer: Transferable[];
+  workers: JobWorkers;
   end: (end: TaskEnd) => void;
   signal: AbortSignal | undefined;
+}
+
+interface RunningTask {
+  waiting: WaitingTask;
+  started: number;
 }
 
 const UNREADABLE_REPLY: TaskEnd = {
@@ -31,10 +43,21 @@ function failureOf(end: TaskEnd): Error {
 export class CpuPorts {
   readonly #ports: readonly MessagePort[];
   readonly #waiting: WaitingTask[] = [];
-  readonly #running = new Map<MessagePort, WaitingTask>();
+  readonly #running = new Map<MessagePort, RunningTask>();
+  readonly #readers: ReaderLedger<MessagePort>;
+  readonly #record: ReaderRecord;
+  readonly #clock: () => number;
 
-  constructor(ports: readonly MessagePort[], report: (progress: Progress) => void) {
+  constructor(
+    ports: readonly MessagePort[],
+    report: (progress: Progress) => void,
+    record: ReaderRecord,
+    clock: () => number,
+  ) {
     this.#ports = ports;
+    this.#readers = new ReaderLedger(readerLimit(ports.length, record.readersOfLastRun));
+    this.#record = record;
+    this.#clock = clock;
     for (const port of ports) {
       port.onmessage = (event: MessageEvent<unknown>) => {
         const reply = readCpuReply(event.data);
@@ -44,7 +67,7 @@ export class CpuPorts {
         }
         switch (reply.kind) {
           case CpuReplyKind.Report:
-            if (this.#running.get(port)?.signal?.aborted !== true) report(reply.progress);
+            if (this.#running.get(port)?.waiting.signal?.aborted !== true) report(reply.progress);
             break;
           case CpuReplyKind.Compressed:
           case CpuReplyKind.JobDone:
@@ -64,6 +87,7 @@ export class CpuPorts {
       this.#start({
         task: { kind: CpuTaskKind.Compress, operation, bytes },
         transfer: [bytes.buffer],
+        workers: JobWorkers.Any,
         end: (end) => {
           if (end.kind === CpuReplyKind.Compressed) resolve(end.bytes);
           else reject(failureOf(end));
@@ -75,7 +99,7 @@ export class CpuPorts {
 
   // An abort rejects the job at once. A job still waiting never reaches a worker. A running job keeps its worker until
   // the worker answers, and its reports no longer go to the report.
-  run(job: CpuJob, signal: AbortSignal): Promise<CpuJobOutcome> {
+  run(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome> {
     return new Promise((resolve, reject) => {
       const giveUp = (): void => {
         this.#dropWaiting(waiting);
@@ -84,6 +108,7 @@ export class CpuPorts {
       const waiting: WaitingTask = {
         task: { kind: CpuTaskKind.Job, job },
         transfer: [],
+        workers,
         end: (end) => {
           signal.removeEventListener("abort", giveUp);
           if (end.kind === CpuReplyKind.JobDone) resolve(end.reply);
@@ -109,17 +134,45 @@ export class CpuPorts {
   #finish(port: MessagePort, end: TaskEnd): void {
     const running = this.#running.get(port);
     this.#running.delete(port);
-    running?.end(end);
+    if (running?.waiting.workers === JobWorkers.Readers && end.kind === CpuReplyKind.JobDone) {
+      this.#readers.jobEnded(port, end.readBytes, running.started, this.#clock());
+    }
+    running?.waiting.end(end);
     this.#handOverWaiting();
   }
 
   #handOverWaiting(): void {
-    for (const port of this.#ports) {
-      if (this.#running.has(port)) continue;
-      const waiting = this.#waiting.shift();
-      if (waiting === undefined) return;
-      this.#running.set(port, waiting);
-      port.postMessage(waiting.task, waiting.transfer);
+    for (const waiting of [...this.#waiting]) {
+      const port = this.#freePortFor(waiting.workers);
+      if (port !== undefined) this.#handOver(port, waiting);
     }
+  }
+
+  #freePortFor(workers: JobWorkers): MessagePort | undefined {
+    const free = this.#ports.filter((port) => !this.#running.has(port));
+    const others = free.filter((port) => !this.#readers.isReader(port));
+    switch (workers) {
+      case JobWorkers.Readers:
+        return free.find((port) => this.#readers.isReader(port)) ?? (this.#readers.mayAdd() ? others[0] : undefined);
+      case JobWorkers.Any:
+        return others[0] ?? free[0];
+    }
+  }
+
+  #handOver(port: MessagePort, waiting: WaitingTask): void {
+    this.#dropWaiting(waiting);
+    const started = this.#clock();
+    if (waiting.workers === JobWorkers.Readers && !this.#readers.isReader(port)) {
+      try {
+        this.#record.recordReaders(this.#readers.readers() + 1);
+      } catch (cause) {
+        if (!(cause instanceof DOMException)) throw cause;
+        waiting.end({ kind: CpuReplyKind.Failed, ...reportOf(cause) });
+        return;
+      }
+      this.#readers.add(port, started);
+    }
+    this.#running.set(port, { waiting, started });
+    port.postMessage(waiting.task, waiting.transfer);
   }
 }

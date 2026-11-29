@@ -9,6 +9,8 @@ const INSTALL_DIRECTORY = "install";
 
 const PACKAGE_DIRECTORY = "package";
 
+export const RUN_RECORD_FILE = "unended-run.json";
+
 const NOT_FOUND = "NotFoundError";
 
 function storageFull(name: string, size: number): DOMException {
@@ -94,6 +96,14 @@ export async function createPackageFile(name: string): Promise<FileSystemFileHan
 export async function readStoredPackage(name: string): Promise<File> {
   const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(PACKAGE_DIRECTORY);
   return (await directory.getFileHandle(name)).getFile();
+}
+
+export async function openRunRecordFile(): Promise<FileSystemFileHandle> {
+  return (await navigator.storage.getDirectory()).getFileHandle(RUN_RECORD_FILE, { create: true });
+}
+
+export async function removeRunRecordFile(): Promise<void> {
+  await (await navigator.storage.getDirectory()).removeEntry(RUN_RECORD_FILE);
 }
 
 export async function storedPackageName(file: FileSystemFileHandle): Promise<string | undefined> {

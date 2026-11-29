@@ -44,6 +44,10 @@ export class WorkerScopeDouble<Posted> implements MessageTarget<unknown> {
     );
   }
 
+  unread(): Posted[] {
+    return [...this.#posted];
+  }
+
   receive(data: object): void {
     deliverMessage(this, data);
   }

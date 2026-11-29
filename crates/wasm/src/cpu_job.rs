@@ -21,7 +21,7 @@ use crate::stock_files::{PackageFilesCopy, PackageFilesRead, StockFilesRead, Sto
 use crate::stored_files::StoredFileUnreadable;
 
 macro_rules! cpu_jobs {
-    ($($kind:ident($work:ty) -> $reply:ty),* $(,)?) => {
+    ($($kind:ident($work:ty) on $workers:ident -> $reply:ty),* $(,)?) => {
         #[derive(Deserialize, Serialize, Tsify)]
         #[serde(rename_all = "snake_case")]
         pub(crate) enum CpuJob {
@@ -41,6 +41,12 @@ macro_rules! cpu_jobs {
         })*
 
         impl CpuJob {
+            fn workers(&self) -> JobWorkers {
+                match self {
+                    $(Self::$kind(_) => JobWorkers::$workers),*
+                }
+            }
+
             async fn run(self, page: &CpuStorage) -> CpuJobOutcome {
                 match self {
                     $(Self::$kind(work) => outcome_of(work.run(page).await.map(CpuJobReply::$kind))),*
@@ -51,14 +57,23 @@ macro_rules! cpu_jobs {
 }
 
 cpu_jobs!(
-    CheckPickedFile(PickedFileRead) -> PickedContent,
-    ReadStockFiles(FromBlockStart<StockFilesRead>) -> (),
-    ReadStockFilesFromReset(FromReset<StockFilesRead>) -> ResetDecode<()>,
-    UnpackStockImage(FromBlockStart<StockImageUnpack>) -> WrittenBytes,
-    UnpackStockImageFromReset(FromReset<StockImageUnpack>) -> ResetDecode<WrittenBytes>,
-    ReadPackageFiles(PackageFilesRead) -> PackageFilesCopy,
-    BuildImage(ImageBuild) -> Sha256Digest,
+    CheckPickedFile(PickedFileRead) on Any -> PickedContent,
+    ReadStockFiles(FromBlockStart<StockFilesRead>) on Readers -> (),
+    ReadStockFilesFromReset(FromReset<StockFilesRead>) on Readers -> ResetDecode<()>,
+    UnpackStockImage(FromBlockStart<StockImageUnpack>) on Readers -> WrittenBytes,
+    UnpackStockImageFromReset(FromReset<StockImageUnpack>) on Readers -> ResetDecode<WrittenBytes>,
+    ReadPackageFiles(PackageFilesRead) on Any -> PackageFilesCopy,
+    BuildImage(ImageBuild) on Any -> Sha256Digest,
 );
+
+/// The processor workers that may run a job.
+#[derive(Clone, Copy, Serialize, Tsify)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum JobWorkers {
+    /// The workers that hold the memory of the decoders of a stock image archive.
+    Readers,
+    Any,
+}
 
 #[wasm_bindgen(typescript_custom_section)]
 const CPU_JOB_KIND_DECLARATION: &str = r#"export type CpuJobKind = KeyOfEachMember<CpuJob>;"#;
@@ -123,10 +138,12 @@ pub(crate) async fn run_on_cpu<W: CpuWork>(
     storage: &Storage,
     work: W,
 ) -> Result<W::Reply, ReleaseFilesError> {
-    let job = serde_wasm_bindgen::to_value(&work.into())
+    let job: CpuJob = work.into();
+    let workers = job.workers();
+    let job = serde_wasm_bindgen::to_value(&job)
         .map_err(|error| HostFailure::contract_violation(error.to_string()))?;
     let ended = storage
-        .start_cpu_job(job)?
+        .start_cpu_job(job, workers)?
         .await
         .map_err(|thrown| ReleaseFilesError::Page(HostFailure::of_exception(&thrown)))?;
     match serde_wasm_bindgen::from_value(ended)

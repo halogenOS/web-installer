@@ -117,7 +117,7 @@ test("a job runs on the engine and comes back with its reply", async (context) =
     return Promise.resolve({ kind: JobOutcomeKind.Done, reply: "built" });
   };
   const replies = await workerOnChannel(context, engine).send({ kind: CpuTaskKind.Job, job: JOB });
-  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "built" } }]);
+  assert.deepEqual(replies, [{ kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: "built" }, readBytes: 0 }]);
   assert.deepEqual(jobs, [JOB]);
 });
 

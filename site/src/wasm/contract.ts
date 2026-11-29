@@ -6,6 +6,7 @@ import type {
   CpuJob,
   CpuJobOutcome,
   DownloadTarget,
+  JobWorkers,
   KeptFile,
   PhoneOpening,
   PickedPageFile,
@@ -29,6 +30,7 @@ export type {
   install,
   InstallFailure,
   InstallPlan,
+  JobWorkers,
   KeptFile,
   ListedRelease,
   listReleases,
@@ -108,7 +110,7 @@ export interface StoragePage extends ReleaseSite {
   fileFrom(name: string, offset: number): PageSink;
   sealedFile(name: string): Promise<File>;
   readFile(file: File): PageFile;
-  runOnCpu(job: CpuJob, signal: AbortSignal): Promise<CpuJobOutcome>;
+  runOnCpu(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome>;
   canReadByRange(address: string): Promise<boolean>;
   canDownload(address: string): Promise<boolean>;
   pickedFiles(): Promise<PickedPageFile[]>;

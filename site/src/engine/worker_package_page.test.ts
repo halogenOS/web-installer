@@ -10,6 +10,7 @@ import {
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
+import { ReaderRecordDouble } from "../engine_doubles/reader_record_double.ts";
 import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { ChunkOperationKind } from "../wasm/contract_constants.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
@@ -38,6 +39,7 @@ async function packageOnFile({ quota = ROOMY_QUOTA, cpuPorts = [] }: PackageSetu
       pauseBeforeRetry: () => undefined,
       post: () => undefined,
       cpuPorts,
+      readerRecord: new ReaderRecordDouble(),
       storedFiles: servedStoredFiles(),
     },
     await file.createWritable(),

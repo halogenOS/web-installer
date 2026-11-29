@@ -11,6 +11,7 @@ import type {
   CpuJobOutcome,
   DownloadTarget,
   FileDigest,
+  JobWorkers,
   KeptFile,
   PageFile,
   PageSink,
@@ -22,7 +23,7 @@ import type {
   StoragePage,
   TransferResult,
 } from "../wasm/contract.ts";
-import { CpuPorts } from "./cpu_ports.ts";
+import { CpuPorts, type ReaderRecord } from "./cpu_ports.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
 
@@ -31,6 +32,7 @@ export interface StoragePorts {
   pauseBeforeRetry: PauseBeforeRetry;
   post: (message: WorkerMessage) => void;
   cpuPorts: readonly MessagePort[];
+  readerRecord: ReaderRecord;
   storedFiles: StoredFileClient;
 }
 
@@ -57,9 +59,14 @@ export class WorkerStoragePage implements StoragePage {
       ports.post({ kind: WorkerMessageKind.Retrying, failedAttempts });
     };
     this.#site = new FetchedReleaseSite(ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
-    this.cpu = new CpuPorts(ports.cpuPorts, (progress) => {
-      this.report(progress);
-    });
+    this.cpu = new CpuPorts(
+      ports.cpuPorts,
+      (progress) => {
+        this.report(progress);
+      },
+      ports.readerRecord,
+      monotonicMilliseconds,
+    );
   }
 
   fetchReleases(): Promise<TransferResult<string>> {
@@ -160,8 +167,8 @@ export class WorkerStoragePage implements StoragePage {
     return new PickedFile(file);
   }
 
-  runOnCpu(job: CpuJob, signal: AbortSignal): Promise<CpuJobOutcome> {
-    return this.cpu.run(job, signal);
+  runOnCpu(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome> {
+    return this.cpu.run(job, workers, signal);
   }
 
   canReadByRange(address: string): Promise<boolean> {

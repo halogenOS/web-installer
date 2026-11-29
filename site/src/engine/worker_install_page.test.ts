@@ -17,6 +17,7 @@ import {
   type UsbSystem,
 } from "../device/usb.ts";
 import { linkOf, openChosenPhone } from "../engine_doubles/contract_fixtures.ts";
+import { ReaderRecordDouble } from "../engine_doubles/reader_record_double.ts";
 import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
 import { OpeningKind, PhoneProblem } from "../wasm/contract_constants.ts";
 import { WorkerMessageKind, type WorkerMessage } from "./messages.ts";
@@ -45,6 +46,7 @@ function pageOnUsb(usb: UsbSystem): PageOnUsb {
     pauseBeforeRetry: () => undefined,
     post: (message) => posted.push(message),
     cpuPorts: [],
+    readerRecord: new ReaderRecordDouble(),
     storedFiles: servedStoredFiles(),
   });
   return { page, posted, choosePhone: (phone) => phonesChosen.deliver(phone), choiceSignals };

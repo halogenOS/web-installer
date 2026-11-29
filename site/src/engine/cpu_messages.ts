@@ -71,18 +71,20 @@ export const CpuReplyKind = {
 
 export type CpuReply =
   | { kind: typeof CpuReplyKind.Compressed; bytes: Uint8Array }
-  | { kind: typeof CpuReplyKind.JobDone; reply: CpuJobOutcome }
+  | { kind: typeof CpuReplyKind.JobDone; reply: CpuJobOutcome; readBytes: number }
   | { kind: typeof CpuReplyKind.Failed; name: string; message: string }
   | { kind: typeof CpuReplyKind.Report; progress: Progress };
 
 export function readCpuReply(data: unknown): CpuReply | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, bytes, reply, name, message, progress } = data;
+  const { kind, bytes, reply, readBytes, name, message, progress } = data;
   switch (kind) {
     case CpuReplyKind.Compressed:
       return bytes instanceof Uint8Array ? { kind, bytes } : undefined;
     case CpuReplyKind.JobDone:
-      return isJobOutcome(reply) ? { kind, reply } : undefined;
+      return isJobOutcome(reply) && typeof readBytes === "number" && Number.isSafeInteger(readBytes)
+        ? { kind, reply, readBytes }
+        : undefined;
     case CpuReplyKind.Failed:
       return typeof name === "string" && typeof message === "string" ? { kind, name, message } : undefined;
     case CpuReplyKind.Report:
