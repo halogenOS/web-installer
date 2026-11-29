@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use byte_io::{SourceBody, to_len};
-use futures_util::future::try_join_all;
+use futures_util::TryStreamExt;
+use futures_util::stream::FuturesUnordered;
 use release::lfs_pointer;
 use sha256::Sha256Digest;
 
@@ -71,30 +72,34 @@ impl<'a> Fetch<'a> {
     }
 }
 
-pub(crate) async fn fetch_all(
+/// Stores and checks every fetch, and calls `on_stored` with each as soon as its file is stored and
+/// checked, whatever the order in which the fetches end.
+pub(crate) async fn fetch_all<'f, 'a>(
     storage: &Storage,
-    fetches: &[Fetch<'_>],
+    fetches: &'f [Fetch<'a>],
     picked: &PickedReleaseFiles,
     arrived: &ArrivedBytes,
+    mut on_stored: impl FnMut(&'f Fetch<'a>),
 ) -> Result<(), ReleaseFilesError> {
-    let mut begun_fetches = Vec::new();
+    let mut begun_fetches = FuturesUnordered::new();
     for fetch in fetches {
         let arrival = arrived.file(fetch.to.size);
         if let Some(file) = picked.file(&fetch.file) {
             file.copy_to(storage, &fetch.to, &arrival)?;
             fetch.record_checked()?;
+            on_stored(fetch);
         } else {
             let begun = begin_fetch(storage, fetch, arrival.clone())?;
-            begun_fetches.push((fetch, begun, arrival));
+            begun_fetches.push(async move {
+                finish_fetch(storage, fetch, begun, arrival).await?;
+                fetch.record_checked()?;
+                Ok::<_, ReleaseFilesError>(fetch)
+            });
         }
     }
-    let _each_fetch_checked_and_recorded: Vec<()> = try_join_all(begun_fetches.into_iter().map(
-        |(fetch, begun, arrival)| async move {
-            finish_fetch(storage, fetch, begun, arrival).await?;
-            fetch.record_checked()
-        },
-    ))
-    .await?;
+    while let Some(fetch) = begun_fetches.try_next().await? {
+        on_stored(fetch);
+    }
     Ok(())
 }
 

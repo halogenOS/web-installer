@@ -108,7 +108,14 @@ pub(crate) async fn fetch_image_files(
             total,
         });
     });
-    fetch_all(storage, &image.fetches, picked, &arrived).await
+    fetch_all(
+        storage,
+        &image.fetches,
+        picked,
+        &arrived,
+        |_built_once_every_file_is_stored| {},
+    )
+    .await
 }
 
 pub(crate) fn uses_shared_store(files: &BuiltImageFiles<'_>) -> bool {

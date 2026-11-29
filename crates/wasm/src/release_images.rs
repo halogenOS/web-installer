@@ -29,7 +29,7 @@ use crate::progress::Progress;
 use crate::release_files_failure::ReleaseFilesError;
 use crate::releases::PublishedRelease;
 use crate::remote_file::RemoteFile;
-use crate::step_graph::{Fills, Needs, StepGraph, StepResult};
+use crate::step_graph::{Fills, Needs, ResultsToFill, StepGraph, StepResult};
 use crate::stock_files::{OpenedFirmware, open_stock_firmware};
 use crate::stored_files::{Destination, StoredName};
 
@@ -190,14 +190,11 @@ impl<'r> ImagePlan<'r> {
                     (source, opened)
                 })
                 .collect();
-        let whole_images = graph.add(BuildStep::ReadyMadeImages, |needs| {
-            let picked = picked.clone();
-            async move { Ok(self.fetch_whole_images(needs.of(&picked).await).await?) }
-        });
+        let ready_made = self.add_ready_made_images_step(graph, &picked);
         let mut stored = self.add_built_image_steps(graph, &picked, &firmwares);
         for &(partition, image) in &self.images {
             let step = match image {
-                Image::Shipped { .. } | Image::Fetched { .. } => whole_images.clone(),
+                Image::Shipped { .. } | Image::Fetched { .. } => ready_made[partition].clone(),
                 Image::Stock {
                     source,
                     partition: stock_partition,
@@ -220,6 +217,23 @@ impl<'r> ImagePlan<'r> {
             let _first_step_of_partition = stored.insert(partition, kept);
         }
         StoredImages(stored)
+    }
+
+    fn add_ready_made_images_step<'g, E: From<ReleaseFilesError> + 'g>(
+        &'g self,
+        graph: &mut StepGraph<'g, BuildStep<'g>, E>,
+        picked: &StepResult<BuildStep<'g>, PickedReleaseFiles>,
+    ) -> BTreeMap<&'g PartitionName, StepResult<BuildStep<'g>, ()>> {
+        let picked = picked.clone();
+        let images = self.whole.iter().filter_map(stored_image);
+        graph.add_each(
+            BuildStep::ReadyMadeImages,
+            images,
+            |needs, stored| async move {
+                let picked = needs.of(&picked).await;
+                Ok(self.fetch_whole_images(picked, &stored).await?)
+            },
+        )
     }
 
     fn add_built_image_steps<'g, E: From<ReleaseFilesError> + 'g>(
@@ -300,6 +314,7 @@ impl<'r> ImagePlan<'r> {
     async fn fetch_whole_images(
         &self,
         picked: &PickedReleaseFiles,
+        stored: &ResultsToFill<&PartitionName, ()>,
     ) -> Result<(), ReleaseFilesError> {
         let storage = self.storage;
         for fetch in &self.whole {
@@ -314,7 +329,12 @@ impl<'r> ImagePlan<'r> {
         let arrived = ArrivedBytes::start(kept_bytes, total, move |done| {
             page.report(&Progress::FetchingImages { done, total });
         });
-        fetch_all(storage, &self.whole, picked, &arrived).await?;
+        fetch_all(storage, &self.whole, picked, &arrived, |fetch| {
+            if let Some(partition) = stored_image(fetch) {
+                stored.fill(&partition, ());
+            }
+        })
+        .await?;
         storage.report(&Progress::FetchedImagesChecked);
         Ok(())
     }
@@ -405,6 +425,14 @@ fn planned_file_stores<'r>(images: &[(&'r PartitionName, &'r Image)]) -> BuiltIm
             .iter()
             .filter_map(|&(partition, image)| Some((partition, image.built()?))),
     )
+}
+
+/// The partition of the image that `fetch` stores, or `None` for a super layout.
+fn stored_image<'a>(fetch: &Fetch<'a>) -> Option<&'a PartitionName> {
+    match fetch.to.name {
+        StoredName::Image(partition) => Some(partition),
+        _ => None,
+    }
 }
 
 fn image_step(partition: &PartitionName) -> BuildStep<'_> {

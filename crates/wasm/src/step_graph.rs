@@ -89,6 +89,21 @@ impl<'g, N: PartialEq + 'g, E: 'g> StepGraph<'g, N, E> {
         }));
     }
 
+    /// Adds a step named `name` whose work fills one result per key of `keys`, each as soon as it
+    /// is ready.
+    pub(crate) fn add_each<K: Ord + Clone, T: 'g, W: Future<Output = Result<(), E>> + 'g>(
+        &mut self,
+        name: N,
+        keys: impl IntoIterator<Item = K>,
+        work: impl FnOnce(Needs<'g, N>, ResultsToFill<K, T>) -> W,
+    ) -> BTreeMap<K, StepResult<N, T>> {
+        let needs = self.needs_of_step(name);
+        let mut fills = Fills::default();
+        let (results, to_fill) = fills.each_of_step(&needs.step, keys);
+        self.add_filling(fills, work(needs, to_fill));
+        results
+    }
+
     pub(crate) async fn run(self) -> Result<(), E> {
         let _every_step_ended: Vec<()> = try_join_all(self.steps).await?;
         Ok(())
@@ -136,10 +151,17 @@ impl<'g> Fills<'g> {
         name: N,
         keys: impl IntoIterator<Item = K>,
     ) -> (BTreeMap<K, StepResult<N, T>>, ResultsToFill<K, T>) {
-        let step = WaitingStep::named(name);
+        self.each_of_step(&WaitingStep::named(name), keys)
+    }
+
+    fn each_of_step<N, K: Ord + Clone, T: 'g>(
+        &mut self,
+        step: &Rc<WaitingStep<N>>,
+        keys: impl IntoIterator<Item = K>,
+    ) -> (BTreeMap<K, StepResult<N, T>>, ResultsToFill<K, T>) {
         let results: BTreeMap<K, StepResult<N, T>> = keys
             .into_iter()
-            .map(|key| (key, StepResult::empty(&step)))
+            .map(|key| (key, StepResult::empty(step)))
             .collect();
         let slots = results
             .iter()
@@ -545,6 +567,73 @@ mod tests {
                 ("vendor", Some("firmware")),
                 ("vendor", None),
                 ("vendor", None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_step_that_fills_each_result_hands_one_to_its_waiters_while_another_is_still_missing() {
+        let log = Log::default();
+        let condition = Condition::default();
+        let mut graph = graph_ignoring_waits::<()>();
+        let stored = graph.add_each("ready-made", ["abl", "boot"], |_, images| {
+            let (log, condition) = (Rc::clone(&log), condition.clone());
+            async move {
+                images.fill(&"abl", ());
+                condition.met().await;
+                note(&log, "boot stored");
+                images.fill(&"boot", ());
+                Ok(())
+            }
+        });
+        let _written = graph.add("zip", |needs| {
+            let log = Rc::clone(&log);
+            async move {
+                for (image, written) in [("abl", "abl written"), ("boot", "boot written")] {
+                    needs.wait_for(&stored[image]).await;
+                    note(&log, written);
+                }
+                Ok(())
+            }
+        });
+
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
+        assert_eq!(
+            *log.borrow(),
+            ["abl written", "boot stored", "boot written"]
+        );
+    }
+
+    #[test]
+    fn a_step_that_fills_each_result_has_its_own_waits_watched_and_is_awaited_under_its_name() {
+        let waits = Waits::default();
+        let condition = Condition::default();
+        let mut graph = graph_noting_waits(&waits);
+        let release = graph.add("release", |_| {
+            let condition = condition.clone();
+            async move {
+                condition.met().await;
+                Ok(())
+            }
+        });
+        let stored = graph.add_each("ready-made", ["abl"], |needs, images| async move {
+            needs.wait_for(&release).await;
+            images.fill(&"abl", ());
+            Ok(())
+        });
+        let _written = graph.add("zip", |needs| async move {
+            needs.wait_for(&stored["abl"]).await;
+            Ok(())
+        });
+
+        assert_eq!(run_to_end(graph.run(), &condition), Ok(()));
+        assert_eq!(
+            *waits.borrow(),
+            [
+                ("ready-made", Some("release")),
+                ("zip", Some("ready-made")),
+                ("ready-made", None),
+                ("zip", None)
             ]
         );
     }
