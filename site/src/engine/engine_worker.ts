@@ -128,8 +128,10 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
       const file = target.kind === FileChoice.Stored ? await createPackageFile(target.name) : target.file;
       const openPackage = await file.createWritable();
       endOnStop = () => openPackage.abort();
+      const zipToHandOver = target.kind === FileChoice.Stored ? file : undefined;
       try {
-        await engine.savePackage(new WorkerPackagePage(ports, openPackage, await storedPackageName(file)), releaseTag);
+        const page = new WorkerPackagePage(ports, openPackage, await storedPackageName(file), zipToHandOver);
+        await engine.savePackage(page, releaseTag);
       } catch (cause) {
         await openPackage.abort();
         throw cause;

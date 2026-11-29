@@ -11,7 +11,7 @@ import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, fastbootPhone, type UsbDeviceDou
 import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { UsbErrorName } from "../device/usb.ts";
 import { sharedMemoryUnavailable } from "../engine/install_failure.ts";
-import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
+import { PageMessageKind, WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
 import { ListingEnd } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import { createPackageFile } from "../store/install_store.ts";
@@ -82,6 +82,10 @@ function reached<T>(source: Ref<T>, matches: (value: T) => boolean): Promise<voi
       );
     }),
   );
+}
+
+function packageSaved(storedZip: File | undefined): WorkerMessage {
+  return { kind: WorkerMessageKind.PackageSaved, progress: { stage: Stage.PackageSaved, filesKept: undefined }, storedZip };
 }
 
 function reachedPhase(flow: InstallFlow, phase: Phase): Promise<void> {
@@ -227,7 +231,7 @@ test("a zip run stays on its one step after the release, from the save dialog to
     workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress });
     steps.push(flow.step.value);
   }
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
+  workers.engine().sendToPage(packageSaved(undefined));
   await reachedPhase(flow, Phase.Saved);
   steps.push(flow.step.value);
   assert.deepEqual(steps, [InstallStep.Release, ...reports.map(() => InstallStep.Save), InstallStep.Save]);
@@ -251,7 +255,7 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   await flow.start();
   await keptDownloadsShown(flow, { kind: KeptDownloadsStateKind.Kept, size: 0 });
   await flow.saveZip();
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
+  workers.engine().sendToPage(packageSaved(undefined));
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.savedZip.value?.storedZip, undefined);
   assert.ok(workers.all.every((worker) => worker.ended));
@@ -270,7 +274,7 @@ test("a closed save dialog starts nothing, and a failed one shows the failure th
   assert.deepEqual(workers.engines(), []);
 });
 
-test("a zip kept in page storage is handed over once the run saved it, and the run ends", async (context) => {
+test("a zip kept in page storage is handed over together with the message that the run saved it, and the run ends", async (context) => {
   const { flow, page, workers } = flowOnPage(context);
   await flow.start();
   await flow.saveZip();
@@ -279,10 +283,10 @@ test("a zip kept in page storage is handed over once the run saved it, and the r
     kind: FileChoice.Stored,
     name: `${RELEASE.build}.zip`,
   });
-  await createPackageFile(`${RELEASE.build}.zip`);
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
-  await reachedPhase(flow, Phase.Saved);
-  assert.equal(flow.savedZip.value?.storedZip?.name, `${RELEASE.build}.zip`);
+  const storedZip = new File([new Uint8Array([1])], `${RELEASE.build}.zip`);
+  workers.engine().sendToPage(packageSaved(storedZip));
+  assert.equal(flow.phase.value, Phase.Saved);
+  assert.equal(flow.savedZip.value?.storedZip, storedZip);
   assert.ok(workers.all.every((worker) => worker.ended));
   assert.equal(page.asksBeforeLeaving(), false);
 });

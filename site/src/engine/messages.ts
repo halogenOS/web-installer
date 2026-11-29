@@ -54,6 +54,7 @@ export type PageMessage =
 
 export const WorkerMessageKind = {
   Progress: "progress",
+  PackageSaved: "package_saved",
   Retrying: "retrying",
   PhoneMessage: "phone_message",
   PhoneAskOpened: "phone_ask_opened",
@@ -62,8 +63,11 @@ export const WorkerMessageKind = {
   Failed: "failed",
 } as const;
 
+export type SavedPackage = Extract<Progress, { stage: typeof Stage.PackageSaved }>;
+
 export type WorkerMessage =
   | { kind: typeof WorkerMessageKind.Progress; progress: Progress }
+  | { kind: typeof WorkerMessageKind.PackageSaved; progress: SavedPackage; storedZip: File | undefined }
   | { kind: typeof WorkerMessageKind.Retrying; failedAttempts: number }
   | { kind: typeof WorkerMessageKind.PhoneMessage; text: string }
   | { kind: typeof WorkerMessageKind.PhoneAskOpened; ask: number }
@@ -292,8 +296,16 @@ export function isProgress(value: unknown): value is Progress {
 
 export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, progress, failedAttempts, text, failure, ask } = data;
+  const { kind, progress, storedZip, failedAttempts, text, failure, ask } = data;
   if (kind === WorkerMessageKind.Progress && isProgress(progress)) return { kind, progress };
+  if (
+    kind === WorkerMessageKind.PackageSaved &&
+    isProgress(progress) &&
+    progress.stage === Stage.PackageSaved &&
+    (storedZip === undefined || storedZip instanceof File)
+  ) {
+    return { kind, progress, storedZip };
+  }
   if (kind === WorkerMessageKind.Retrying && typeof failedAttempts === "number") {
     return { kind, failedAttempts };
   }

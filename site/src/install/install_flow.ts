@@ -15,7 +15,7 @@ import { pageStopped } from "../engine/install_failure.ts";
 import { InstallSession } from "../engine/install_session.ts";
 import { WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
 import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine.ts";
-import { readStoredPackage, requestPersistentStorage } from "../store/install_store.ts";
+import { requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } from "../store/package_file.ts";
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
@@ -157,15 +157,23 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       connectRefusal.value = undefined;
     } else if (progress.stage === Stage.Done) end(Phase.Installed);
     else if (progress.stage === Stage.SideloadEnded) end(Phase.HandedOver);
-    else if (progress.stage === Stage.PackageSaved) void endSave();
+    else if (progress.stage === Stage.PackageSaved) end(Phase.Saved);
+  }
+
+  function followProgress(progress: Progress): void {
+    runStep.value = run.value.stepOfStage(progress.stage);
+    recordProgress(reports, progress);
+    followRun(progress);
   }
 
   function onMessage(message: WorkerMessage): void {
     switch (message.kind) {
       case WorkerMessageKind.Progress:
-        runStep.value = run.value.stepOfStage(message.progress.stage);
-        recordProgress(reports, message.progress);
-        followRun(message.progress);
+        followProgress(message.progress);
+        break;
+      case WorkerMessageKind.PackageSaved:
+        storedPackage.value = message.storedZip;
+        followProgress(message.progress);
         break;
       case WorkerMessageKind.PhoneAskOpened:
         lastOpenedPhoneAsk = message.ask;
@@ -191,12 +199,6 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   function endChoiceFor(ask: number): void {
     if (askOfPendingChoice.value === ask) askOfPendingChoice.value = undefined;
-  }
-
-  async function endSave(): Promise<void> {
-    const file = packageFile.value;
-    storedPackage.value = file?.kind === FileChoice.Stored ? await readStoredPackage(file.name) : undefined;
-    end(Phase.Saved);
   }
 
   function stop(reason: InstallFailure): void {

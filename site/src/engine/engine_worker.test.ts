@@ -26,7 +26,7 @@ import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf, openChosenPhone } from "../engine_doubles/contract_fixtures.ts";
-import { RUN_RECORD_FILE, createPackageFile, readStoredPackage } from "../store/install_store.ts";
+import { RUN_RECORD_FILE, createPackageFile, storedPackageName } from "../store/install_store.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import type { InstallFailure, InstallPage, PackagePage, Progress, SideloadPage } from "../wasm/contract.ts";
 import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
@@ -402,7 +402,14 @@ async function saveOnFile(
   return scope;
 }
 
-test("saving a package runs the engine on the release, compresses on the given ports and writes the chosen file", async (context) => {
+async function bytesOfSavedZip(scope: EngineWorkerScopeDouble): Promise<Uint8Array | undefined> {
+  const posted = await scope.nextPosted();
+  assert.ok(posted.kind === WorkerMessageKind.PackageSaved);
+  assert.deepEqual(posted.progress, { stage: Stage.PackageSaved, filesKept: undefined });
+  return posted.storedZip === undefined ? undefined : new Uint8Array(await posted.storedZip.arrayBuffer());
+}
+
+test("saving a package runs the engine on the release, compresses on the given ports and writes the chosen file, which reaches the page as saved without a stored zip even where page storage holds it", async (context) => {
   const saved: string[] = [];
   const storedNames: (string | undefined)[] = [];
   const { folder, file } = await storedPackage(context);
@@ -414,7 +421,7 @@ test("saving a package runs the engine on the release, compresses on the given p
     await page.closePackage();
     page.report({ stage: Stage.PackageSaved, filesKept: undefined });
   });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved, filesKept: undefined }));
+  assert.equal(await bytesOfSavedZip(scope), undefined);
   assert.deepEqual(saved, [RELEASE_TAG]);
   assert.deepEqual(storedNames, ["package.zip"]);
   assert.deepEqual(await readStoredFile(folder, "package.zip"), new Uint8Array([3, 2, 1]));
@@ -457,15 +464,14 @@ test("a save whose file cannot be written goes to the page as a stopped page, an
 
 test("a package kept in page storage is created by the worker once the run starts, in place of a package that an earlier run left", async (context) => {
   provideOriginPrivateFiles(context, ROOMY_QUOTA);
-  await createPackageFile("earlier.zip");
+  const earlier = await createPackageFile("earlier.zip");
   const scope = await saveOnFile(context, { kind: FileChoice.Stored, name: "package.zip" }, async (page) => {
     await page.writePackage(new Uint8Array([1, 2]));
     await page.closePackage();
     page.report({ stage: Stage.PackageSaved, filesKept: undefined });
   });
-  assert.deepEqual(await scope.nextPosted(), progress({ stage: Stage.PackageSaved, filesKept: undefined }));
-  assert.deepEqual(new Uint8Array(await (await readStoredPackage("package.zip")).arrayBuffer()), new Uint8Array([1, 2]));
-  await assert.rejects(readStoredPackage("earlier.zip"), { name: "NotFoundError" });
+  assert.deepEqual(await bytesOfSavedZip(scope), new Uint8Array([1, 2]));
+  assert.equal(await storedPackageName(earlier), undefined);
 });
 
 test("a stop that comes while a saved run removes its run record closes the worker only once the record is gone", async (context) => {

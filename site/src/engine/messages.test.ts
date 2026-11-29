@@ -141,6 +141,23 @@ test("a retry, phone text, opened phone ask, taken phone, given-up phone ask or 
   for (const message of messages) assert.deepEqual(readWorkerMessage(message), message);
 });
 
+test("a saved package is read with its progress and the stored zip, when page storage holds one", () => {
+  const storedZip = new File([new Uint8Array([1])], "package.zip");
+  const messages = [
+    { kind: WorkerMessageKind.PackageSaved, progress: { stage: Stage.PackageSaved, filesKept: FAILURE }, storedZip },
+    { kind: WorkerMessageKind.PackageSaved, progress: { stage: Stage.PackageSaved, filesKept: undefined }, storedZip: undefined },
+  ];
+  for (const message of messages) assert.deepEqual(readWorkerMessage(message), message);
+});
+
+test("a saved package with the progress of another stage or a stored zip that is no file is not read", () => {
+  const messages = [
+    { kind: WorkerMessageKind.PackageSaved, progress: { stage: Stage.SideloadEnded, filesKept: undefined }, storedZip: undefined },
+    { kind: WorkerMessageKind.PackageSaved, progress: { stage: Stage.PackageSaved, filesKept: undefined }, storedZip: "package.zip" },
+  ];
+  for (const message of messages) assert.equal(readWorkerMessage(message), undefined);
+});
+
 test("a worker message with an unknown kind or a field of the wrong type is not read", () => {
   const messages = [
     { kind: WorkerMessageKind.Retrying, failedAttempts: "2" },

@@ -147,11 +147,6 @@ export async function createPackageFile(name: string): Promise<FileSystemFileHan
   return (await emptyDirectory(PACKAGE_DIRECTORY)).getFileHandle(name, { create: true });
 }
 
-export async function readStoredPackage(name: string): Promise<File> {
-  const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(PACKAGE_DIRECTORY);
-  return (await directory.getFileHandle(name)).getFile();
-}
-
 export async function openRunRecordFile(): Promise<FileSystemFileHandle> {
   return (await navigator.storage.getDirectory()).getFileHandle(RUN_RECORD_FILE, { create: true });
 }
