@@ -28,6 +28,9 @@ pub(crate) enum Progress<'a> {
     PhoneChecked(PhoneCheck<'a>),
     PhoneRefused {
         failure: InstallFailure,
+        /// The install may have run on the phone before the phone left the run, so the phone may
+        /// show its result.
+        phone_may_show_install_result: bool,
     },
     ReadingRelease,
     ReleaseRead(InstallPlan<'a>),

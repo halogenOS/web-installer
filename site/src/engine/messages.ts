@@ -227,7 +227,8 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
   [Stage.OpeningPhone]: () => true,
   [Stage.Checking]: () => true,
   [Stage.PhoneChecked]: (value) => CHECK_VERDICTS.includes(value.verdict) && isPhoneReading(value.reading),
-  [Stage.PhoneRefused]: (value) => isInstallFailure(value.failure),
+  [Stage.PhoneRefused]: (value) =>
+    isInstallFailure(value.failure) && typeof value.phoneMayShowInstallResult === "boolean",
   [Stage.ChoosingFiles]: (value) => isRecordList(value.groups, isAskedGroup) && isRecordList(value.picks, isShownPick),
   [Stage.CheckingPickedFile]: (value) => hasNumbers(value, "pick", "done", "total"),
   [Stage.PickedFilesAccepted]: () => true,

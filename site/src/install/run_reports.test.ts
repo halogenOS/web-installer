@@ -25,7 +25,7 @@ test("a refused phone leaves none of its checks behind", () => {
     verdict: CheckVerdict.Failed,
     reading: { check: PhoneCheckKind.Bootloader, unlocked: PhoneAnswer.No },
   });
-  recordProgress(reports, { stage: Stage.PhoneRefused, failure: { cause: "The bootloader is locked.", nextStep: "Unlock it." } });
+  recordProgress(reports, { stage: Stage.PhoneRefused, failure: { cause: "The bootloader is locked.", nextStep: "Unlock it." }, phoneMayShowInstallResult: false });
   assert.deepEqual(reports.phoneChecks, []);
 });
 
@@ -49,6 +49,6 @@ test("the zip sent to the phone shows on the install step, and a refused phone g
   assert.equal(stepOfReports(reports), InstallStep.Phone);
   recordProgress(reports, { stage: Stage.SendingPackage, done: 3, total: 4 });
   assert.deepEqual([stepOfReports(reports), reports.packageSent], [InstallStep.Write, { done: 3, total: 4 }]);
-  recordProgress(reports, { stage: Stage.PhoneRefused, failure });
+  recordProgress(reports, { stage: Stage.PhoneRefused, failure, phoneMayShowInstallResult: true });
   assert.equal(stepOfReports(reports), InstallStep.Phone);
 });

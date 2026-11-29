@@ -38,10 +38,10 @@ test("connecting the phone of a sideload offers adb devices once the risk is acc
   await flow.connect();
   assert.deepEqual(usbSystem.requestedFilters, [[ADB_INTERFACE.filter]]);
   assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 }]);
-  assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: true, failure: undefined });
+  assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: true, refusal: undefined });
   takeThePhone(engineWorker, 0);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
-  assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: true, failure: undefined });
+  assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: true, refusal: undefined });
 });
 
 test("a phone that the sideload refuses lets the person connect a phone again, and sending the zip clears the refusal", async (context) => {
@@ -51,11 +51,33 @@ test("a phone that the sideload refuses lets the person connect a phone again, a
   await flow.connect();
   takeThePhone(engineWorker, 0);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
-  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE } });
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: false } });
   assert.equal(flow.step.value, InstallStep.Phone);
-  assert.deepEqual(flow.connectScreen.value, { method: InstallMethod.Sideload, connecting: false, failure: NAMED_FAILURE });
+  assert.deepEqual(flow.connectScreen.value, {
+    method: InstallMethod.Sideload,
+    connecting: false,
+    refusal: { failure: NAMED_FAILURE, phoneMayShowInstallResult: false },
+  });
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.SendingPackage, done: 1, total: 4 } });
   assert.deepEqual([flow.step.value, flow.connectFailure.value], [InstallStep.Write, undefined]);
+});
+
+test("a connection that ended after the whole zip went out shows that the phone may show the result until the next choice or send", async (context) => {
+  const { flow, engineWorker } = await sideloadRun(context);
+  const endedAfterZipSent = { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: true } as const;
+  askForThePhone(engineWorker);
+  flow.riskAccepted.value = true;
+  await flow.connect();
+  takeThePhone(engineWorker, 0);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: endedAfterZipSent });
+  assert.equal(flow.connectScreen.value?.refusal?.phoneMayShowInstallResult, true);
+  askForThePhone(engineWorker);
+  await flow.connect();
+  assert.equal(flow.connectScreen.value?.refusal, undefined);
+  takeThePhone(engineWorker, 1);
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: endedAfterZipSent });
+  engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.SendingPackage, done: 1, total: 4 } });
+  assert.equal(flow.connectScreen.value?.refusal, undefined);
 });
 
 test("a sideload whose zip the recovery took ends as handed over on the done step", async (context) => {

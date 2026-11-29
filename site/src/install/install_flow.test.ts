@@ -304,7 +304,7 @@ test("a second click on Connect before the run takes the chosen phone sends no s
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
   engineWorker.sendToPage({
     kind: WorkerMessageKind.Progress,
-    progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE },
+    progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: false },
   });
   assert.equal(flow.connectScreen.value?.connecting, false);
   await flow.connect();
@@ -335,7 +335,7 @@ test("a phone that the run refuses shows the refusal and lets the person connect
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Checking } });
   engineWorker.sendToPage({
     kind: WorkerMessageKind.Progress,
-    progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE },
+    progress: { stage: Stage.PhoneRefused, failure: NAMED_FAILURE, phoneMayShowInstallResult: false },
   });
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.step.value, InstallStep.Phone);

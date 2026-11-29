@@ -49,10 +49,12 @@ const SPOKEN_INTERFACE: Record<PhoneMethod, PhoneInterface> = {
   [InstallMethod.Sideload]: ADB_INTERFACE,
 };
 
+export type PhoneRefusal = Omit<Extract<Progress, { stage: typeof Stage.PhoneRefused }>, "stage">;
+
 export interface ConnectScreen {
   method: PhoneMethod;
   connecting: boolean;
-  failure: InstallFailure | undefined;
+  refusal: PhoneRefusal | undefined;
 }
 
 function preventUnload(event: BeforeUnloadEvent): void {
@@ -73,7 +75,8 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   });
   const usbProblem = shallowRef<InstallFailure | undefined>();
   const zipProblem = shallowRef<InstallFailure | undefined>();
-  const connectFailure = shallowRef<InstallFailure | undefined>();
+  const connectRefusal = shallowRef<PhoneRefusal | undefined>();
+  const connectFailure = computed(() => connectRefusal.value?.failure);
   let openPhoneAsk = 0;
   const askOfPendingChoice = ref<number | undefined>();
   const chosenPhoneWithRun = ref(false);
@@ -101,7 +104,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const connectScreen = computed((): ConnectScreen | undefined => {
     const phoneMethod = method.value;
     if (phoneMethod === InstallMethod.Zip) return undefined;
-    return { method: phoneMethod, connecting: askOfPendingChoice.value !== undefined || chosenPhoneWithRun.value, failure: connectFailure.value };
+    return { method: phoneMethod, connecting: askOfPendingChoice.value !== undefined || chosenPhoneWithRun.value, refusal: connectRefusal.value };
   });
 
   const writesToPhone = computed(
@@ -141,10 +144,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   function followRun(progress: Progress): void {
     if (progress.stage === Stage.PhoneRefused) {
-      connectFailure.value = progress.failure;
+      connectRefusal.value = { failure: progress.failure, phoneMayShowInstallResult: progress.phoneMayShowInstallResult };
       chosenPhoneWithRun.value = false;
     } else if (progress.stage === Stage.Installing || progress.stage === Stage.SendingPackage) {
-      connectFailure.value = undefined;
+      connectRefusal.value = undefined;
     } else if (progress.stage === Stage.Done) end(Phase.Installed);
     else if (progress.stage === Stage.SideloadEnded) end(Phase.HandedOver);
     else if (progress.stage === Stage.PackageSaved) void endSave();
@@ -200,7 +203,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       return await requestPhone(windowUsb(window), spoken);
     } catch (cause) {
       if (!(cause instanceof PhoneUnavailable)) throw cause;
-      connectFailure.value = await engine.failureOfPhoneProblem(cause.problem);
+      connectRefusal.value = { failure: await engine.failureOfPhoneProblem(cause.problem), phoneMayShowInstallResult: false };
       return undefined;
     }
   }
@@ -221,7 +224,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     packageFile.value = target;
     Object.assign(reports, emptyReports());
     failure.value = undefined;
-    connectFailure.value = undefined;
+    connectRefusal.value = undefined;
     openPhoneAsk = 0;
     askOfPendingChoice.value = undefined;
     chosenPhoneWithRun.value = false;
@@ -281,7 +284,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       endChoiceFor(ask);
       return;
     }
-    connectFailure.value = undefined;
+    connectRefusal.value = undefined;
     session?.choosePhone(phone.id, ask);
   }
 

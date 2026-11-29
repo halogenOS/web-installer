@@ -72,6 +72,10 @@ impl PhoneUnready {
         InstallFailure::new(self, self.next_step())
     }
 
+    pub(crate) fn phone_may_show_install_result(&self) -> bool {
+        matches!(self, Self::InterruptedAfterZipSent(_))
+    }
+
     fn next_step(&self) -> &'static str {
         match self {
             Self::Unavailable(problem) => problem.next_step(InstallWay::Sideload),
@@ -309,6 +313,41 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn only_a_link_that_broke_after_every_block_went_out_lets_the_phone_show_the_install_result() {
+        let every_block_sent = Some(SideloadProgress { sent: 3, size: 3 });
+        let shows_result = |error, last_progress| {
+            PhoneUnready::of_sideload(error, last_progress)
+                .map(|unready| unready.phone_may_show_install_result())
+                .ok()
+        };
+
+        assert_eq!(
+            shows_result(SideloadError::Link(link_failure()), every_block_sent),
+            Some(true)
+        );
+        assert_eq!(
+            shows_result(
+                SideloadError::Protocol(ProtocolBreach::StreamClosed),
+                every_block_sent
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            shows_result(SideloadError::Link(link_failure()), None),
+            Some(false)
+        );
+        for error in [
+            SideloadError::AuthorizationRequested,
+            SideloadError::NotInSideload(DeviceState::Recovery),
+            SideloadError::UnknownDeviceState("charging".to_owned()),
+            SideloadError::ServiceRefused,
+        ] {
+            assert_eq!(shows_result(error, every_block_sent), Some(false));
+        }
+        assert!(!PhoneUnready::Unavailable(PhoneProblem::NoWebUsb).phone_may_show_install_result());
     }
 
     #[test]

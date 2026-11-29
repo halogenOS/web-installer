@@ -67,6 +67,7 @@ async fn run(
         };
         storage.report(&Progress::PhoneRefused {
             failure: unready.to_install_failure(),
+            phone_may_show_install_result: unready.phone_may_show_install_result(),
         });
     };
     match end {

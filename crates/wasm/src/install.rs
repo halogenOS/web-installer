@@ -55,6 +55,7 @@ async fn run(page: &Page, release_tag: &str) -> Result<(), InstallError> {
             Ok(connected) => break connected,
             Err(refusal) => page.report(&Progress::PhoneRefused {
                 failure: refusal.to_install_failure(),
+                phone_may_show_install_result: false,
             }),
         }
     };

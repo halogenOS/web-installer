@@ -9,6 +9,7 @@ import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import FailureNotice from "../ui/FailureNotice.vue";
 import { Icon } from "../ui/icons.ts";
 import { Outcome } from "../ui/outcome.ts";
+import RecoveryPaths from "../ui/RecoveryPaths.vue";
 import RowOutcomeMark from "../ui/RowOutcomeMark.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import WaitingNote from "../ui/WaitingNote.vue";
@@ -72,7 +73,10 @@ const riskAccepted = defineModel<boolean>("riskAccepted", { required: true });
 
 <template>
   <ScreenFrame title="Connect the phone" :release="release.build">
-    <FailureNotice v-if="screen.failure !== undefined" :failure="screen.failure" />
+    <template v-if="screen.refusal !== undefined">
+      <FailureNotice :failure="screen.refusal.failure" />
+      <RecoveryPaths v-if="screen.refusal.phoneMayShowInstallResult" />
+    </template>
     <div
       class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-[0.9rem] rounded-xl border-[1.5px] border-error bg-error/8
              px-[1.15rem] py-4"
