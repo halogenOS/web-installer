@@ -6,7 +6,7 @@ import logoUrl from "../../website/public/logo.png";
 import { pageEngine } from "./engine/page_engine_main.ts";
 import { Phase, useInstallFlow } from "./install/install_flow.ts";
 import { InstallStep } from "./install/install_steps.ts";
-import { chosenOfAsked, phoneChecksOfStop } from "./install/run_reports.ts";
+import { builtImagesChecked, chosenOfAsked, isAskOpen, phoneChecksOfStop } from "./install/run_reports.ts";
 import { describeStep, RESULT_ON_PHONE } from "./install/step_text.ts";
 import BuildImages from "./screens/BuildImages.vue";
 import CheckPhone from "./screens/CheckPhone.vue";
@@ -14,17 +14,16 @@ import ChooseRelease from "./screens/ChooseRelease.vue";
 import ConnectPhone from "./screens/ConnectPhone.vue";
 import InstallDone from "./screens/InstallDone.vue";
 import InstallStopped from "./screens/InstallStopped.vue";
-import PickFiles from "./screens/PickFiles.vue";
-import SaveZip from "./screens/SaveZip.vue";
+import PrepareZip from "./screens/PrepareZip.vue";
 import SendZip from "./screens/SendZip.vue";
 import SideloadDone from "./screens/SideloadDone.vue";
 import WriteImages from "./screens/WriteImages.vue";
-import ZipSaved from "./screens/ZipSaved.vue";
-import { formatMegabytes, formatPercent } from "./ui/amounts.ts";
+import { formatMegabytes, formatPercent, formatShare } from "./ui/amounts.ts";
 import PageBackdrop from "./ui/PageBackdrop.vue";
 import StepRail from "./ui/StepRail.vue";
 import PrivacyPolicy from "./ui/PrivacyPolicy.vue";
 import { PRIVACY_POLICY_ADDRESS } from "./ui/privacy_policy.ts";
+import { StepState, type CurrentStepState } from "./ui/step_state.ts";
 import ThemeSwitch from "./ui/ThemeSwitch.vue";
 import { Stage } from "./wasm/contract_constants.ts";
 
@@ -35,9 +34,16 @@ const checkingPhone = computed(
   () => phase.value === Phase.Running && (reports.stage === Stage.Checking || reports.stage === Stage.PhoneChecked),
 );
 
-const screenKey = computed(
-  () => `${phase.value}:${step.value}:${checkingPhone.value}:${reports.fileWait !== undefined}`,
-);
+const CURRENT_STEP_STATE: Record<Phase, CurrentStepState> = {
+  [Phase.Choosing]: StepState.Current,
+  [Phase.Running]: StepState.Current,
+  [Phase.Installed]: StepState.Done,
+  [Phase.HandedOver]: StepState.Done,
+  [Phase.Saved]: StepState.Done,
+  [Phase.Stopped]: StepState.Stopped,
+};
+
+const screenKey = computed(() => `${phase.value}:${step.value}:${checkingPhone.value}`);
 
 watch(screenKey, async () => {
   await nextTick();
@@ -46,16 +52,17 @@ watch(screenKey, async () => {
 
 const activity = computed((): string => {
   if (phase.value !== Phase.Running) return "";
-  const plan = reports.plan;
-  if (reports.fileWait !== undefined) {
+  if (isAskOpen(reports.fileWait)) {
     const { chosen, total } = chosenOfAsked(reports.fileWait.groups);
-    return total === 1 ? `${chosen} of ${total} file chosen` : `${chosen} of ${total} files chosen`;
+    return total === 1 ? `${chosen} of ${total} requested file chosen` : `${chosen} of ${total} requested files chosen`;
   }
-  if (step.value === InstallStep.Build && plan !== undefined) {
-    const checked = plan.built.filter(
-      (partition) => reports.images[partition]?.stage === Stage.ImageChecked,
-    ).length;
-    return `${checked} of ${plan.built.length} images built and checked`;
+  const images = builtImagesChecked(reports);
+  if (step.value === InstallStep.Build && images !== undefined) {
+    return `${images.done} of ${images.total} images built and checked`;
+  }
+  if (step.value === InstallStep.Save && images !== undefined) {
+    const written = reports.packageWritten === undefined ? formatShare(0) : formatPercent(reports.packageWritten);
+    return `${images.done} of ${images.total} images built and checked, ${written} of the zip written`;
   }
   if (step.value === InstallStep.Write && reports.packageSent !== undefined) {
     const sent = reports.packageSent;
@@ -63,9 +70,6 @@ const activity = computed((): string => {
   }
   if (step.value === InstallStep.Write && reports.step !== undefined) {
     return `Step ${reports.step.index + 1} of ${reports.step.count}: ${describeStep(reports.step.step)}`;
-  }
-  if (step.value === InstallStep.Save && reports.packageWritten !== undefined) {
-    return `${formatPercent(reports.packageWritten)} of the zip written`;
   }
   return "";
 });
@@ -119,7 +123,7 @@ onBeforeUnmount(flow.endSession);
              rail:justify-self-end rail:pt-[calc(var(--panel-top)+var(--panel-pad)+0.4rem)]"
       :steps="flow.run.value.steps"
       :current="step"
-      :stopped="phase === Phase.Stopped"
+      :current-state="CURRENT_STEP_STATE[phase]"
     />
 
     <main
@@ -127,7 +131,6 @@ onBeforeUnmount(flow.endSession);
              rail:pb-[clamp(1rem,3svh,2rem)]"
     >
       <div
-        :key="screenKey"
         class="rounded-2xl border border-border bg-surface p-(--panel-pad) text-on-surface rail:flex rail:max-h-full
                rail:flex-col rail:overflow-hidden"
       >
@@ -148,7 +151,7 @@ onBeforeUnmount(flow.endSession);
           :failure="flow.failure.value"
           :build="reports.plan?.build"
           :phone-messages="reports.phoneMessages"
-          :phone-checks="phoneChecksOfStop(reports)"
+          :phone-checks="phoneChecksOfStop(reports, step)"
           :title="flow.run.value.stoppedTitle"
           :again-label="flow.run.value.againLabel"
           @again="flow.startAgain"
@@ -167,32 +170,22 @@ onBeforeUnmount(flow.endSession);
           @connect="flow.connect"
           @cancel="flow.cancel"
         />
-        <PickFiles
-          v-else-if="reports.plan !== undefined && reports.fileWait !== undefined"
-          :build="reports.plan.build"
-          :groups="reports.fileWait.groups"
-          :picks="reports.fileWait.picks"
-          :checked="reports.fileWait.checked"
-          @pick="flow.pickFiles"
-          @cancel="flow.cancel"
-        />
         <BuildImages
           v-else-if="step === InstallStep.Build && flow.chosen.value !== undefined"
           :build="flow.chosen.value.build"
-          :plan="reports.plan"
-          :shipped="reports.shipped"
-          :stock-firmware="reports.stockFirmware"
-          :images="reports.images"
-          :failed-attempts="reports.failedAttempts"
-          :note="flow.run.value.buildNote"
+          :reports="reports"
+          @pick="flow.pickFiles"
           @cancel="flow.cancel"
         />
-        <SaveZip
-          v-else-if="step === InstallStep.Save && reports.plan !== undefined"
-          :build="reports.plan.build"
+        <PrepareZip
+          v-else-if="step === InstallStep.Save && flow.chosen.value !== undefined"
+          :build="flow.chosen.value.build"
           :file-name="flow.packageFileName.value"
-          :package-written="reports.packageWritten"
+          :reports="reports"
+          :saved="flow.savedZip.value"
+          @pick="flow.pickFiles"
           @cancel="flow.cancel"
+          @again="flow.goToRelease"
         />
         <SendZip
           v-else-if="step === InstallStep.Write && reports.plan !== undefined && reports.packageSent !== undefined"
@@ -218,14 +211,6 @@ onBeforeUnmount(flow.endSession);
         <SideloadDone
           v-else-if="phase === Phase.HandedOver && reports.plan !== undefined"
           :build="reports.plan.build"
-          :files-kept="reports.filesKept"
-          @again="flow.goToRelease"
-        />
-        <ZipSaved
-          v-else-if="phase === Phase.Saved && reports.plan !== undefined"
-          :plan="reports.plan"
-          :file-name="flow.packageFileName.value"
-          :stored-zip="flow.storedPackage.value"
           :files-kept="reports.filesKept"
           @again="flow.goToRelease"
         />

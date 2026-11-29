@@ -3,7 +3,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import AppIcon from "./AppIcon.vue";
-import { RowDetail, RowProgress, type BarRow } from "./bar_row.ts";
+import { RowProgress, type BarRow } from "./bar_row.ts";
 import BlockBar from "./BlockBar.vue";
 import BlockLoader from "./BlockLoader.vue";
 import { Icon } from "./icons.ts";
@@ -12,19 +12,20 @@ const props = defineProps<{ row: BarRow; label: string }>();
 
 interface ShownRowText {
   state: string;
-  detail: string | undefined;
+  details: string[];
   valueText: string;
 }
 
-function shownTextOf({ state, detail }: BarRow): ShownRowText {
-  switch (detail?.kind) {
-    case undefined:
-      return { state, detail: undefined, valueText: state };
-    case RowDetail.Amount:
-      return { state, detail: detail.amount, valueText: `${state}, ${detail.amount}` };
-    case RowDetail.WaitingFor:
-      return { state: "Waiting for", detail: detail.awaitedRow, valueText: `Waiting for ${detail.awaitedRow}` };
+function shownTextOf(row: BarRow): ShownRowText {
+  const amounts = row.amount === undefined ? [] : [row.amount];
+  if (row.progress !== RowProgress.Waiting) {
+    return { state: row.state, details: amounts, valueText: [row.state, ...amounts].join(", ") };
   }
+  if (row.awaitedRow === undefined) {
+    return { state: "Waiting", details: amounts, valueText: ["Waiting", ...amounts].join(", ") };
+  }
+  const waitingFor = `Waiting for ${row.awaitedRow}`;
+  return { state: "Waiting for", details: [row.awaitedRow, ...amounts], valueText: [waitingFor, ...amounts].join(", ") };
 }
 
 const shown = computed(() => shownTextOf(props.row));
@@ -53,14 +54,14 @@ const checked = computed(() => props.row.progress === RowProgress.Checked);
       class="grid justify-items-end text-sm/tight whitespace-nowrap [--icon-size:17px] [--icon-stroke:2.25]"
     >
       <span
-        :class="{ 'text-on-surface': shown.detail !== undefined }"
+        :class="{ 'text-on-surface': shown.details.length > 0 }"
         class="flex items-center gap-[0.35rem]"
       >
         <AppIcon v-if="checked" :name="Icon.Check" />
         <BlockLoader v-else-if="row.progress === RowProgress.Waiting" />
         {{ shown.state }}
       </span>
-      <span v-if="shown.detail !== undefined" class="text-[0.8125rem] tabular-nums">{{ shown.detail }}</span>
+      <span v-for="(detail, index) in shown.details" :key="index" class="text-[0.8125rem] tabular-nums">{{ detail }}</span>
     </span>
   </li>
 </template>

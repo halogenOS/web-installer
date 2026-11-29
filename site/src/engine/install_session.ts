@@ -91,8 +91,15 @@ export class InstallSession {
     );
     this.#worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = readWorkerMessage(event.data);
-      if (message === undefined) events.onCrash("The engine worker sent a message that the page cannot read.");
-      else events.onMessage(message);
+      if (message === undefined) {
+        events.onCrash("The engine worker sent a message that the page cannot read.");
+        return;
+      }
+      try {
+        events.onMessage(message);
+      } catch (cause) {
+        events.onCrash(String(cause));
+      }
     };
     const cpuChannels: CpuChannels[] = Array.from({ length: navigator.hardwareConcurrency }, () => ({
       tasks: new MessageChannel(),

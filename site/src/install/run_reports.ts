@@ -12,7 +12,7 @@ import type {
   Step,
 } from "../wasm/contract.ts";
 import { rowOfStep, type RowStep } from "./build_rows.ts";
-import { InstallStep, STEP_OF_STAGE } from "./install_steps.ts";
+import { InstallStep } from "./install_steps.ts";
 
 export interface Amount {
   done: number;
@@ -54,6 +54,12 @@ export function chosenOfAsked(groups: readonly AskedGroupReport[]): ChosenCount 
   return { chosen: files.filter((awaited) => awaited.state.kind === AwaitedFileStateKind.Chosen).length, total: files.length };
 }
 
+export function isAskOpen(fileWait: FileWait | undefined): fileWait is FileWait {
+  if (fileWait === undefined) return false;
+  const { chosen, total } = chosenOfAsked(fileWait.groups);
+  return chosen < total;
+}
+
 export type FetchedImagesReport =
   | Extract<Progress, { stage: typeof Stage.FetchingImages | typeof Stage.FetchedImagesChecked }>
   | RowWait;
@@ -89,6 +95,7 @@ export interface RunReports {
   step: StepReport | undefined;
   sent: Amount | undefined;
   packageWritten: Amount | undefined;
+  packageAwaited: RowStep | undefined;
   end: InstallEnd | undefined;
   filesKept: InstallFailure | undefined;
   packageSent: Amount | undefined;
@@ -108,6 +115,7 @@ export function emptyReports(): RunReports {
     step: undefined,
     sent: undefined,
     packageWritten: undefined,
+    packageAwaited: undefined,
     end: undefined,
     filesKept: undefined,
     packageSent: undefined,
@@ -116,29 +124,44 @@ export function emptyReports(): RunReports {
   };
 }
 
-function buildRowsChecked({ plan, images, shipped }: RunReports): boolean {
-  if (plan === undefined) return false;
-  const builtChecked = plan.built.every((partition) => images[partition]?.stage === Stage.ImageChecked);
-  return builtChecked && (plan.shipped.length === 0 || shipped?.stage === Stage.FetchedImagesChecked);
+export type BuildReports = Pick<RunReports, "plan" | "shipped" | "stockFirmware" | "images">;
+
+export function builtImagesChecked({ plan, images }: BuildReports): Amount | undefined {
+  if (plan === undefined) return undefined;
+  const checked = plan.built.filter((partition) => images[partition]?.stage === Stage.ImageChecked);
+  return { done: checked.length, total: plan.built.length };
 }
 
-export function stepOfReports(reports: RunReports): InstallStep {
-  const step = STEP_OF_STAGE[reports.stage];
-  return step === InstallStep.Save && !buildRowsChecked(reports) ? InstallStep.Build : step;
+export const ZipProgress = {
+  Waiting: "waiting",
+  Writing: "writing",
+  Saved: "saved",
+} as const;
+export type ZipProgress = (typeof ZipProgress)[keyof typeof ZipProgress];
+
+export type ZipState =
+  | { kind: typeof ZipProgress.Waiting; awaited: RowStep | undefined }
+  | { kind: typeof ZipProgress.Writing; written: Amount; awaited: RowStep | undefined }
+  | { kind: typeof ZipProgress.Saved };
+
+export function zipStateOf({ stage, packageWritten, packageAwaited }: RunReports): ZipState {
+  if (stage === Stage.PackageSaved) return { kind: ZipProgress.Saved };
+  if (packageWritten === undefined) return { kind: ZipProgress.Waiting, awaited: packageAwaited };
+  return { kind: ZipProgress.Writing, written: packageWritten, awaited: packageAwaited };
 }
 
-export function phoneChecksOfStop(reports: RunReports): readonly PhoneCheck[] {
-  return STEP_OF_STAGE[reports.stage] === InstallStep.Phone ? reports.phoneChecks : [];
+export function phoneChecksOfStop(reports: RunReports, step: InstallStep): readonly PhoneCheck[] {
+  return step === InstallStep.Phone ? reports.phoneChecks : [];
 }
 
-function rowWaitOf({ awaited }: StepWait): RowWait | undefined {
+function rowWaitOf({ awaited }: StepWait, readyMadeImages: readonly string[]): RowWait | undefined {
   if (awaited === undefined) return { stage: Stage.Waiting, awaited };
-  const row = rowOfStep(awaited);
+  const row = rowOfStep(awaited, readyMadeImages);
   return row && { stage: Stage.Waiting, awaited: row };
 }
 
 function recordWait(reports: RunReports, wait: StepWait): void {
-  const shown = rowWaitOf(wait);
+  const shown = rowWaitOf(wait, reports.plan?.shipped ?? []);
   if (shown === undefined) return;
   switch (wait.step.kind) {
     case BuildStepKind.Image:
@@ -147,9 +170,11 @@ function recordWait(reports: RunReports, wait: StepWait): void {
     case BuildStepKind.ReadyMadeImages:
       reports.shipped = shown;
       break;
+    case BuildStepKind.Zip:
+      reports.packageAwaited = shown.awaited;
+      break;
     case BuildStepKind.ReleaseFiles:
     case BuildStepKind.StockFirmware:
-    case BuildStepKind.Zip:
       break;
   }
 }
@@ -170,6 +195,7 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
     case Stage.OpeningPhone:
     case Stage.Checking:
     case Stage.ReadingRelease:
+    case Stage.PickedFilesAccepted:
       break;
     case Stage.PackageSaved:
     case Stage.SideloadEnded:
@@ -196,9 +222,6 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       if (reports.fileWait !== undefined) {
         reports.fileWait.checked[progress.pick] = { done: progress.done, total: progress.total };
       }
-      break;
-    case Stage.PickedFilesAccepted:
-      reports.fileWait = undefined;
       break;
     case Stage.FetchingStockFirmware:
     case Stage.StockFirmwareChecked:

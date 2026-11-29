@@ -14,8 +14,16 @@ import { ListingEnd } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import { createPackageFile } from "../store/install_store.ts";
 import { FileChoice } from "../store/package_file.ts";
-import { AskedFiles, BuildStepKind, PhoneProblem, PickStateKind, Stage, StepKind } from "../wasm/contract_constants.ts";
-import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
+import {
+  AskedFiles,
+  AwaitedFileStateKind,
+  BuildStepKind,
+  PhoneProblem,
+  PickStateKind,
+  Stage,
+  StepKind,
+} from "../wasm/contract_constants.ts";
+import type { AskedGroupReport, AwaitedFileState, InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
 import {
   askForThePhone,
@@ -188,6 +196,31 @@ test("saving the zip requests persistent storage and runs the release into the c
   assert.equal(page.asksBeforeLeaving(), true);
 });
 
+test("a zip run stays on its one step after the release, from the save dialog to the saved zip, and its rail lists only those two", async (context) => {
+  const { flow, page, workers, files } = flowOnPage(context);
+  const chosen = await files.root.getFileHandle("chosen.zip", { create: true });
+  page.showSaveFilePicker = () => Promise.resolve(chosen);
+  await flow.start();
+  const steps = [flow.step.value];
+  await flow.saveZip();
+  const reports: Progress[] = [
+    { stage: Stage.ReadingRelease },
+    { stage: Stage.ChoosingFiles, groups: [{ asked: AskedFiles.StockFirmware, files: [] }], picks: [] },
+    { stage: Stage.Building, partition: "vendor", done: 1, total: 2 },
+    { stage: Stage.Waiting, step: { kind: BuildStepKind.Zip }, awaited: { kind: BuildStepKind.Image, partition: "vendor" } },
+    { stage: Stage.WritingPackage, done: 1, total: 2 },
+  ];
+  for (const progress of reports) {
+    workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress });
+    steps.push(flow.step.value);
+  }
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
+  await reachedPhase(flow, Phase.Saved);
+  steps.push(flow.step.value);
+  assert.deepEqual(steps, [InstallStep.Release, ...reports.map(() => InstallStep.Save), InstallStep.Save]);
+  assert.deepEqual(flow.run.value.steps, [InstallStep.Release, InstallStep.Save]);
+});
+
 test("saving the zip without a chosen release requests no persistent storage and starts nothing", async (context) => {
   const { flow, engine, workers, files } = flowOnPage(context);
   engine.answerListing = () => Promise.resolve(listed(RELEASE, OTHER_RELEASE));
@@ -206,7 +239,7 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   await flow.saveZip();
   workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
-  assert.equal(flow.storedPackage.value, undefined);
+  assert.equal(flow.savedZip.value?.storedZip, undefined);
   assert.ok(workers.all.every((worker) => worker.ended));
 });
 
@@ -235,7 +268,7 @@ test("a zip kept in page storage is handed over once the run saved it, and the r
   await createPackageFile(`${RELEASE.build}.zip`);
   workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.PackageSaved, filesKept: undefined } });
   await reachedPhase(flow, Phase.Saved);
-  assert.equal(flow.storedPackage.value?.name, `${RELEASE.build}.zip`);
+  assert.equal(flow.savedZip.value?.storedZip?.name, `${RELEASE.build}.zip`);
   assert.ok(workers.all.every((worker) => worker.ended));
   assert.equal(page.asksBeforeLeaving(), false);
 });
@@ -402,21 +435,36 @@ test("a crash in the run stops the run as a stopped page with the crash message"
   assertStoppedBy(flow.failure.value, "The engine ran out of memory.");
 });
 
-test("files are asked for while other steps of the run go on, with the check of each pick, until the engine has them all", async (context) => {
+test("files are asked for on the step of the build while other steps of the run go on, and the ask stays once the engine has them all", async (context) => {
   const { flow, engineWorker } = await flashRun(context);
   const progress = (report: Progress): void => {
     engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: report });
   };
-  const groups = [{ asked: AskedFiles.StockFirmware, files: [] }];
+  const steps = [flow.step.value];
+  const asked = { file_name: "stock.zip", address: "https://firmware.example/stock.zip", sha256: "00", shown_size: "1 MB" };
+  const awaiting = (state: AwaitedFileState): AskedGroupReport[] => [
+    { asked: AskedFiles.StockFirmware, files: [{ file: asked, state }] },
+  ];
   const checking = { pick: 0, name: "stock.zip", state: { kind: PickStateKind.Checking } };
-  progress({ stage: Stage.ChoosingFiles, groups, picks: [] });
+  progress({ stage: Stage.ChoosingFiles, groups: awaiting({ kind: AwaitedFileStateKind.Open }), picks: [] });
+  steps.push(flow.step.value);
   progress({ stage: Stage.FetchingFiles, partition: "system", done: 1, total: 4 });
   flow.pickFiles([new File([new Uint8Array([1])], "stock.zip")]);
-  progress({ stage: Stage.ChoosingFiles, groups, picks: [checking] });
+  const checkingGroups = awaiting({ kind: AwaitedFileStateKind.Checking, picks: [0] });
+  progress({ stage: Stage.ChoosingFiles, groups: checkingGroups, picks: [checking] });
   progress({ stage: Stage.CheckingPickedFile, pick: 0, done: 1, total: 4 });
-  assert.deepEqual(flow.reports.fileWait, { groups, picks: [checking], checked: { 0: { done: 1, total: 4 } } });
+  assert.deepEqual(flow.reports.fileWait, {
+    groups: checkingGroups,
+    picks: [checking],
+    checked: { 0: { done: 1, total: 4 } },
+  });
+  const chosenGroups = awaiting({ kind: AwaitedFileStateKind.Chosen });
+  progress({ stage: Stage.ChoosingFiles, groups: chosenGroups, picks: [] });
   progress({ stage: Stage.PickedFilesAccepted });
-  assert.equal(flow.reports.fileWait, undefined);
+  steps.push(flow.step.value);
+  assert.deepEqual(flow.reports.fileWait?.groups, chosenGroups);
+  assert.deepEqual(steps, [InstallStep.Build, InstallStep.Build, InstallStep.Build]);
+  assert.equal(flow.phase.value, Phase.Running);
 });
 
 test("a check report of a pick that is no longer on the pick screen changes nothing", async (context) => {
@@ -468,6 +516,7 @@ test("a waiting step shows on its row the row of the step it waits for", async (
     stage: Stage.Waiting,
     awaited: { kind: BuildStepKind.Image, partition: "super_empty" },
   });
+  assert.deepEqual(flow.reports.packageAwaited, { kind: BuildStepKind.Image, partition: "system" });
   assert.equal(flow.step.value, InstallStep.Build);
 });
 

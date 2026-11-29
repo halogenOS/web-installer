@@ -14,8 +14,12 @@ export function shareOf({ done, total }: Amount): number {
   return total === 0 ? 1 : Math.min(done / total, 1);
 }
 
+export function formatShare(share: number): string {
+  return PERCENT.format(share);
+}
+
 export function formatPercent(amount: Amount): string {
-  return PERCENT.format(shareOf(amount));
+  return formatShare(shareOf(amount));
 }
 
 export interface MegabyteTexts {

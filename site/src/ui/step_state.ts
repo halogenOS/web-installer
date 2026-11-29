@@ -15,8 +15,10 @@ export const STEP_STATE_TEXT: Record<StepState, string> = {
   [StepState.Ahead]: "ahead",
 };
 
-export function stepStateAt(position: number, current: number, stopped: boolean): StepState {
+export type CurrentStepState = Exclude<StepState, typeof StepState.Ahead>;
+
+export function stepStateAt(position: number, current: number, currentState: CurrentStepState): StepState {
   if (position < current) return StepState.Done;
   if (position > current) return StepState.Ahead;
-  return stopped ? StepState.Stopped : StepState.Current;
+  return currentState;
 }

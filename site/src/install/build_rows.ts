@@ -17,8 +17,10 @@ function hasRow(kind: BuildStepKind): kind is LabelledStepKind {
   return kind in ROW_LABEL;
 }
 
-export function rowOfStep(step: BuildStep): RowStep | undefined {
-  if (step.kind === BuildStepKind.Image) return step;
+export function rowOfStep(step: BuildStep, readyMadeImages: readonly string[]): RowStep | undefined {
+  if (step.kind === BuildStepKind.Image) {
+    return readyMadeImages.includes(step.partition) ? { kind: BuildStepKind.ReadyMadeImages } : step;
+  }
   return hasRow(step.kind) ? { kind: step.kind } : undefined;
 }
 

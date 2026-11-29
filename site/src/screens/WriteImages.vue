@@ -30,7 +30,7 @@ const emit = defineEmits<{ chooseAgain: [] }>();
 
 const tiles = computed(() =>
   props.plan.install.map((step, index) => {
-    const state = stepStateAt(index, props.current.index, false);
+    const state = stepStateAt(index, props.current.index, StepState.Current);
     return { index, state, description: describeStep(step), ...nameStep(step) };
   }),
 );

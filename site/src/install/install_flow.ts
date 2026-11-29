@@ -20,7 +20,7 @@ import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } fr
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
 import type { InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS, type PhoneMethod } from "./install_steps.ts";
-import { emptyReports, recordProgress, stepOfReports, type RunReports } from "./run_reports.ts";
+import { emptyReports, recordProgress, type RunReports } from "./run_reports.ts";
 
 export const Phase = {
   Choosing: "choosing",
@@ -37,6 +37,10 @@ const LINKED_RELEASE_PARAMETER = "release";
 function linkedReleaseTag(): string | undefined {
   const tag = new URLSearchParams(window.location.search).get(LINKED_RELEASE_PARAMETER);
   return tag === null || tag === "" ? undefined : tag;
+}
+
+export interface SavedZip {
+  storedZip: File | undefined;
 }
 
 export type InstallFlowEngine = Pick<
@@ -87,19 +91,12 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   const run = computed(() => METHODS[method.value]);
 
-  const step = computed((): InstallStep => {
-    switch (phase.value) {
-      case Phase.Choosing:
-        return InstallStep.Release;
-      case Phase.Running:
-      case Phase.Stopped:
-        return stepOfReports(reports);
-      case Phase.Installed:
-      case Phase.HandedOver:
-      case Phase.Saved:
-        return InstallStep.Done;
-    }
-  });
+  const savedZip = computed((): SavedZip | undefined =>
+    phase.value === Phase.Saved ? { storedZip: storedPackage.value } : undefined,
+  );
+
+  const runStep = ref<InstallStep>(run.value.stepOfStage(reports.stage));
+  const step = computed((): InstallStep => (phase.value === Phase.Choosing ? InstallStep.Release : runStep.value));
 
   const connectScreen = computed((): ConnectScreen | undefined => {
     const phoneMethod = method.value;
@@ -156,6 +153,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   function onMessage(message: WorkerMessage): void {
     switch (message.kind) {
       case WorkerMessageKind.Progress:
+        runStep.value = run.value.stepOfStage(message.progress.stage);
         recordProgress(reports, message.progress);
         followRun(message.progress);
         break;
@@ -223,6 +221,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     method.value = next;
     packageFile.value = target;
     Object.assign(reports, emptyReports());
+    runStep.value = run.value.stepOfStage(reports.stage);
     failure.value = undefined;
     connectRefusal.value = undefined;
     openPhoneAsk = 0;
@@ -318,7 +317,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     chosen,
     method,
     packageFileName,
-    storedPackage,
+    savedZip,
     usbProblem,
     zipProblem,
     connectFailure,

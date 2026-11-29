@@ -4,9 +4,9 @@
 import { InstallStep, STEP_LABEL } from "../install/install_steps.ts";
 import AppIcon from "./AppIcon.vue";
 import { Icon } from "./icons.ts";
-import { STEP_STATE_TEXT, StepState, stepStateAt } from "./step_state.ts";
+import { STEP_STATE_TEXT, StepState, stepStateAt, type CurrentStepState } from "./step_state.ts";
 
-const props = defineProps<{ steps: readonly InstallStep[]; current: InstallStep; stopped: boolean }>();
+const props = defineProps<{ steps: readonly InstallStep[]; current: InstallStep; currentState: CurrentStepState }>();
 
 const STEP_CLASS: Record<StepState, { step: string; mark: string }> = {
   [StepState.Ahead]: { step: "font-medium text-on-bg-secondary", mark: "border-border bg-bg" },
@@ -20,8 +20,7 @@ function numberOf(step: InstallStep): number {
 }
 
 function stateOf(step: InstallStep): StepState {
-  if (step === InstallStep.Done && props.current === InstallStep.Done) return StepState.Done;
-  return stepStateAt(numberOf(step), numberOf(props.current), props.stopped);
+  return stepStateAt(numberOf(step), numberOf(props.current), props.currentState);
 }
 </script>
 
