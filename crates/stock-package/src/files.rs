@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use byte_io::{ByteSource, CopyError, Scratch, SourceError, visit_pieces};
-use fs_read::{ImageFile, ImageFiles};
+use fs_read::{ImageFile, ImageFiles, InodeNumber};
 use sha256::{RunningDigest, Sha256Digest};
 
 use crate::{CopyFileError, PackageError};
@@ -72,6 +72,32 @@ impl PartitionFiles {
         let file = self
             .files
             .file(path)
+            .map_err(|source| PackageError::Filesystem {
+                partition: self.partition.clone(),
+                source,
+            })?
+            .ok_or_else(|| self.file_missing(path))?;
+        Ok(PartitionFile {
+            path: path.to_owned(),
+            file,
+        })
+    }
+
+    /// The regular file whose inode has the number `inode`, which the image lists as `path`, found
+    /// without a lookup of `path` and without reading its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PackageError::Filesystem`] when the function cannot read the inode, and
+    /// [`PackageError::FileMissing`] for `path` when the image holds no regular file at the inode.
+    pub fn file_by_inode(
+        &self,
+        inode: InodeNumber,
+        path: &str,
+    ) -> Result<PartitionFile, PackageError> {
+        let file = self
+            .files
+            .file_by_inode(inode)
             .map_err(|source| PackageError::Filesystem {
                 partition: self.partition.clone(),
                 source,

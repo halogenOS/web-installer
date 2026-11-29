@@ -26,6 +26,7 @@ use zip_records::LONGEST_END_RECORD_LEN;
 
 pub use error::{CopyFileError, PackageError};
 pub use files::{PartitionFile, PartitionFiles};
+pub use fs_read::InodeNumber;
 pub use package_files::{PackageFile, PackageFiles};
 
 use crate::partition::PartitionImage;

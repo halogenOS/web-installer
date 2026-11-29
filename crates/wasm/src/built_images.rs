@@ -9,8 +9,8 @@ use std::rc::Rc;
 use byte_io::{Body, ByteSource, SliceSource, SourceBody};
 use image_build::{FileToFill, ImageBuildError, build_image};
 use release::{
-    BuiltImage, BuiltImageFiles, BuiltImageStores, Origin, PartitionName, Release, ReleaseFile,
-    SourceIndex, StoredFile,
+    BuiltImage, BuiltImageFiles, BuiltImageStores, Content, Image, ImagePath, Origin,
+    PartitionName, Release, ReleaseFile, SourceIndex, StockSpan, StoredFile,
 };
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
@@ -32,6 +32,10 @@ use crate::stock_files::StockFile;
 use crate::stored_files::{Destination, StoredFileUnreadable, StoredName, create_stored_file};
 
 type StockFilesBySource = BTreeMap<SourceIndex, Vec<StockFile>>;
+
+/// The span of each stock file whose span the release lists, by its source, its partition and
+/// its path.
+type StockSpans<'r> = BTreeMap<(SourceIndex, &'r PartitionName, &'r ImagePath), StockSpan>;
 
 pub(crate) struct ImageFetches<'a> {
     pub(crate) partition: &'a PartitionName,
@@ -68,6 +72,7 @@ pub(crate) fn built_image_fetches<'a>(
     kept: &[&PartitionName],
 ) -> Result<Vec<ImageFetches<'a>>, ReleaseFilesError> {
     let mut fetched_shared = BTreeSet::new();
+    let spans = stock_spans(release);
     stores
         .images
         .iter()
@@ -83,6 +88,7 @@ pub(crate) fn built_image_fetches<'a>(
             split_store_files(
                 release,
                 published,
+                &spans,
                 files.partition,
                 unshared.chain(shared_first),
                 own,
@@ -198,11 +204,32 @@ fn placed<'f, 'a: 'f>(
         .collect()
 }
 
+fn stock_spans(release: &Release) -> StockSpans<'_> {
+    release
+        .parts()
+        .images
+        .values()
+        .filter_map(Image::built)
+        .flat_map(|image| image.unfree_files.values())
+        .filter_map(|content| match content {
+            Content::Stock {
+                source,
+                partition,
+                path,
+                stock_span: Some(span),
+                ..
+            } => Some(((*source, partition, path), *span)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The fetches of the files that `built` reads from its own store, recorded in `own`, and from
 /// the shared store, recorded in `shared`, each paired with the record of its store.
 fn split_store_files<'s, 'a: 's>(
     release: &Release,
     published: &PublishedRelease,
+    spans: &StockSpans<'_>,
     built: &'a PartitionName,
     files: impl IntoIterator<Item = (&'s StoredFile<'a>, &'s FileStoreRecord<'a>)>,
     own: &FileStoreRecord<'a>,
@@ -244,6 +271,7 @@ fn split_store_files<'s, 'a: 's>(
                         size: stored.size,
                         to: to.name.to_string(),
                         offset: stored.offset,
+                        span: spans.get(&(source, partition, path)).copied(),
                     });
                 continue;
             }
@@ -352,5 +380,106 @@ impl CpuWork for ImageBuild {
         out.flush()
             .map_err(|error| build_failure(ImageBuildError::Output(error)))?;
         Ok(written.sha256)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn stock_file(path: &str, span: Option<Value>) -> Value {
+        let digest = Sha256Digest::of(path.as_bytes());
+        let mut file = json!({
+            "kind": "stock",
+            "source": 0,
+            "partition": "vendor",
+            "path": path,
+            "stock_sha256": digest,
+            "stock_size": 100,
+            "sha256": digest,
+            "size": 100,
+        });
+        if let Some(span) = span {
+            file["stock_span"] = span;
+        }
+        file
+    }
+
+    fn release_of(unfree_files: &Value) -> Release {
+        let digest = Sha256Digest::of(b"a part of the release");
+        let signatures = "AQID";
+        Release::from_json(
+            &json!({
+                "format": 3,
+                "device": "device",
+                "build": "build",
+                "requirements": [],
+                "sources": [{
+                    "kind": "image_archive",
+                    "parts": [{
+                        "file_name": "image.7z",
+                        "address": "https://github.com/maker/firmware/releases/download/v1/image.7z",
+                        "sha256": digest,
+                        "size": 1000,
+                    }],
+                }],
+                "images": {"vendor": {
+                    "kind": "built",
+                    "size": 4096,
+                    "sha256": digest,
+                    "free_bytes": {"sha256": digest, "size": 5},
+                    "unfree_files": unfree_files,
+                }},
+                "install": [],
+                "package": {
+                    "facts": {
+                        "build": {
+                            "device": "device",
+                            "fingerprint": "maker/device/device:17/CP2A/1:user/release-keys",
+                            "incremental": "1",
+                            "sdk_level": 37,
+                            "security_patch_level": "2026-11-01",
+                            "timestamp": 0,
+                        },
+                        "ota_certificate":
+                            "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n",
+                    },
+                    "partitions": {},
+                    "payload_crc32": 0,
+                    "signatures": {
+                        "metadata": signatures,
+                        "payload": signatures,
+                        "whole_file": signatures,
+                    },
+                    "sha256": digest,
+                    "size": 1,
+                },
+            })
+            .to_string(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn only_the_stock_files_that_list_their_span_have_one_by_their_source_partition_and_path() {
+        let release = release_of(&json!({
+            "etc/listed": stock_file(
+                "etc/listed",
+                Some(json!({"inode": 12, "start": 4096, "end": 4195})),
+            ),
+            "etc/unlisted": stock_file("etc/unlisted", None),
+        }));
+        let vendor = PartitionName::try_from("vendor".to_owned()).unwrap();
+        let listed = ImagePath::try_from("etc/listed".to_owned()).unwrap();
+
+        assert_eq!(
+            stock_spans(&release),
+            BTreeMap::from([(
+                (SourceIndex(0), &vendor, &listed),
+                StockSpan::new(12, 4096, 4195).unwrap()
+            )])
+        );
     }
 }

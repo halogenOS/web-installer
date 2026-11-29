@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::slice;
 
 use byte_io::ByteSource;
-use release::{Image, ImagePath, PartitionName, SourceIndex};
+use release::{Image, ImagePath, PartitionName, SourceIndex, StockSpan};
 use serde::{Deserialize, Serialize};
 use sha256::Sha256Digest;
 use stock_package::{CopyFileError, PackageFiles};
@@ -312,6 +312,9 @@ pub(crate) struct StockFile {
     /// The name of the stored file of the store that the file is copied into.
     pub(crate) to: String,
     pub(crate) offset: u64,
+    /// Where the file lies in the image of its stock partition, `None` where the release does not
+    /// list it.
+    pub(crate) span: Option<StockSpan>,
 }
 
 #[derive(Deserialize, Serialize, Tsify)]
@@ -409,6 +412,7 @@ mod tests {
             size: to_len(content.len()),
             to: StoredName::SharedStore(StoreFile::First).to_string(),
             offset: 0,
+            span: None,
         }
     }
 

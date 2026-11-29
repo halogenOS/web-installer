@@ -67,11 +67,14 @@ mod tests {
         DirEntry, FileType, INODE_SLOT, Inode, Superblock, directory_block,
     };
     use futures_util::FutureExt;
+    use release::StockSpan;
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
     use sha256::Sha256Digest;
+    use stock_package::PackageError;
 
     use super::*;
     use crate::image_archive_files::copy_partition_files;
+    use crate::release_files_failure::ReleaseFilesError;
     use crate::stock_file_sink::StockFileSink;
     use crate::stock_files::StockFile;
     use crate::stored_files::{StoreFile, StoredName};
@@ -182,6 +185,7 @@ mod tests {
             size: to_len(content.len()),
             to: StoredName::SharedStore(StoreFile::First).to_string(),
             offset: to_len(offset),
+            span: None,
         }];
         let store = RefCell::new(vec![0; offset + content.len() + BLOCK]);
         let reports = RefCell::new(Vec::new());
@@ -223,9 +227,13 @@ mod tests {
         content: &'f [u8],
     }
 
+    /// The node id of the `n`th file of [`erofs_of_plain_files`].
+    fn nid_of(n: usize) -> usize {
+        ROOT_NID + 1 + n
+    }
+
     fn erofs_of_plain_files(files: &[PlainFile<'_>]) -> Vec<u8> {
         let blocks = 1 + files.iter().map(|file| file.block).max().unwrap();
-        let nid_of = |n: usize| ROOT_NID + 1 + n;
         let inode_at = |nid: usize| META_BLOCK * BLOCK + nid * INODE_SLOT;
         let mut image = vec![0; blocks * BLOCK];
         Superblock {
@@ -274,8 +282,8 @@ mod tests {
         image
     }
 
-    #[test]
-    fn copies_the_stock_files_of_a_partition_in_the_order_of_their_paths() {
+    /// The vendor image of [`two_plain_files`], which stores the second file before the first.
+    fn two_plain_files() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let (first, second) = (image_bytes(4, 1000), image_bytes(5, 2000));
         let vendor = erofs_of_plain_files(&[
             PlainFile {
@@ -289,33 +297,32 @@ mod tests {
                 content: &second,
             },
         ]);
-        let stock_file = |path: &str, content: &[u8], to, offset: usize| StockFile {
+        (vendor, first, second)
+    }
+
+    fn stock_file(path: &str, content: &[u8], offset: usize, inode: Option<usize>) -> StockFile {
+        StockFile {
             partition: "vendor".parse().unwrap(),
             path: path.parse().unwrap(),
             sha256: Sha256Digest::of(content),
             size: to_len(content.len()),
-            to,
+            to: format!("{path} at {offset}"),
             offset: to_len(offset),
-        };
-        let stock_files = [
-            stock_file(
-                "b-stored-before",
-                &second,
-                StoredName::OwnStore(&"vendor".parse().unwrap(), StoreFile::First).to_string(),
-                first.len(),
-            ),
-            stock_file(
-                "a-stored-after",
-                &first,
-                StoredName::SharedStore(StoreFile::First).to_string(),
-                0,
-            ),
-        ];
-        let store = RefCell::new(vec![0; first.len() + second.len()]);
-        let copied_to = RefCell::new(Vec::new());
+            span: inode.map(|inode| StockSpan::new(to_len(inode), 0, 0).unwrap()),
+        }
+    }
 
-        let _copied: u64 = copy_partition_files(
-            packed_vendor(&vendor),
+    /// Copies `stock_files` from `vendor` into a store of `len` bytes, and returns the result of
+    /// the copy, the store and the stored files written to, in order.
+    fn copy_into_store(
+        vendor: &[u8],
+        stock_files: &[StockFile],
+        len: usize,
+    ) -> (Result<u64, ReleaseFilesError>, Vec<u8>, Vec<String>) {
+        let store = RefCell::new(vec![0; len]);
+        let copied_to = RefCell::new(Vec::new());
+        let copied = copy_partition_files(
+            packed_vendor(vendor),
             &"vendor".parse().unwrap(),
             &stock_files.iter().collect::<Vec<_>>(),
             async |to: &str, at| {
@@ -328,11 +335,55 @@ mod tests {
             &|_| {},
         )
         .now_or_never()
-        .unwrap()
         .unwrap();
+        (copied, store.into_inner(), copied_to.into_inner())
+    }
 
+    #[test]
+    fn copies_the_stock_files_of_a_partition_in_the_order_of_their_paths() {
+        let (vendor, first, second) = two_plain_files();
+        let stock_files = [
+            stock_file("b-stored-before", &second, first.len(), None),
+            stock_file("a-stored-after", &first, 0, None),
+        ];
+
+        let (copied, store, copied_to) =
+            copy_into_store(&vendor, &stock_files, first.len() + second.len());
+
+        assert_eq!(copied.unwrap(), to_len(first.len() + second.len()));
         let in_path_order = [&stock_files[1], &stock_files[0]].map(|file| file.to.clone());
-        assert_eq!(*copied_to.borrow(), in_path_order);
-        assert_eq!(store.into_inner(), [first, second].concat());
+        assert_eq!(copied_to, in_path_order);
+        assert_eq!(store, [first, second].concat());
+    }
+
+    #[test]
+    fn a_stock_file_whose_span_the_release_lists_is_opened_by_its_inode_not_its_path() {
+        let (vendor, _, second) = two_plain_files();
+        let stock_files = [stock_file("no/such/path", &second, 0, Some(nid_of(1)))];
+
+        let (copied, store, _) = copy_into_store(&vendor, &stock_files, second.len());
+
+        assert_eq!(copied.unwrap(), to_len(second.len()));
+        assert_eq!(store, second);
+    }
+
+    #[test]
+    fn a_listed_inode_that_is_no_regular_file_misses_the_file_of_the_listed_path() {
+        let (vendor, _, second) = two_plain_files();
+        let stock_files = [stock_file("b-stored-before", &second, 0, Some(ROOT_NID))];
+
+        let (copied, _, copied_to) = copy_into_store(&vendor, &stock_files, second.len());
+
+        assert!(
+            matches!(
+                &copied,
+                Err(ReleaseFilesError::StockImageFile(error)) if matches!(
+                    &**error,
+                    PackageError::FileMissing { path, .. } if path == "b-stored-before"
+                )
+            ),
+            "{copied:?}"
+        );
+        assert!(copied_to.is_empty());
     }
 }

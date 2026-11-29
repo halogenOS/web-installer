@@ -10,7 +10,7 @@ use image_archive::{ArchiveError, Decoded, ImageArchive};
 use release::PartitionName;
 use serde::{Deserialize, Serialize};
 use sha256::{RunningDigest, Sha256Digest};
-use stock_package::{CopyFileError, PartitionFiles};
+use stock_package::{CopyFileError, InodeNumber, PartitionFiles};
 use tsify::Tsify;
 
 use crate::cpu_job::JobFile;
@@ -132,7 +132,8 @@ pub(crate) fn files_by_partition(
 
 /// Copies each of `files` from the filesystem of `image` right after finding it, so the first file
 /// is copied before the last one is found. The files go in the order of their paths, which keeps
-/// the files of one directory together.
+/// the files of one directory together. A file whose span the release lists is opened by its inode,
+/// any other file is found by its path.
 pub(crate) async fn copy_partition_files<S: StockFileSink>(
     image: PackedImage,
     partition: &PartitionName,
@@ -147,9 +148,12 @@ pub(crate) async fn copy_partition_files<S: StockFileSink>(
     in_path_order.sort_by(|a, b| a.path.as_str().cmp(b.path.as_str()));
     let mut done = 0;
     for file in in_path_order {
-        let found = image_files
-            .find_file(file.path.as_str())
-            .map_err(image_file_failure)?;
+        let path = file.path.as_str();
+        let found = match file.span {
+            Some(span) => image_files.file_by_inode(InodeNumber::new(span.inode()), path),
+            None => image_files.find_file(path),
+        }
+        .map_err(image_file_failure)?;
         let to = &file.to;
         let mut sink = sink_at(to, file.offset).await?;
         done += image_files
