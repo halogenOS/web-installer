@@ -129,10 +129,11 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
   }
 });
 
-test("a retry, phone text, taken phone, given-up phone ask or failure message is read when it has its field", () => {
+test("a retry, phone text, opened phone ask, taken phone, given-up phone ask or failure message is read when it has its field", () => {
   const messages = [
     { kind: WorkerMessageKind.Retrying, failedAttempts: 2 },
     { kind: WorkerMessageKind.PhoneMessage, text: "erasing" },
+    { kind: WorkerMessageKind.PhoneAskOpened, ask: 0 },
     { kind: WorkerMessageKind.PhoneTaken, ask: 0 },
     { kind: WorkerMessageKind.PhoneAskGivenUp, ask: 1 },
     { kind: WorkerMessageKind.Failed, failure: FAILURE },
@@ -144,6 +145,7 @@ test("a worker message with an unknown kind or a field of the wrong type is not 
   const messages = [
     { kind: WorkerMessageKind.Retrying, failedAttempts: "2" },
     { kind: WorkerMessageKind.PhoneMessage },
+    { kind: WorkerMessageKind.PhoneAskOpened, ask: 0.5 },
     { kind: WorkerMessageKind.PhoneTaken },
     { kind: WorkerMessageKind.PhoneAskGivenUp, ask: "1" },
     { kind: WorkerMessageKind.Failed, failure: { cause: "lost" } },

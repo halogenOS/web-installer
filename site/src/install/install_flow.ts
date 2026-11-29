@@ -81,7 +81,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   const zipProblem = shallowRef<InstallFailure | undefined>();
   const connectRefusal = shallowRef<PhoneRefusal | undefined>();
   const connectFailure = computed(() => connectRefusal.value?.failure);
-  let openPhoneAsk = 0;
+  let lastOpenedPhoneAsk: number | undefined;
   const askOfPendingChoice = ref<number | undefined>();
   const chosenPhoneWithRun = ref(false);
   const riskAccepted = ref(false);
@@ -157,12 +157,15 @@ export function useInstallFlow(engine: InstallFlowEngine) {
         recordProgress(reports, message.progress);
         followRun(message.progress);
         break;
+      case WorkerMessageKind.PhoneAskOpened:
+        lastOpenedPhoneAsk = message.ask;
+        break;
       case WorkerMessageKind.PhoneTaken:
-        endPhoneAsk(message.ask);
+        endChoiceFor(message.ask);
         chosenPhoneWithRun.value = true;
         break;
       case WorkerMessageKind.PhoneAskGivenUp:
-        endPhoneAsk(message.ask);
+        endChoiceFor(message.ask);
         break;
       case WorkerMessageKind.Retrying:
         reports.failedAttempts = message.failedAttempts;
@@ -174,11 +177,6 @@ export function useInstallFlow(engine: InstallFlowEngine) {
         stop(message.failure);
         break;
     }
-  }
-
-  function endPhoneAsk(ask: number): void {
-    openPhoneAsk = ask + 1;
-    endChoiceFor(ask);
   }
 
   function endChoiceFor(ask: number): void {
@@ -224,7 +222,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     runStep.value = run.value.stepOfStage(reports.stage);
     failure.value = undefined;
     connectRefusal.value = undefined;
-    openPhoneAsk = 0;
+    lastOpenedPhoneAsk = undefined;
     askOfPendingChoice.value = undefined;
     chosenPhoneWithRun.value = false;
     phase.value = Phase.Running;
@@ -275,8 +273,8 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   async function handPhoneToRun(): Promise<void> {
     const screen = connectScreen.value;
-    if (screen === undefined || askOfPendingChoice.value !== undefined) return;
-    const ask = openPhoneAsk;
+    const ask = lastOpenedPhoneAsk;
+    if (screen === undefined || ask === undefined || askOfPendingChoice.value !== undefined) return;
     askOfPendingChoice.value = ask;
     const phone = await choosePhone(SPOKEN_INTERFACE[screen.method]);
     if (phone === undefined) {

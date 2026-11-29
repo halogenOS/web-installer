@@ -31,6 +31,7 @@ import {
   giveUpThePhoneAsk,
   listed,
   NAMED_FAILURE,
+  openThePhoneAsk,
   phoneProblemFailure,
   SAVE_DIALOG_FAILURE,
   takeThePhone,
@@ -59,6 +60,7 @@ async function flashRun(context: TestContext): Promise<FlowOnPage & { engineWork
   await onPage.flow.start();
   await onPage.flow.flash();
   await onPage.workers.engine().firstPageMessage();
+  openThePhoneAsk(onPage.workers.engine(), 0);
   return { ...onPage, engineWorker: onPage.workers.engine() };
 }
 
@@ -294,10 +296,12 @@ test("a crash of a processor worker stops the zip as a stopped page with the cra
   assertStoppedBy(flow.failure.value, "The processor worker ran out of memory.");
 });
 
-test("flashing over USB requests persistent storage and runs the install of the release before any phone is chosen", async (context) => {
+test("flashing over USB requests persistent storage and runs the install of the release before any phone is chosen, and offers no phone choice before the run tells which phone ask is open", async (context) => {
   const { flow, usbSystem, workers, files } = flowOnPage(context);
   await flow.start();
   await flow.flash();
+  flow.riskAccepted.value = true;
+  await flow.connect();
   assert.equal(files.persistRequests, 1);
   assert.equal(flow.phase.value, Phase.Running);
   assert.equal(flow.method.value, InstallMethod.Flash);
@@ -334,6 +338,7 @@ test("a second click on Connect before the run takes the chosen phone sends no s
   await flow.connect();
   assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 }]);
   takeThePhone(engineWorker, 0);
+  openThePhoneAsk(engineWorker, 1);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
   engineWorker.sendToPage({
     kind: WorkerMessageKind.Progress,
@@ -364,6 +369,7 @@ test("a phone that the run refuses shows the refusal and lets the person connect
   flow.riskAccepted.value = true;
   await flow.connect();
   takeThePhone(engineWorker, 0);
+  openThePhoneAsk(engineWorker, 1);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.OpeningPhone } });
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Checking } });
   engineWorker.sendToPage({
@@ -558,6 +564,7 @@ test("choosing the phone again before the run takes the chosen phone sends no se
   await flow.choosePhoneAgain();
   assert.deepEqual(engineWorker.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID, ask: 0 }]);
   takeThePhone(engineWorker, 0);
+  openThePhoneAsk(engineWorker, 1);
   await flow.choosePhoneAgain();
   assert.deepEqual(engineWorker.pageMessages.slice(1), [
     { kind: PageMessageKind.PhoneChosen, phone: OTHER_PHONE_ID, ask: 0 },
@@ -565,7 +572,7 @@ test("choosing the phone again before the run takes the chosen phone sends no se
   ]);
 });
 
-test("a phone chosen again after the run gave up the wait goes with the number of that wait, and choosing the phone again works once the run gave it up", async (context) => {
+test("a phone chosen again after the run gave up the wait goes with the number of that wait, and choosing the phone again goes with the number of the phone ask that the run opened next", async (context) => {
   const { flow, usbSystem, engineWorker } = await flashRun(context);
   let closeChooser: ((chosen: UsbDeviceDouble) => void) | undefined;
   usbSystem.choose = () =>
@@ -576,6 +583,7 @@ test("a phone chosen again after the run gave up the wait goes with the number o
   await flow.choosePhoneAgain();
   assert.equal(usbSystem.requestedFilters.length, 1);
   giveUpThePhoneAsk(engineWorker, 0);
+  openThePhoneAsk(engineWorker, 1);
   await waitForEventLoopTurn();
   closeChooser?.(fastbootPhone(OTHER_PHONE));
   await choosing;

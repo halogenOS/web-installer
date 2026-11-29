@@ -8,7 +8,14 @@ import { ADB_INTERFACE } from "../device/usb.ts";
 import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import { Stage } from "../wasm/contract_constants.ts";
-import { askForThePhone, flowOnPage, NAMED_FAILURE, takeThePhone, type FlowOnPage } from "./flow_on_page.ts";
+import {
+  askForThePhone,
+  flowOnPage,
+  NAMED_FAILURE,
+  openThePhoneAsk,
+  takeThePhone,
+  type FlowOnPage,
+} from "./flow_on_page.ts";
 import { Phase } from "./install_flow.ts";
 import { InstallMethod, InstallStep } from "./install_steps.ts";
 
@@ -18,6 +25,7 @@ async function sideloadRun(context: TestContext): Promise<FlowOnPage & { engineW
   await onPage.flow.start();
   await onPage.flow.sideload();
   await onPage.workers.engine().firstPageMessage();
+  openThePhoneAsk(onPage.workers.engine(), 0);
   return { ...onPage, engineWorker: onPage.workers.engine() };
 }
 
@@ -69,6 +77,7 @@ test("a connection that ended after the whole zip went out shows that the phone 
   flow.riskAccepted.value = true;
   await flow.connect();
   takeThePhone(engineWorker, 0);
+  openThePhoneAsk(engineWorker, 1);
   engineWorker.sendToPage({ kind: WorkerMessageKind.Progress, progress: endedAfterZipSent });
   assert.equal(flow.connectScreen.value?.refusal?.phoneMayShowInstallResult, true);
   askForThePhone(engineWorker);

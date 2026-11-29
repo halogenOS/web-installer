@@ -11,6 +11,7 @@ export class PhoneAsks {
 
   constructor(post: (message: WorkerMessage) => void) {
     this.#post = post;
+    this.#postOpenAsk();
   }
 
   async takeChosenPhone(signal: AbortSignal): Promise<PhoneId> {
@@ -19,13 +20,19 @@ export class PhoneAsks {
       const phone = await this.#phones.next(signal);
       this.#ask = ask + 1;
       this.#post({ kind: WorkerMessageKind.PhoneTaken, ask });
+      this.#postOpenAsk();
       return phone;
     } catch (abortReason) {
       this.#ask = ask + 1;
       this.#phones = new Waits();
       this.#post({ kind: WorkerMessageKind.PhoneAskGivenUp, ask });
+      this.#postOpenAsk();
       throw abortReason;
     }
+  }
+
+  #postOpenAsk(): void {
+    this.#post({ kind: WorkerMessageKind.PhoneAskOpened, ask: this.#ask });
   }
 
   receiveChosenPhone(phone: PhoneId, chosenForAsk: number): void {

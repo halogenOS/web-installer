@@ -56,6 +56,7 @@ export const WorkerMessageKind = {
   Progress: "progress",
   Retrying: "retrying",
   PhoneMessage: "phone_message",
+  PhoneAskOpened: "phone_ask_opened",
   PhoneTaken: "phone_taken",
   PhoneAskGivenUp: "phone_ask_given_up",
   Failed: "failed",
@@ -65,6 +66,7 @@ export type WorkerMessage =
   | { kind: typeof WorkerMessageKind.Progress; progress: Progress }
   | { kind: typeof WorkerMessageKind.Retrying; failedAttempts: number }
   | { kind: typeof WorkerMessageKind.PhoneMessage; text: string }
+  | { kind: typeof WorkerMessageKind.PhoneAskOpened; ask: number }
   | { kind: typeof WorkerMessageKind.PhoneTaken; ask: number }
   | { kind: typeof WorkerMessageKind.PhoneAskGivenUp; ask: number }
   | { kind: typeof WorkerMessageKind.Failed; failure: InstallFailure };
@@ -296,6 +298,7 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
     return { kind, failedAttempts };
   }
   if (kind === WorkerMessageKind.PhoneMessage && typeof text === "string") return { kind, text };
+  if (kind === WorkerMessageKind.PhoneAskOpened && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.PhoneTaken && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.PhoneAskGivenUp && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.Failed && isInstallFailure(failure)) return { kind, failure };
