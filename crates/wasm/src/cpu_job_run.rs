@@ -12,6 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 extern "C" {
+    #[derive(Clone)]
     pub(crate) type AbortController;
 
     #[wasm_bindgen(constructor)]
@@ -22,6 +23,9 @@ extern "C" {
 
     #[wasm_bindgen(method)]
     fn abort(this: &AbortController);
+
+    #[wasm_bindgen(method, js_name = abort)]
+    pub(crate) fn abort_with(this: &AbortController, reason: &JsValue);
 }
 
 pub(crate) struct CpuJobRun {

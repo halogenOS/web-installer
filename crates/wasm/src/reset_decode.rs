@@ -17,6 +17,8 @@ use crate::release_files_failure::ReleaseFilesError;
 
 pub(crate) trait ArchiveDecode {
     type Decoded: Serialize + DeserializeOwned;
+    /// The progress that the decode reports while it runs.
+    type Report: DeserializeOwned;
 
     async fn decode(
         self,
@@ -64,6 +66,7 @@ where
     Self: Into<CpuJob>,
 {
     type Reply = W::Decoded;
+    type Report = W::Report;
 
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError> {
         let from = DecodeStart::BlockStart {
@@ -79,6 +82,7 @@ where
     Self: Into<CpuJob>,
 {
     type Reply = ResetDecode<W::Decoded>;
+    type Report = W::Report;
 
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError> {
         let from = DecodeStart::Reset {

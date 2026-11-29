@@ -19,7 +19,7 @@ use crate::cpu_page::CpuStorage;
 use crate::firmware_source::FirmwareSource;
 use crate::image_archive_files::{JobArchive, StockArchive, WrittenBytes};
 use crate::kept_stores::KeptStores;
-use crate::page::Storage;
+use crate::page::{JobProgress, Storage};
 use crate::progress::Progress;
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::reset_decode::{ArchiveDecode, DecodeStart};
@@ -211,6 +211,7 @@ pub(crate) enum PackageFilesCopy {
 
 impl CpuWork for PackageFilesRead {
     type Reply = PackageFilesCopy;
+    type Report = JobProgress;
 
     async fn run(self, page: &CpuStorage) -> Result<PackageFilesCopy, ReleaseFilesError> {
         let Self {
@@ -339,6 +340,7 @@ pub(crate) struct StockFilesRead {
 
 impl ArchiveDecode for StockFilesRead {
     type Decoded = ();
+    type Report = StockFilesCopied;
 
     async fn decode(self, page: &CpuStorage, from: DecodeStart) -> Result<(), ReleaseFilesError> {
         let archive = JobArchive::open(page, &self.parts)?;
@@ -361,6 +363,7 @@ pub(crate) struct StockImageUnpack {
 
 impl ArchiveDecode for StockImageUnpack {
     type Decoded = WrittenBytes;
+    type Report = JobProgress;
 
     async fn decode(
         self,

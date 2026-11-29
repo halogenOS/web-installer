@@ -17,7 +17,7 @@ use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::firmware_source::FirmwareSource;
 use crate::image_archive_files::{StockArchive, WrittenBytes, files_by_partition};
 use crate::kept_stores::KeptStores;
-use crate::page::Storage;
+use crate::page::{JobProgress, Storage};
 use crate::progress::{BlockEdge, Progress};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::reset_decode::{ArchiveDecode, FromBlockStart, FromReset, ResetDecode};
@@ -162,8 +162,8 @@ impl<W, F> ImageDecode for OneJob<'_, F>
 where
     F: Fn(Vec<JobFile>) -> W,
     W: ArchiveDecode,
-    FromBlockStart<W>: CpuWork<Reply = W::Decoded>,
-    FromReset<W>: CpuWork<Reply = ResetDecode<W::Decoded>>,
+    FromBlockStart<W>: CpuWork<Reply = W::Decoded, Report = JobProgress>,
+    FromReset<W>: CpuWork<Reply = ResetDecode<W::Decoded>, Report = JobProgress>,
 {
     type Decoded = W::Decoded;
 

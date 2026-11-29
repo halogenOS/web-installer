@@ -14,7 +14,7 @@ use crate::built_images::ImageBuild;
 use crate::cpu_page::{CpuPage, CpuStorage};
 use crate::host::HostFailure;
 use crate::image_archive_files::WrittenBytes;
-use crate::page::Storage;
+use crate::page::{JobProgress, Storage};
 use crate::picked_files::{PickedContent, PickedFileRead};
 use crate::release_files_failure::{CpuFailure, ReleaseFilesError};
 use crate::reset_decode::{FromBlockStart, FromReset, ResetDecode};
@@ -84,6 +84,8 @@ const CPU_JOB_KIND_DECLARATION: &str = r#"export type CpuJobKind = KeyOfEachMemb
 
 pub(crate) trait CpuWork: Into<CpuJob> {
     type Reply: Serialize + DeserializeOwned;
+    /// The progress that the work reports while it runs.
+    type Report: DeserializeOwned;
 
     async fn run(self, page: &CpuStorage) -> Result<Self::Reply, ReleaseFilesError>;
 }
@@ -139,7 +141,7 @@ pub struct CpuJobOutcome(JobOutcome<CpuJobReply>);
 const JOB_OUTCOME_KIND_DECLARATION: &str = r#"export type JobOutcomeKind = CpuJobOutcome["kind"];"#;
 
 /// Runs `work` on a processor worker, whose progress goes to the page.
-pub(crate) async fn run_on_cpu<W: CpuWork>(
+pub(crate) async fn run_on_cpu<W: CpuWork<Report = JobProgress>>(
     storage: &Storage,
     work: W,
 ) -> Result<W::Reply, ReleaseFilesError> {
@@ -150,18 +152,25 @@ pub(crate) async fn run_on_cpu<W: CpuWork>(
     .await
 }
 
-/// Runs `work` on a processor worker, and hands `report` each progress that it reports.
+/// Runs `work` on a processor worker, and hands `report` each progress that it reports. A report
+/// that is no progress of the work ends the job at once with a [host contract
+/// violation](crate#failures).
 pub(crate) async fn run_on_cpu_reporting<W: CpuWork>(
     storage: &Storage,
     work: W,
-    report: impl Fn(JsValue) + 'static,
+    report: impl Fn(W::Report) + 'static,
 ) -> Result<W::Reply, ReleaseFilesError> {
     let job: CpuJob = work.into();
     let workers = job.workers();
     let job = serde_wasm_bindgen::to_value(&job)
         .map_err(|error| HostFailure::contract_violation(error.to_string()))?;
+    let read_report = move |progress| {
+        serde_wasm_bindgen::from_value(progress)
+            .map(&report)
+            .map_err(|error| HostFailure::contract_violation(error.to_string()))
+    };
     let ended = storage
-        .start_cpu_job(job, workers, report)?
+        .start_cpu_job(job, workers, read_report)?
         .await
         .map_err(|thrown| ReleaseFilesError::Page(HostFailure::of_exception(&thrown)))?;
     match serde_wasm_bindgen::from_value(ended)

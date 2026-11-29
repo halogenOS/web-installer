@@ -20,7 +20,7 @@ use wasm_bindgen::JsValue;
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
 use crate::cpu_page::CpuStorage;
 use crate::host::HostFailure;
-use crate::page::{PickedPageFile, Storage};
+use crate::page::{JobProgress, PickedPageFile, Storage};
 use crate::pick_refusal::{PickReadFault, PickRefusal};
 use crate::pick_screen::{AskedPlace, PickId, PickScreen, PickTaken};
 use crate::progress::{Progress, ShownPercent};
@@ -213,6 +213,7 @@ pub(crate) enum PickedContent {
 
 impl CpuWork for PickedFileRead {
     type Reply = PickedContent;
+    type Report = JobProgress;
 
     async fn run(self, page: &CpuStorage) -> Result<PickedContent, ReleaseFilesError> {
         match page

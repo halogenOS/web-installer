@@ -13,11 +13,9 @@ use std::rc::Rc;
 use futures_util::future::try_join_all;
 use image_archive::{DecoderStart, WalkedStarts};
 use release::{PartitionName, StockSpan};
-use wasm_bindgen::JsValue;
 
 use crate::archive_ranges::ImageDecode;
 use crate::cpu_job::{CpuWork, run_on_cpu, run_on_cpu_reporting};
-use crate::host::HostFailure;
 use crate::image_archive_files::StockArchive;
 use crate::page::Storage;
 use crate::progress::Progress;
@@ -61,34 +59,25 @@ impl StockFileJobs<'_> {
 
     /// Runs the work that `job` gives for the copy of the files of each of `jobs`, all at once,
     /// and reports the bytes that all of them copied.
-    async fn run_at_once<J: CpuWork>(
+    async fn run_at_once<J: CpuWork<Report = StockFilesCopied>>(
         &self,
         jobs: Vec<Vec<StockFile>>,
         job: impl Fn(StockFilesRead) -> J,
     ) -> Result<Vec<J::Reply>, ReleaseFilesError> {
         self.progress.start_jobs(jobs.len());
-        let unreadable: Rc<Cell<Option<HostFailure>>> = Rc::default();
-        let ended = copy_at_once(jobs, |index, files| {
-            let (progress, unreadable) = (Rc::clone(&self.progress), Rc::clone(&unreadable));
+        copy_at_once(jobs, |index, files| {
+            let progress = Rc::clone(&self.progress);
             let read = StockFilesRead {
                 built: self.built.clone(),
                 parts: self.archive.job_parts(),
                 partition: self.partition.clone(),
                 files,
             };
-            run_on_cpu_reporting(self.storage, job(read), move |report: JsValue| {
-                match serde_wasm_bindgen::from_value::<StockFilesCopied>(report) {
-                    Ok(copied) => progress.job_copied(index, copied.done),
-                    Err(error) => {
-                        unreadable.set(Some(HostFailure::contract_violation(error.to_string())));
-                    }
-                }
+            run_on_cpu_reporting(self.storage, job(read), move |copied| {
+                progress.job_copied(index, copied.done);
             })
         })
-        .await?;
-        unreadable
-            .take()
-            .map_or(Ok(ended), |failure| Err(ReleaseFilesError::Page(failure)))
+        .await
     }
 }
 

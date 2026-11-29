@@ -9,6 +9,7 @@ use tsify::Tsify;
 use crate::cpu_job::JobFile;
 use crate::cpu_page::CpuStorage;
 use crate::image_archive_files::JobArchive;
+use crate::page::JobProgress;
 use crate::release_files_failure::ReleaseFilesError;
 use crate::reset_decode::{ArchiveDecode, DecodeStart};
 
@@ -22,6 +23,7 @@ pub(crate) struct RunStartsWalk {
 
 impl ArchiveDecode for RunStartsWalk {
     type Decoded = Option<WalkedStarts>;
+    type Report = JobProgress;
 
     async fn decode(
         self,

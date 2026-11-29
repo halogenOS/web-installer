@@ -22,7 +22,7 @@ use crate::cpu_page::CpuStorage;
 use crate::file_fetches::{Fetch, fetch_all};
 use crate::file_store_records::{FileStoreRecord, FileStoreRecords, StoreTarget};
 use crate::kept_stores::drop_records_on_difference;
-use crate::page::Storage;
+use crate::page::{JobProgress, Storage};
 use crate::picked_release_files::PickedReleaseFiles;
 use crate::progress::{Progress, ShownPercent};
 use crate::release_files_failure::ReleaseFilesError;
@@ -315,6 +315,7 @@ struct PlacedFile {
 
 impl CpuWork for ImageBuild {
     type Reply = Sha256Digest;
+    type Report = JobProgress;
 
     async fn run(self, page: &CpuStorage) -> Result<Sha256Digest, ReleaseFilesError> {
         let stores = page.read_job_files(&self.stores, |store, source| StoredFileUnreadable {

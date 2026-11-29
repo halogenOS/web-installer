@@ -391,17 +391,23 @@ impl Storage {
     }
 
     /// Starts `job` on the processor workers `workers`, and hands `report` each progress that the
-    /// job reports while it runs.
+    /// job reports while it runs. A progress that `report` fails on ends the job at once with that
+    /// failure.
     pub(crate) fn start_cpu_job(
         &self,
         job: JsValue,
         workers: JobWorkers,
-        report: impl Fn(JsValue) + 'static,
+        report: impl Fn(JsValue) -> Result<(), HostFailure> + 'static,
     ) -> Result<CpuJobRun, HostFailure> {
         let workers =
             serde_wasm_bindgen::to_value(&workers).expect("serde writes a unit variant as text");
         let abort = AbortController::new();
-        let report: Closure<dyn Fn(JsValue)> = Closure::new(report);
+        let end_at_once = abort.clone();
+        let report: Closure<dyn Fn(JsValue)> = Closure::new(move |progress| {
+            if let Err(failure) = report(progress) {
+                end_at_once.abort_with(&failure.to_error());
+            }
+        });
         let outcome = self.0.run_on_cpu(job, workers, abort.signal(), &report)?;
         Ok(CpuJobRun::new(outcome, abort, report))
     }
@@ -440,10 +446,15 @@ impl Storage {
     }
 
     /// Hands the page `progress`, a progress that a processor job reported.
-    pub(crate) fn report_job_progress(&self, progress: JsValue) {
-        self.0.report(progress);
+    pub(crate) fn report_job_progress(&self, progress: JobProgress) {
+        self.0.report(progress.0);
     }
 }
+
+/// A progress that a processor job reports for the page, handed on as the job reported it.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(crate) struct JobProgress(#[serde(with = "serde_wasm_bindgen::preserve")] JsValue);
 
 pub(crate) struct PackageFile {
     page: PackagePage,
