@@ -6,7 +6,7 @@ import { ROW_LABEL, rowLabel } from "../install/build_rows.ts";
 import type { Amount, BuildReports, RowWait, StockFirmwareReport } from "../install/run_reports.ts";
 import { BlockEdge, BuildStepKind, Stage } from "../wasm/contract_constants.ts";
 import type { BlockDownload } from "../wasm/contract.ts";
-import { formatMegabytes, formatPercent, megabytesOf, shareOf } from "./amounts.ts";
+import { formatMegabytes, formatMegabytesOfUpTo, formatPercent, shareOf } from "./amounts.ts";
 import { BarEdge } from "./bar_edge.ts";
 import { CHECKED_ROW, LABELLED_BAR_LIST_CLASS, RowProgress, WAITING_ROW, type BarRow } from "./bar_row.ts";
 import { BarTone } from "./bar_tone.ts";
@@ -82,12 +82,11 @@ function builtRow(partition: string): BarRow {
 function stockFirmwareRow(report: StockFirmwareReport): BarRow {
   switch (report.stage) {
     case Stage.FetchingStockFirmware: {
-      const megabytes = megabytesOf(blockAmount(report));
       return {
         ...blockFill(report),
         tone: BarTone.Arriving,
         state: "Downloading",
-        amount: `${megabytes.done} MB of up to ${megabytes.total} MB`,
+        amount: formatMegabytesOfUpTo(blockAmount(report)),
         progress: RowProgress.Running,
       };
     }

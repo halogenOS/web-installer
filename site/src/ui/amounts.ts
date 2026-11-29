@@ -24,13 +24,13 @@ export function formatPercent(amount: Amount): string {
   return formatShare(shareOf(amount));
 }
 
-export interface MegabyteTexts {
+interface MegabyteTexts {
   done: string;
   total: string;
 }
 
 /** Both values of the amount in megabytes, rounded to the precision that the total sets. */
-export function megabytesOf({ done, total }: Amount): MegabyteTexts {
+function megabytesOf({ done, total }: Amount): MegabyteTexts {
   const totalMegabytes = total / BYTES_PER_MEGABYTE;
   const format = new Intl.NumberFormat(LANGUAGE, {
     maximumFractionDigits: totalMegabytes < WHOLE_MEGABYTES_FROM ? 1 : 0,
@@ -38,11 +38,21 @@ export function megabytesOf({ done, total }: Amount): MegabyteTexts {
   return { done: format.format(done / BYTES_PER_MEGABYTE), total: format.format(totalMegabytes) };
 }
 
+function withUnit(number: string): string {
+  return `${number}${NO_BREAK_SPACE}MB`;
+}
+
 export function formatMegabytes(amount: Amount): string {
   const { done, total } = megabytesOf(amount);
-  return `${done} of ${total} MB`;
+  return `${done} of ${withUnit(total)}`;
+}
+
+/** The amount as a share of a total that the run may not need in full. */
+export function formatMegabytesOfUpTo(amount: Amount): string {
+  const { done, total } = megabytesOf(amount);
+  return `${withUnit(done)} of up to ${withUnit(total)}`;
 }
 
 export function formatSize(bytes: number): string {
-  return `${new Intl.NumberFormat(LANGUAGE).format(Math.ceil(bytes / BYTES_PER_MEGABYTE))}${NO_BREAK_SPACE}MB`;
+  return withUnit(new Intl.NumberFormat(LANGUAGE).format(Math.ceil(bytes / BYTES_PER_MEGABYTE)));
 }

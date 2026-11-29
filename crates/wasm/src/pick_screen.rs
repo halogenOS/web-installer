@@ -416,8 +416,8 @@ mod tests {
         assert_eq!(
             shown(&screen)[0]["state"]["refusal"],
             json!({
-                "cause": "This file is 643 MB, like several files above, but its content matches none of them.",
-                "nextStep": "Download again each file of 643 MB that still has a link above, then choose the new files.",
+                "cause": "This file is 643\u{a0}MB, like several files above, but its content matches none of them.",
+                "nextStep": "Download again each file of 643\u{a0}MB that still has a link above, then choose the new files.",
             })
         );
     }
