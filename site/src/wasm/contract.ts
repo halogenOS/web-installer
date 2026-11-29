@@ -126,7 +126,12 @@ export interface StoragePage extends ReleaseSite {
   fileFrom(name: string, offset: number): PageSink;
   sealedFile(name: string): Promise<File>;
   readFile(file: File): PageFile;
-  runOnCpu(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome>;
+  runOnCpu(
+    job: CpuJob,
+    workers: JobWorkers,
+    signal: AbortSignal,
+    report: (progress: Progress) => void,
+  ): Promise<CpuJobOutcome>;
   readByteByRange(address: string, offset: number): Promise<number | undefined>;
   canDownload(address: string): Promise<boolean>;
   pickedFiles(): Promise<PickedPageFile[]>;

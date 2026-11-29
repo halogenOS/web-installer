@@ -17,6 +17,7 @@ interface WaitingTask {
   workers: JobWorkers;
   end: (end: TaskEnd) => void;
   signal: AbortSignal | undefined;
+  report: ((progress: Progress) => void) | undefined;
 }
 
 interface RunningTask {
@@ -48,12 +49,7 @@ export class CpuPorts {
   readonly #record: ReaderRecord;
   readonly #clock: () => number;
 
-  constructor(
-    ports: readonly MessagePort[],
-    report: (progress: Progress) => void,
-    record: ReaderRecord,
-    clock: () => number,
-  ) {
+  constructor(ports: readonly MessagePort[], record: ReaderRecord, clock: () => number) {
     this.#ports = [...ports];
     this.#readers = new ReaderLedger(readerLimit(ports.length, record.readersOfLastRun));
     this.#record = record;
@@ -66,9 +62,11 @@ export class CpuPorts {
           return;
         }
         switch (reply.kind) {
-          case CpuReplyKind.Report:
-            if (this.#running.get(port)?.waiting.signal?.aborted !== true) report(reply.progress);
+          case CpuReplyKind.Report: {
+            const waiting = this.#running.get(port)?.waiting;
+            if (waiting?.signal?.aborted !== true) waiting?.report?.(reply.progress);
             break;
+          }
           case CpuReplyKind.MemoryRefused:
             this.#dropWorkerThatRefusedMemory(port);
             break;
@@ -96,13 +94,19 @@ export class CpuPorts {
           else reject(failureOf(end));
         },
         signal: undefined,
+        report: undefined,
       });
     });
   }
 
   // An abort rejects the job at once. A job still waiting never reaches a worker. A running job keeps its worker until
-  // the worker answers, and its reports no longer go to the report.
-  run(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome> {
+  // the worker answers, and its reports no longer go to `report`.
+  run(
+    job: CpuJob,
+    workers: JobWorkers,
+    signal: AbortSignal,
+    report: (progress: Progress) => void,
+  ): Promise<CpuJobOutcome> {
     return new Promise((resolve, reject) => {
       const giveUp = (): void => {
         this.#dropWaiting(waiting);
@@ -118,6 +122,7 @@ export class CpuPorts {
           else reject(failureOf(end));
         },
         signal,
+        report,
       };
       signal.addEventListener("abort", giveUp, { once: true });
       this.#start(waiting);

@@ -60,14 +60,7 @@ export class WorkerStoragePage implements StoragePage {
       ports.post({ kind: WorkerMessageKind.Retrying, failedAttempts });
     };
     this.#site = new FetchedReleaseSite(ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
-    this.cpu = new CpuPorts(
-      ports.cpuPorts,
-      (progress) => {
-        this.report(progress);
-      },
-      ports.readerRecord,
-      monotonicMilliseconds,
-    );
+    this.cpu = new CpuPorts(ports.cpuPorts, ports.readerRecord, monotonicMilliseconds);
   }
 
   fetchReleases(): Promise<TransferResult<string>> {
@@ -165,8 +158,13 @@ export class WorkerStoragePage implements StoragePage {
     return new PickedFile(file);
   }
 
-  runOnCpu(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome> {
-    return this.cpu.run(job, workers, signal);
+  runOnCpu(
+    job: CpuJob,
+    workers: JobWorkers,
+    signal: AbortSignal,
+    report: (progress: Progress) => void,
+  ): Promise<CpuJobOutcome> {
+    return this.cpu.run(job, workers, signal, report);
   }
 
   readByteByRange(address: string, offset: number): Promise<number | undefined> {

@@ -57,6 +57,7 @@ interface CpuChannels {
   ports: CpuPorts;
   workers: CpuWorkerEnd[];
   reports: Progress[];
+  report: (progress: Progress) => void;
   record: ReaderRecordDouble;
   clock: { now: number };
 }
@@ -75,12 +76,12 @@ function cpuChannels(context: TestContext, count: number, readersOfLastRun?: num
   return {
     ports: new CpuPorts(
       channels.map(({ port2 }) => port2),
-      (progress) => reports.push(progress),
       record,
       () => clock.now,
     ),
     workers: channels.map(({ port1 }) => new CpuWorkerEnd(port1)),
     reports,
+    report: (progress) => reports.push(progress),
     record,
     clock,
   };
@@ -146,11 +147,11 @@ test("a failed compression rejects its chunk with the name and message sent by t
   assert.deepEqual(await next, new Uint8Array([7]));
 });
 
-test("a job settles with the reply of its worker, and the progress it sent before goes to the report", async (context) => {
-  const { ports, workers, reports } = cpuChannels(context, 1);
+test("a job settles with the reply of its worker, and the progress it sent before goes to its report", async (context) => {
+  const { ports, workers, reports, report } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
-  const run = ports.run(JOB, JobWorkers.Any, new AbortController().signal);
+  const run = ports.run(JOB, JobWorkers.Any, new AbortController().signal, report);
   assert.deepEqual(await worker.next(), { kind: CpuTaskKind.Job, job: JOB, memoryToHold: 0 });
   const progress: Progress = { stage: Stage.ReadingStockFiles, partition: "vendor", done: 3, total: 6 };
   worker.reply({ kind: CpuReplyKind.Report, progress });
@@ -159,11 +160,29 @@ test("a job settles with the reply of its worker, and the progress it sent befor
   assert.deepEqual(reports, [progress]);
 });
 
+test("the progress of each running job goes to the report given with it", async (context) => {
+  const { ports, workers } = cpuChannels(context, 2);
+  const [first, second] = workers;
+  assert.ok(first !== undefined && second !== undefined);
+  const reports: Progress[][] = [[], []];
+  const runs = reports.map((sent) =>
+    ports.run(JOB, JobWorkers.Any, new AbortController().signal, (progress) => sent.push(progress)),
+  );
+  await Promise.all([first.next(), second.next()]);
+  const progress = (done: number): Progress => ({ stage: Stage.ReadingStockFiles, partition: "vendor", done, total: 6 });
+  second.reply({ kind: CpuReplyKind.Report, progress: progress(2) });
+  first.reply({ kind: CpuReplyKind.Report, progress: progress(1) });
+  first.reply(jobDone(0));
+  second.reply(jobDone(0));
+  await Promise.all(runs);
+  assert.deepEqual(reports, [[progress(1)], [progress(2)]]);
+});
+
 test("a reply that cannot be read rejects the task of its worker, and the next task goes on", async (context) => {
   const { ports, workers } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
-  const unanswered = ports.run(JOB, JobWorkers.Any, new AbortController().signal);
+  const unanswered = ports.run(JOB, JobWorkers.Any, new AbortController().signal, unexpectedReport);
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([1]));
   await worker.next();
   worker.replyUnreadable();
@@ -179,7 +198,7 @@ test("an aborted job that still waits never reaches a worker, and the next task 
   assert.ok(worker !== undefined);
   const running = ports.compress(ChunkOperationKind.Replace, new Uint8Array([1]));
   const abort = new AbortController();
-  const givenUp = ports.run(JOB, JobWorkers.Any, abort.signal);
+  const givenUp = ports.run(JOB, JobWorkers.Any, abort.signal, unexpectedReport);
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([2]));
   abort.abort();
   await assert.rejects(givenUp, (failure) => isBrowserWebIdlError(failure, BrowserWebIdlError.Abort));
@@ -193,11 +212,11 @@ test("an aborted job that still waits never reaches a worker, and the next task 
 });
 
 test("an aborted running job rejects at once, its reports stop, and its worker takes the next task once it answers", async (context) => {
-  const { ports, workers, reports } = cpuChannels(context, 1);
+  const { ports, workers, reports, report } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
   const abort = new AbortController();
-  const givenUp = ports.run(JOB, JobWorkers.Any, abort.signal);
+  const givenUp = ports.run(JOB, JobWorkers.Any, abort.signal, report);
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([2]));
   await worker.next();
   abort.abort();
@@ -210,8 +229,12 @@ test("an aborted running job rejects at once, its reports stop, and its worker t
   assert.deepEqual(reports, []);
 });
 
+function unexpectedReport(progress: Progress): void {
+  assert.fail(`A job of this test reported ${progress.stage}.`);
+}
+
 function readerJob(ports: CpuPorts): Promise<CpuJobOutcome> {
-  return ports.run(JOB, JobWorkers.Readers, new AbortController().signal);
+  return ports.run(JOB, JobWorkers.Readers, new AbortController().signal, unexpectedReport);
 }
 
 test("a reader job makes a free worker a reader once the record lists it, and the next reader job goes to that reader", async (context) => {

@@ -13,7 +13,7 @@ use release::ChunkOperationKind;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
-use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::prelude::{Closure, wasm_bindgen};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -95,6 +95,7 @@ extern "C" {
         job: JsValue,
         workers: JsValue,
         signal: JsValue,
+        report: &Closure<dyn Fn(JsValue)>,
     ) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = readByteByRange)]
@@ -386,16 +387,20 @@ impl Storage {
         HostSource::opened(self.0.read_file(file))
     }
 
+    /// Starts `job` on the processor workers `workers`, and hands `report` each progress that the
+    /// job reports while it runs.
     pub(crate) fn start_cpu_job(
         &self,
         job: JsValue,
         workers: JobWorkers,
+        report: impl Fn(JsValue) + 'static,
     ) -> Result<CpuJobRun, HostFailure> {
         let workers =
             serde_wasm_bindgen::to_value(&workers).expect("serde writes a unit variant as text");
         let abort = AbortController::new();
-        let outcome = self.0.run_on_cpu(job, workers, abort.signal())?;
-        Ok(CpuJobRun::new(outcome, abort))
+        let report: Closure<dyn Fn(JsValue)> = Closure::new(report);
+        let outcome = self.0.run_on_cpu(job, workers, abort.signal(), &report)?;
+        Ok(CpuJobRun::new(outcome, abort, report))
     }
 
     /// The byte at `offset` of the file at `address`, `None` where the address does not answer a
@@ -423,6 +428,11 @@ impl Storage {
 
     pub(crate) fn report(&self, progress: &Progress<'_>) {
         self.0.report(progress.to_page_value());
+    }
+
+    /// Hands the page `progress`, a progress that a processor job reported.
+    pub(crate) fn report_job_progress(&self, progress: JsValue) {
+        self.0.report(progress);
     }
 }
 

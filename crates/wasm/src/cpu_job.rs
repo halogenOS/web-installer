@@ -134,16 +134,30 @@ pub struct CpuJobOutcome(JobOutcome<CpuJobReply>);
 #[wasm_bindgen(typescript_custom_section)]
 const JOB_OUTCOME_KIND_DECLARATION: &str = r#"export type JobOutcomeKind = CpuJobOutcome["kind"];"#;
 
+/// Runs `work` on a processor worker, whose progress goes to the page.
 pub(crate) async fn run_on_cpu<W: CpuWork>(
     storage: &Storage,
     work: W,
+) -> Result<W::Reply, ReleaseFilesError> {
+    let page = storage.clone();
+    run_on_cpu_reporting(storage, work, move |progress| {
+        page.report_job_progress(progress);
+    })
+    .await
+}
+
+/// Runs `work` on a processor worker, and hands `report` each progress that it reports.
+pub(crate) async fn run_on_cpu_reporting<W: CpuWork>(
+    storage: &Storage,
+    work: W,
+    report: impl Fn(JsValue) + 'static,
 ) -> Result<W::Reply, ReleaseFilesError> {
     let job: CpuJob = work.into();
     let workers = job.workers();
     let job = serde_wasm_bindgen::to_value(&job)
         .map_err(|error| HostFailure::contract_violation(error.to_string()))?;
     let ended = storage
-        .start_cpu_job(job, workers)?
+        .start_cpu_job(job, workers, report)?
         .await
         .map_err(|thrown| ReleaseFilesError::Page(HostFailure::of_exception(&thrown)))?;
     match serde_wasm_bindgen::from_value(ended)

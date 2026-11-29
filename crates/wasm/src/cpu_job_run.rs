@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use js_sys::Promise;
 use wasm_bindgen::JsValue;
-use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::prelude::{Closure, wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
@@ -27,13 +27,19 @@ extern "C" {
 pub(crate) struct CpuJobRun {
     outcome: JsFuture,
     abort: AbortController,
+    _report_while_the_job_runs: Closure<dyn Fn(JsValue)>,
 }
 
 impl CpuJobRun {
-    pub(crate) fn new(outcome: Promise, abort: AbortController) -> Self {
+    pub(crate) fn new(
+        outcome: Promise,
+        abort: AbortController,
+        report: Closure<dyn Fn(JsValue)>,
+    ) -> Self {
         Self {
             outcome: JsFuture::from(outcome),
             abort,
+            _report_while_the_job_runs: report,
         }
     }
 }
