@@ -8,10 +8,12 @@ import { blockSiteData } from "../browser_doubles/blocked_site_data.ts";
 import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { WebLocksError, lockRefusal, provideLocksRejectingWith } from "../browser_doubles/web_locks.ts";
 import { PHONE_ID } from "../browser_doubles/web_usb.ts";
-import { provideWorkers } from "../browser_doubles/web_workers.ts";
+import { provideWorkersRunningStoredFilesInThread } from "../browser_doubles/stored_file_worker_in_thread.ts";
+import { WorkerRole, provideWorkers } from "../browser_doubles/web_workers.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { RELEASE_TAG } from "../engine_doubles/contract_fixtures.ts";
 import { FileChoice } from "../store/package_file.ts";
+import { StoredFileClient } from "../store/stored_file_client.ts";
 import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
 import { StoredFileWorkerMessageKind } from "../store/stored_file_worker.ts";
 import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
@@ -48,6 +50,7 @@ const STORED_PACKAGE = { kind: FileChoice.Stored, name: "package.zip" } as const
 function isolatedPageWithThreads(context: TestContext, threads: number): void {
   provideGlobal(context, globalThis, "crossOriginIsolated", true);
   provideGlobal(context, navigator, "hardwareConcurrency", threads);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
 }
 
 // Sessions share their locks with every later test of the file, so each ends with its test.
@@ -207,7 +210,7 @@ test("a chosen phone and picked files go to the engine worker", async (context) 
   ]);
 });
 
-test("ending a session stops the engine worker and the worker holding the stored files, terminates every processor worker, and nothing they report after reaches the page", (context) => {
+test("ending a session stops the engine worker and terminates every processor worker, stops the worker holding the stored files once the engine worker says that it ended, and nothing they report after reaches the page", async (context) => {
   isolatedPageWithThreads(context, 2);
   const workers = provideWorkers(context);
   const recorded = recordEvents();
@@ -215,11 +218,115 @@ test("ending a session stops the engine worker and the worker holding the stored
   assert.ok(session instanceof InstallSession);
   session.end();
   assert.equal(workers.all.length, 4);
-  assert.ok(workers.engine().stopped && workers.storedFiles().stopped);
+  assert.ok(workers.engine().stopped);
   assert.ok(workers.cpu().every((worker) => worker.terminated && !worker.stopped));
   workers.engine().sendToPage({ kind: WorkerMessageKind.Retrying, failedAttempts: 1 });
   workers.engine().fail("The engine ran out of memory.");
-  assert.deepEqual([recorded.messages, recorded.runStops], [[], []]);
+  await waitForEventLoopTurn();
+  const storedFilesStoppedBeforeEngineEnded = workers.storedFiles().stopped;
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Ended });
+  await waitForEventLoopTurn();
+  assert.deepEqual(
+    [storedFilesStoppedBeforeEngineEnded, workers.storedFiles().stopped, recorded.messages, recorded.runStops],
+    [false, true, [], []],
+  );
+});
+
+test("a stopped engine worker that does not say it ended within the grace is terminated, and then the worker holding the stored files stops", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const session = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  assert.ok(session instanceof InstallSession);
+  session.end();
+  await waitForEventLoopTurn();
+  const endedWithinGrace = [workers.engine().terminated, workers.storedFiles().stopped];
+  context.mock.timers.runAll();
+  await waitForEventLoopTurn();
+  assert.deepEqual(
+    [endedWithinGrace, workers.engine().terminated, workers.storedFiles().stopped],
+    [[false, false], true, true],
+  );
+});
+
+test("a stopped engine worker that says it ended within the grace is not terminated after it", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const session = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  assert.ok(session instanceof InstallSession);
+  session.end();
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Ended });
+  await waitForEventLoopTurn();
+  context.mock.timers.runAll();
+  assert.deepEqual([workers.engine().terminated, workers.storedFiles().stopped], [false, true]);
+});
+
+test("ending a session again sends no second stop to its workers", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const session = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  assert.ok(session instanceof InstallSession);
+  session.end();
+  session.end();
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Ended });
+  await waitForEventLoopTurn();
+  const stops = [
+    workers.engine().pageMessages.filter((message) => message.kind === PageMessageKind.Stop),
+    workers.storedFiles().storedFileMessages.filter((message) => message.kind === StoredFileWorkerMessageKind.Stop),
+  ];
+  assert.deepEqual(stops.map((sent) => sent.length), [1, 1]);
+});
+
+test("an engine worker whose script failed to start asks for no stored file, so the worker holding the stored files stops with the end of the session, whether the start failed before the end or after it", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const failedBefore = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  const failedAfter = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  assert.ok(failedBefore instanceof InstallSession && failedAfter instanceof InstallSession);
+  const [engineBefore, engineAfter] = workers.engines();
+  assert.ok(engineBefore !== undefined && engineAfter !== undefined);
+  engineBefore.failToStart();
+  failedBefore.end();
+  failedAfter.end();
+  engineAfter.failToStart();
+  await waitForEventLoopTurn();
+  const storedFiles = workers.all.filter((worker) => worker.role === WorkerRole.StoredFiles);
+  assert.deepEqual(storedFiles.map((worker) => worker.stopped), [true, true]);
+});
+
+test("an engine worker that says it ended before the page stopped it stops the run as a failed worker", (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const recorded = recordEvents();
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recorded.events));
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Ended });
+  assert.deepEqual(
+    [recorded.runStops, recorded.messages],
+    [[workerFailed("The engine worker ended before the page stopped it.")], []],
+  );
+});
+
+test("the worker holding the stored files of an ended session answers its engine worker until that worker ended, and the next session starts only once the stored files are closed after it", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  const workers = provideWorkersRunningStoredFilesInThread(context);
+  const ended = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  assert.ok(ended instanceof InstallSession);
+  const [endedEngine] = workers.engines();
+  assert.ok(endedEngine !== undefined);
+  const start = await endedEngine.firstPageMessage();
+  assert.ok(start.kind === PageMessageKind.Install);
+  const files = new StoredFileClient(start.storedFiles);
+  await files.create("boot.img", 2);
+  ended.end();
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events));
+  await files.create("vendor.img", 2);
+  await waitForEventLoopTurn();
+  const [, nextEngine] = workers.engines();
+  assert.ok(nextEngine !== undefined);
+  const nextStartedBeforeEnd = nextEngine.pageMessages.length > 0;
+  endedEngine.sendToPage({ kind: WorkerMessageKind.Ended });
+  const nextStart = await nextEngine.firstPageMessage();
+  assert.deepEqual([nextStartedBeforeEnd, nextStart.kind], [false, PageMessageKind.Install]);
 });
 
 test("a session starts its engine worker once the session before it has ended", async (context) => {

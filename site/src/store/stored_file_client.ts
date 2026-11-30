@@ -35,6 +35,12 @@ function errorOfRefusal(text: Uint8Array): Error {
     : errorOf(reported);
 }
 
+// A thread waits for each stored file request with its thread blocked, and a worker holding the stored files that has
+// ended answers none, so a client that let go of that worker fails every later ask at once.
+export class StoredFileClientClosedError extends Error {
+  override name = "StoredFileClientClosedError";
+}
+
 interface WaitingCall {
   answer: (outcome: CallOutcome) => void;
   fail: (cause: Error) => void;
@@ -67,6 +73,10 @@ export class StoredFileClient {
     this.#failure = cause;
     for (const waiting of this.#waitingCalls.values()) waiting.fail(cause);
     this.#waitingCalls.clear();
+  }
+
+  close(): void {
+    this.fail(new StoredFileClientClosedError("This worker asks for no stored file any more."));
   }
 
   file(name: string): StoredFileAccess {
@@ -128,6 +138,7 @@ export class StoredFileClient {
   };
 
   #ask(exchange: StoredFileExchange, request: StoredFileRequest): void {
+    if (this.#failure !== undefined) throw this.#failure;
     const answer = exchange.ask(this.#post, request);
     if (answer.kind === StoredFileAnswerKind.Refused) throw this.#refusal(answer.refusalLength);
   }

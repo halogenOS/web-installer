@@ -35,6 +35,7 @@ import type { AskedGroupReport, AwaitedFileState, InstallFailure, ListedRelease,
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
 import {
   askForThePhone,
+  endStoppedEngines,
   flowOnPage,
   giveUpThePhoneAsk,
   listed,
@@ -44,6 +45,7 @@ import {
   phoneProblemFailure,
   RUN_STOPPED_BY_NAMED_FAILURE,
   RUN_STOPPED_BY_REFUSED_STORAGE,
+  rolesOfWorkersNotEnded,
   SAVE_DIALOG_FAILURE,
   takeThePhone,
   type FlowOnPage,
@@ -267,7 +269,9 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
   workers.engine().sendToPage(packageSaved(undefined));
   await reachedPhase(flow, Phase.Saved);
   assert.equal(flow.savedZip.value?.storedZip, undefined);
-  assert.ok(workers.all.every((worker) => worker.ended));
+  const ofEndedSession = [...workers.all];
+  await endStoppedEngines(workers);
+  assert.deepEqual(rolesOfWorkersNotEnded(ofEndedSession), []);
 });
 
 test("a closed save dialog starts nothing, and a failed one shows the failure the engine returns", async (context) => {
@@ -296,7 +300,9 @@ test("a zip kept in page storage is handed over together with the message that t
   workers.engine().sendToPage(packageSaved(storedZip));
   assert.equal(flow.phase.value, Phase.Saved);
   assert.equal(flow.savedZip.value?.storedZip, storedZip);
-  assert.ok(workers.all.every((worker) => worker.ended));
+  const ofEndedSession = [...workers.all];
+  await endStoppedEngines(workers);
+  assert.deepEqual(rolesOfWorkersNotEnded(ofEndedSession), []);
   assert.equal(page.asksBeforeLeaving(), false);
 });
 
@@ -709,7 +715,9 @@ test("cancelling a zip ends it and goes back to the releases with the risk no lo
   flow.riskAccepted.value = true;
   await flow.saveZip();
   flow.cancel();
-  assert.ok(workers.all.every((worker) => worker.ended));
+  const ofEndedSession = [...workers.all];
+  await endStoppedEngines(workers);
+  assert.deepEqual(rolesOfWorkersNotEnded(ofEndedSession), []);
   assert.equal(flow.phase.value, Phase.Choosing);
   assert.equal(flow.riskAccepted.value, false);
 });

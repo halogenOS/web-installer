@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { BytesFile, provideFileReaderSync } from "../browser_doubles/file_reader_sync.ts";
+import { threadPort } from "../browser_doubles/message_channels.ts";
 import {
   EntryOperation,
   FileLock,
@@ -29,9 +30,12 @@ import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf, openChosenPhone, openingOfReturned } from "../engine_doubles/contract_fixtures.ts";
 import { servedStoredFilesPort, storedFilesChannel } from "../engine_doubles/served_stored_files.ts";
-import { RUN_RECORD_FILE, createPackageFile, storedPackageName } from "../store/install_store.ts";
+import { InstallStore, RUN_RECORD_FILE, createPackageFile, storedPackageName } from "../store/install_store.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
 import { StorageRefusedError } from "../store/storage_refused_error.ts";
+import { StoredFileClientClosedError } from "../store/stored_file_client.ts";
+import type { StoredFilePort } from "../store/stored_file_exchange.ts";
+import { answerStoredFilesOn } from "../store/stored_file_owner.ts";
 import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
 import type {
   InstallFailure,
@@ -60,6 +64,7 @@ const NAMED_FAILURE: InstallFailure = {
 };
 const STORED = new Uint8Array([9, 9, 9]);
 const INSTALLED: Progress = { stage: Stage.Done, rebootUnconfirmed: undefined, filesKept: undefined };
+const ENDED: WorkerMessage = { kind: WorkerMessageKind.Ended };
 
 function phoneAskOpened(ask: number): WorkerMessage {
   return { kind: WorkerMessageKind.PhoneAskOpened, ask };
@@ -275,7 +280,7 @@ test("a refusal of storage that comes after the run record is open reaches the e
   assert.deepEqual(posted, runFailed(NAMED_FAILURE));
   scope.receive({ kind: PageMessageKind.Stop });
   await waitForEventLoopTurn();
-  assert.deepEqual([scope.unread(), scope.closed], [[], true]);
+  assert.deepEqual([scope.unread(), scope.closed], [[ENDED], true]);
 });
 
 test("files picked on the page while the run waits for them go to the run", async (context) => {
@@ -605,7 +610,7 @@ test("a run record that cannot be removed after a run that succeeded reaches the
   scope.receive({ kind: PageMessageKind.Stop });
   await waitForEventLoopTurn();
   open.close();
-  assert.deepEqual([scope.unread(), scope.closed], [[], true]);
+  assert.deepEqual([scope.unread(), scope.closed], [[ENDED], true]);
 });
 
 test("a run record that cannot be removed after a run that failed leaves only the failure of the run", async (context) => {
@@ -619,7 +624,7 @@ test("a run record that cannot be removed after a run that failed leaves only th
   scope.receive({ kind: PageMessageKind.Stop });
   await waitForEventLoopTurn();
   open.close();
-  assert.deepEqual([scope.unread(), scope.closed], [[], true]);
+  assert.deepEqual([scope.unread(), scope.closed], [[ENDED], true]);
 });
 
 test("a stop while the package is written aborts it, which leaves the file as it was and free, and then the worker ends", async (context) => {
@@ -639,4 +644,51 @@ test("a stop while the package is written aborts it, which leaves the file as it
   await waitForEventLoopTurn();
   assert.equal(scope.closed, true);
   assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
+});
+
+test("a stop makes a stored file ask of the run after it fail at once, without reaching the worker holding the stored files, and the worker tells the page that it ended as its last message, also when the run fails after", async (context) => {
+  const { port1: held, port2: asking } = storedFilesChannel(context);
+  const reached: unknown[] = [];
+  const answering: StoredFilePort = {
+    onmessage: null,
+    postMessage: (message) => {
+      held.postMessage(message);
+    },
+  };
+  held.onmessage = (event: MessageEvent<unknown>) => {
+    reached.push(event.data);
+    answering.onmessage?.(event);
+  };
+  answerStoredFilesOn(answering, new InstallStore());
+  let running: () => void = () => undefined;
+  const runs = new Promise<void>((resolve) => {
+    running = resolve;
+  });
+  let askAfterStop: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    askAfterStop = resolve;
+  });
+  const failures: unknown[] = [];
+  const scope = await installWorker(context, new UsbSystemDouble([]), {
+    install: async (page) => {
+      running();
+      await stopped;
+      await page.createFile("boot.img", 1).catch((cause: unknown) => {
+        failures.push(cause);
+        throw cause;
+      });
+    },
+  });
+  scope.receive({ ...install(context), storedFiles: asking });
+  await runs;
+  // Listening ports keep the event loop running, so a wait that nothing can end would never fail.
+  for (const port of [held, asking]) threadPort(port).unref();
+  scope.receive({ kind: PageMessageKind.Stop });
+  assert.deepEqual([await scope.nextPosted(), scope.unread(), scope.closed], [ENDED, [], true]);
+  askAfterStop();
+  await waitForEventLoopTurn();
+  assert.deepEqual(
+    [failures.map((failure) => failure instanceof StoredFileClientClosedError), reached, scope.unread()],
+    [[true], [], []],
+  );
 });

@@ -68,6 +68,7 @@ export const WorkerMessageKind = {
   PhoneTaken: "phone_taken",
   PhoneAskGivenUp: "phone_ask_given_up",
   RunStopped: "run_stopped",
+  Ended: "ended",
 } as const;
 
 export type SavedPackage = Extract<Progress, { stage: typeof Stage.PackageSaved }>;
@@ -80,7 +81,9 @@ export type WorkerMessage =
   | { kind: typeof WorkerMessageKind.PhoneAskOpened; ask: number }
   | { kind: typeof WorkerMessageKind.PhoneTaken; ask: number }
   | { kind: typeof WorkerMessageKind.PhoneAskGivenUp; ask: number }
-  | { kind: typeof WorkerMessageKind.RunStopped; stop: EngineRunStop };
+  | { kind: typeof WorkerMessageKind.RunStopped; stop: EngineRunStop }
+  // The last message of the engine worker, after the stop of the page: from then on it asks no stored file.
+  | { kind: typeof WorkerMessageKind.Ended };
 
 // A worker throws it for a message that it cannot read, so the page handles it as a worker crash.
 export class UnreadableMessageError extends Error {
@@ -344,6 +347,7 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
   if (kind === WorkerMessageKind.PhoneAskOpened && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.PhoneTaken && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.PhoneAskGivenUp && isWholeNumber(ask)) return { kind, ask };
+  if (kind === WorkerMessageKind.Ended) return { kind };
   if (kind === WorkerMessageKind.RunStopped) {
     const read = readRunStop(stop);
     return read === undefined ? undefined : { kind, stop: read };

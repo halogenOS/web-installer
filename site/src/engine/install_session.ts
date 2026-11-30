@@ -18,7 +18,10 @@ import {
 import { thrownCauseOf } from "./reported_error.ts";
 import { RunStopKind, runStopOf, type RunStop } from "./run_stop.ts";
 
-export type MessageOfOngoingRun = Exclude<WorkerMessage, { kind: typeof WorkerMessageKind.RunStopped }>;
+export type MessageOfOngoingRun = Exclude<
+  WorkerMessage,
+  { kind: typeof WorkerMessageKind.RunStopped | typeof WorkerMessageKind.Ended }
+>;
 
 export interface InstallEvents {
   onMessage: (message: MessageOfOngoingRun) => void;
@@ -66,8 +69,46 @@ function reportCrashesOf(worker: Worker, events: InstallEvents): Worker {
   return worker;
 }
 
+// A product choice: the longest that the page lets a stopped engine worker close the phone and its run record before it
+// terminates that worker, since the next session waits until the worker holding the stored files has let go of them.
+const STOPPED_ENGINE_WORKER_GRACE_MILLISECONDS = 10_000;
+
+// The engine worker waits for each answer of the worker holding the stored files with its thread blocked, so that
+// worker may stop only once the engine worker asks nothing more: once the engine worker says that it ended, which it
+// does only after the stop of the page, once its script failed to start, which the browser tells with a plain error
+// event where an error thrown by the script comes as an ErrorEvent, or once the page terminated it after the grace.
+class EngineWorkerEnd {
+  readonly reached: Promise<void>;
+  readonly #worker: Worker;
+  #reach: () => void = () => undefined;
+
+  constructor(worker: Worker) {
+    this.#worker = worker;
+    this.reached = new Promise((reach) => {
+      this.#reach = reach;
+    });
+    worker.addEventListener("error", (event) => {
+      if (!(event instanceof ErrorEvent)) this.#reach();
+    });
+  }
+
+  watchAfterStop(): void {
+    this.#worker.addEventListener("message", (event: MessageEvent<unknown>) => {
+      if (readWorkerMessage(event.data)?.kind === WorkerMessageKind.Ended) this.#reach();
+    });
+    const terminationAfterGrace = setTimeout(() => {
+      this.#worker.terminate();
+      this.#reach();
+    }, STOPPED_ENGINE_WORKER_GRACE_MILLISECONDS);
+    void this.reached.then(() => {
+      clearTimeout(terminationAfterGrace);
+    });
+  }
+}
+
 export class InstallSession {
   readonly #worker: Worker;
+  readonly #workerEnd: EngineWorkerEnd;
   readonly #storedFileWorker: Worker;
   readonly #cpuWorkers: Worker[];
   readonly #ended = new AbortController();
@@ -113,12 +154,20 @@ export class InstallSession {
       new Worker(new URL("./engine_worker_main.ts", import.meta.url), { type: "module" }),
       events,
     );
+    this.#workerEnd = new EngineWorkerEnd(this.#worker);
     this.#worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = readWorkerMessage(event.data);
       if (message === undefined) {
         events.onRunStopped({
           kind: RunStopKind.WorkerFailed,
           report: "The engine worker sent a message that the page cannot read.",
+        });
+        return;
+      }
+      if (message.kind === WorkerMessageKind.Ended) {
+        events.onRunStopped({
+          kind: RunStopKind.WorkerFailed,
+          report: "The engine worker ended before the page stopped it.",
         });
         return;
       }
@@ -169,16 +218,20 @@ export class InstallSession {
   }
 
   end(): void {
+    if (this.#ended.signal.aborted) return;
     for (const worker of [this.#worker, this.#storedFileWorker, ...this.#cpuWorkers]) {
       worker.onmessage = null;
       worker.onerror = null;
     }
-    const stopStoredFiles: StoredFileWorkerMessage = { kind: StoredFileWorkerMessageKind.Stop };
-    this.#storedFileWorker.postMessage(stopStoredFiles);
+    this.#workerEnd.watchAfterStop();
     const stop: PageMessage = { kind: PageMessageKind.Stop };
     this.#worker.postMessage(stop);
     for (const worker of this.#cpuWorkers) worker.terminate();
     this.#ended.abort();
+    void this.#workerEnd.reached.then(() => {
+      const stopStoredFiles: StoredFileWorkerMessage = { kind: StoredFileWorkerMessageKind.Stop };
+      this.#storedFileWorker.postMessage(stopStoredFiles);
+    });
   }
 
   #post(message: PageMessage): void {

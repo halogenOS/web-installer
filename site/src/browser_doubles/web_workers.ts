@@ -91,7 +91,8 @@ class ErrorEventDouble extends Event {
   }
 }
 
-export class WorkerDouble implements MessageTarget<object> {
+// A worker runs its handler property as one of the listeners of each event that it fires.
+export class WorkerDouble extends EventTarget implements MessageTarget<object> {
   readonly role: WorkerRole;
   readonly pageMessages: PageMessage[] = [];
   readonly cpuStarts: CpuWorkerStart[] = [];
@@ -102,6 +103,7 @@ export class WorkerDouble implements MessageTarget<object> {
   readonly #waitingForFirst: ((message: PageMessage) => void)[] = [];
 
   constructor(script: URL) {
+    super();
     this.role = roleOf(script);
   }
 
@@ -148,19 +150,30 @@ export class WorkerDouble implements MessageTarget<object> {
   }
 
   sendToPage(message: WorkerMessage): void {
-    deliverMessage(this, message);
+    this.#fireMessage(message);
   }
 
   sendUnreadableToPage(data: object): void {
-    deliverMessage(this, data);
+    this.#fireMessage(data);
   }
 
   fail(message: string): void {
-    this.onerror?.(new ErrorEventDouble("error", { message }));
+    this.#fireError(new ErrorEventDouble("error", { message }));
   }
 
   failToStart(): void {
-    this.onerror?.(new Event("error"));
+    this.#fireError(new Event("error"));
+  }
+
+  #fireMessage(data: object): void {
+    const event = new MessageEvent("message", { data });
+    this.onmessage?.(event);
+    this.dispatchEvent(event);
+  }
+
+  #fireError(event: Event): void {
+    this.onerror?.(event);
+    this.dispatchEvent(event);
   }
 
   openPorts(): MessagePort[] {

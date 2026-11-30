@@ -40,15 +40,17 @@ export interface EngineWorkerScope extends UsbScope {
 
 export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerExports): void {
   const filesPicked = new Waits<File[]>();
+  let endedToPage = false;
 
   function post(message: WorkerMessage): void {
-    scope.postMessage(message);
+    if (!endedToPage) scope.postMessage(message);
   }
 
   const phoneAsks = new PhoneAsks(post);
   const phoneNotBackReports = new Waits<void>();
 
   let endOnStop: (() => Promise<void>) | undefined;
+  let storedFiles: StoredFileClient | undefined;
   let runRecord: Promise<UnendedRunRecord> | undefined;
   let runRecordEnded: Promise<EngineRunStop | undefined> = Promise.resolve(undefined);
 
@@ -74,7 +76,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   async function runOnce(
     compiled: WebAssembly.Module,
     cpuPorts: MessagePort[],
-    storedFiles: MessagePort,
+    files: StoredFileClient,
     start: (ports: StoragePorts, signal: AbortSignal) => Promise<void>,
     signal: AbortSignal,
   ): Promise<void> {
@@ -87,7 +89,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
         post,
         cpuPorts,
         readerRecord,
-        storedFiles: new StoredFileClient(storedFiles),
+        storedFiles: files,
       },
       signal,
     );
@@ -96,11 +98,13 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
   async function runWay(
     compiled: WebAssembly.Module,
     cpuPorts: MessagePort[],
-    storedFiles: MessagePort,
+    storedFilesPort: MessagePort,
     start: (ports: StoragePorts, signal: AbortSignal) => Promise<void>,
   ): Promise<void> {
     const run = new AbortController();
-    const runStop = await runOnce(compiled, cpuPorts, storedFiles, start, run.signal).then(() => undefined, runStopOf);
+    const files = new StoredFileClient(storedFilesPort);
+    storedFiles = files;
+    const runStop = await runOnce(compiled, cpuPorts, files, start, run.signal).then(() => undefined, runStopOf);
     if (runStop !== undefined) post({ kind: WorkerMessageKind.RunStopped, stop: runStop });
     endOnStop = undefined;
     const recordStop = await endRunRecord();
@@ -151,10 +155,16 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     }
   }
 
+  // The run goes on until the worker closes, and the worker holding the stored files answers it until the page learns
+  // that this worker ended. So the client fails every later ask before the page learns it, or an ask would wait for an
+  // ended worker with this thread blocked, and this worker would never close and let go of its locks.
   async function endOnceTheRunIsReleased(): Promise<void> {
     try {
       await Promise.all([endOnStop?.(), endRunRecord()]);
     } finally {
+      storedFiles?.close();
+      post({ kind: WorkerMessageKind.Ended });
+      endedToPage = true;
       scope.close();
     }
   }

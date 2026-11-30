@@ -9,7 +9,7 @@ import { InstallStore } from "./install_store.ts";
 import { UnreadableMessageError } from "../engine/messages.ts";
 import { StorageRefusedError } from "./storage_refused_error.ts";
 import { CallOutcomeKind, type CallAnswerMessage } from "./stored_file_calls.ts";
-import { StoredFileClient } from "./stored_file_client.ts";
+import { StoredFileClient, StoredFileClientClosedError } from "./stored_file_client.ts";
 import { StoredFileCallError, StoredFileFailureKind, storedFileFailureOf } from "./stored_file_failure.ts";
 import { StoredFileExchange, StoredFileRequestKind } from "./stored_file_exchange.ts";
 import { answerStoredFilesOn } from "./stored_file_owner.ts";
@@ -207,4 +207,30 @@ test("a failed client rejects the call waiting for its answer and every later ca
   files.fail(cause);
   await assert.rejects(waiting, (failure) => failure === cause);
   await assert.rejects(files.keep([]), (failure) => failure === cause);
+});
+
+test("a closed client throws each later request at once without asking the worker, and rejects the call waiting for its answer and every later call", async () => {
+  const asked: object[] = [];
+  const files = new StoredFileClient({
+    onmessage: null,
+    postMessage: (message) => {
+      asked.push(message);
+    },
+  });
+  const waiting = files.list();
+  files.close();
+  await assert.rejects(waiting, StoredFileClientClosedError);
+  const requests = [
+    () => files.size("boot.img"),
+    () => files.read("boot.img", 0, 1),
+    () => {
+      files.write("boot.img", 0, new Uint8Array([1]));
+    },
+    () => {
+      files.flush("boot.img");
+    },
+  ];
+  for (const request of requests) assert.throws(request, StoredFileClientClosedError);
+  await assert.rejects(files.keep([]), StoredFileClientClosedError);
+  assert.equal(asked.length, 1);
 });

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import type { TestContext } from "node:test";
+import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import { OriginPrivateFiles, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { provideWorkersRunningStoredFilesInThread } from "../browser_doubles/stored_file_worker_in_thread.ts";
@@ -109,6 +110,7 @@ export function flowOnPage(context: TestContext, navigator?: object): FlowOnPage
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   provideGlobal(context, globalThis.navigator, "hardwareConcurrency", 1);
   provideGlobal(context, globalThis, "crossOriginIsolated", true);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   const workers = provideWorkersRunningStoredFilesInThread(context);
   const flow = useInstallFlow(engine);
   endSession = flow.endSession;
@@ -129,4 +131,17 @@ export function takeThePhone(engineWorker: WorkerDouble, ask: number): void {
 
 export function giveUpThePhoneAsk(engineWorker: WorkerDouble, ask: number): void {
   engineWorker.sendToPage({ kind: WorkerMessageKind.PhoneAskGivenUp, ask });
+}
+
+// The worker holding the stored files of a session stops once the stopped engine worker of the session says that it
+// ended, as the engine worker does once the stop leaves it nothing to ask.
+export async function endStoppedEngines(workers: StartedWorkers): Promise<void> {
+  for (const engine of workers.engines()) {
+    if (engine.stopped) engine.sendToPage({ kind: WorkerMessageKind.Ended });
+  }
+  await waitForEventLoopTurn();
+}
+
+export function rolesOfWorkersNotEnded(workers: WorkerDouble[]): WorkerDouble["role"][] {
+  return workers.filter((worker) => !worker.ended).map((worker) => worker.role);
 }

@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { MessagePort as ThreadPort, Worker } from "node:worker_threads";
+import { Worker } from "node:worker_threads";
 import { failWhenIdle } from "../browser_doubles/event_loop.ts";
+import { threadPort } from "../browser_doubles/message_channels.ts";
 import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import type { StoredFileCopy } from "../engine_doubles/cpu_worker_thread.ts";
@@ -27,11 +28,6 @@ function answerOneTurnLate(port: MessagePort, store: InstallStore): void {
     });
   };
   answerStoredFilesOn(late, store);
-}
-
-function threadPort(port: MessagePort): ThreadPort {
-  assert.ok(port instanceof ThreadPort);
-  return port;
 }
 
 function processorOnThread(context: TestContext, store: InstallStore): MessagePort {
