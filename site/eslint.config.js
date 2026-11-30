@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import path from "node:path";
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 import pluginVue from "eslint-plugin-vue";
 import globals from "globals";
+import { modulesLoadedBy } from "./lint/runtime_imports.ts";
+import { SITE_TSCONFIG, includedPatternsOf } from "./tools/compiler_options.ts";
 
 const FETCH_MODULE = "src/remote/fetch.ts";
 const WORKER_MODULE = "src/engine/install_session.ts";
 const USB_MODULE = "src/device/usb.ts";
 const STORAGE_MODULE = "src/store/install_store.ts";
+const PROCESSOR_ENTRY = "src/engine/cpu_worker_main.ts";
 
 const ONLY_NAMED_MODULES = `Only ${FETCH_MODULE} may send requests, and only ${WORKER_MODULE} may start a worker.`;
 const ONLY_THE_USB_MODULE = `Only ${USB_MODULE} may use USB.`;
@@ -32,6 +36,15 @@ function propertySelectors(name) {
   ];
 }
 
+const STORAGE = {
+  globals: ["indexedDB", "localStorage", "sessionStorage", "caches"],
+  selectors: propertySelectors("storage"),
+  modules: [STORAGE_MODULE],
+  message: ONLY_THE_STORAGE_MODULE,
+};
+
+const STORED_FILE_HOLDERS = [...STORAGE.modules, "src/store/worker_file_handles.ts", "src/store/stored_file_owner.ts"];
+
 const CAPABILITIES = [
   {
     globals: ["fetch", "XMLHttpRequest"],
@@ -52,12 +65,7 @@ const CAPABILITIES = [
     modules: [],
     message: ONLY_NAMED_MODULES,
   },
-  {
-    globals: ["indexedDB", "localStorage", "sessionStorage", "caches"],
-    selectors: propertySelectors("storage"),
-    modules: [STORAGE_MODULE],
-    message: ONLY_THE_STORAGE_MODULE,
-  },
+  STORAGE,
   {
     globals: [],
     selectors: propertySelectors("usb"),
@@ -97,19 +105,7 @@ function blockOf(module) {
   };
 }
 
-const PROCESSOR_MODULES = [
-  "src/engine/cpu_worker.ts",
-  "src/engine/cpu_worker_main.ts",
-  "src/engine/cpu_messages.ts",
-  "src/engine/messages.ts",
-  "src/engine/picked_file.ts",
-  "src/engine/reported_error.ts",
-  "src/store/package_file.ts",
-  "src/store/sink_from.ts",
-  "src/store/stored_file_calls.ts",
-  "src/store/stored_file_client.ts",
-  "src/store/stored_file_exchange.ts",
-];
+const PROCESSOR_MODULES = modulesLoadedBy(SITE_TSCONFIG, PROCESSOR_ENTRY);
 
 const restrictedProperties = [
   ...GLOBAL_OBJECTS.flatMap((object) =>
@@ -164,7 +160,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/**/*.ts", "src/**/*.vue", "server/**/*.ts", "tools/**/*.ts", "vite.config.ts", "nitro.config.ts"],
+    files: includedPatternsOf(SITE_TSCONFIG),
     languageOptions: {
       parserOptions: {
         extraFileExtensions: [".vue"],
@@ -205,7 +201,7 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ["**/install_store.ts", "**/worker_file_handles.ts", "**/stored_file_owner.ts"],
+              group: STORED_FILE_HOLDERS.map((module) => `**/${path.basename(module)}`),
               message: "A processor worker holds no stored file. It reaches them through stored_file_client.ts.",
             },
           ],

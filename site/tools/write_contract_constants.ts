@@ -3,8 +3,8 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { SITE_TSCONFIG, compilerOptionsOf } from "./compiler_options.ts";
 
-const TSCONFIG = fileURLToPath(new URL("../tsconfig.json", import.meta.url));
 const DECLARATIONS = fileURLToPath(new URL("../src/wasm/web_installer_wasm.d.ts", import.meta.url));
 const CONSTANTS = fileURLToPath(new URL("../src/wasm/contract_constants.ts", import.meta.url));
 
@@ -13,23 +13,8 @@ interface TextSet {
   texts: string[];
 }
 
-function messageOf(problem: ts.Diagnostic): string {
-  return ts.flattenDiagnosticMessageText(problem.messageText, ts.sys.newLine);
-}
-
-function siteOptions(): ts.CompilerOptions {
-  const parsed = ts.getParsedCommandLineOfConfigFile(TSCONFIG, undefined, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: (problem) => {
-      throw new Error(messageOf(problem));
-    },
-  });
-  if (parsed === undefined) throw new Error(`${TSCONFIG} cannot be read.`);
-  return parsed.options;
-}
-
 function readDeclarations(): { file: ts.SourceFile; checker: ts.TypeChecker } {
-  const program = ts.createProgram([DECLARATIONS], siteOptions());
+  const program = ts.createProgram([DECLARATIONS], compilerOptionsOf(SITE_TSCONFIG));
   const file = program.getSourceFile(DECLARATIONS);
   if (file === undefined) throw new Error(`${DECLARATIONS} does not exist. Run wasm-bindgen first.`);
   return { file, checker: program.getTypeChecker() };
