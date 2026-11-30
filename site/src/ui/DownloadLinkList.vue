@@ -3,6 +3,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { askedFileRow } from "../install/asked_file_row.ts";
+import { hostOf } from "../install/release_hosts.ts";
 import type { Amount } from "../install/run_reports.ts";
 import { AwaitedFileStateKind } from "../wasm/contract_constants.ts";
 import type { AwaitedFile, PickId } from "../wasm/contract.ts";
@@ -14,10 +15,6 @@ import { Icon } from "./icons.ts";
 const props = defineProps<{ files: AwaitedFile[]; checked: Partial<Record<PickId, Amount>> }>();
 
 const rows = computed(() => props.files.map(({ file, state }) => ({ file, row: askedFileRow(state, props.checked) })));
-
-function hostOf(address: string): string {
-  return new URL(address).host;
-}
 </script>
 
 <template>

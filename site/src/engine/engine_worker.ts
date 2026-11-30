@@ -7,7 +7,14 @@ import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
 import { StoredFileClient } from "../store/stored_file_client.ts";
 import { UnendedRunRecord } from "../store/unended_run_record.ts";
 import { fileHandlesOfThisWorker } from "../store/worker_file_handles.ts";
-import type { install, pauseBeforeRetry, savePackage, sideloadPackage } from "../wasm/contract.ts";
+import type {
+  install,
+  pauseBeforeRetry,
+  savePackage,
+  sideloadPackage,
+  sideloadSavedPackage,
+  SideloadPage,
+} from "../wasm/contract.ts";
 import type { InitEngine } from "./load_once.ts";
 import {
   PageMessageKind,
@@ -29,6 +36,7 @@ export interface EngineWorkerExports {
   install: typeof install;
   savePackage: typeof savePackage;
   sideloadPackage: typeof sideloadPackage;
+  sideloadSavedPackage: typeof sideloadSavedPackage;
   pauseBeforeRetry: typeof pauseBeforeRetry;
 }
 
@@ -141,7 +149,11 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     }
   }
 
-  async function sideload(ports: StoragePorts, signal: AbortSignal, releaseTag: string): Promise<void> {
+  async function sideload(
+    ports: StoragePorts,
+    signal: AbortSignal,
+    send: (page: SideloadPage) => Promise<void>,
+  ): Promise<void> {
     const page = new WorkerSideloadPage({
       ...ports,
       usbSystem: browserUsb(scope),
@@ -149,7 +161,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     });
     endOnStop = () => page.closePhone();
     try {
-      await engine.sideloadPackage(page, releaseTag);
+      await send(page);
     } finally {
       await page.closePhone();
     }
@@ -192,7 +204,14 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
       case PageMessageKind.Sideload: {
         const { releaseTag } = message;
         void runWay(message.engine, message.cpuPorts, message.storedFiles, (ports, signal) =>
-          sideload(ports, signal, releaseTag),
+          sideload(ports, signal, (page) => engine.sideloadPackage(page, releaseTag)),
+        );
+        break;
+      }
+      case PageMessageKind.SideloadSavedPackage: {
+        const { zip } = message;
+        void runWay(message.engine, message.cpuPorts, message.storedFiles, (ports, signal) =>
+          sideload(ports, signal, (page) => engine.sideloadSavedPackage(page, zip)),
         );
         break;
       }

@@ -1,0 +1,47 @@
+/* SPDX-FileCopyrightText: The halogenOS Project */
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+/* The lit part of a beam whose bytes still come in from elsewhere. */
+@utility beam-lit-pale {
+  background-image: linear-gradient(90deg, var(--beam-pale-deep), var(--beam-pale-bright));
+  box-shadow: 0 0 calc(var(--beam-weight) * 2) var(--beam-pale-glow);
+}
+
+/* The lit part of a beam whose bytes the page writes. */
+@utility beam-lit-bright {
+  background-image: linear-gradient(90deg, var(--beam-deep), var(--beam-bright) 70%, var(--beam-tip));
+  box-shadow: 0 0 calc(var(--beam-weight) * 2.5) var(--beam-glow);
+}
+
+/* The lit part of a checked beam, at rest without its spark. */
+@utility beam-lit-rest {
+  background-image: linear-gradient(90deg, var(--beam-rest-deep), var(--beam-rest-bright));
+  box-shadow: 0 0 calc(var(--beam-weight) * 2.5) var(--beam-rest-glow);
+}
+
+/* The light that runs along the lit part while the beam moves. */
+@utility beam-sweep {
+  background: linear-gradient(90deg, transparent, var(--beam-sweep) 50%, transparent) no-repeat;
+  background-position: -30% 0;
+  background-size: 16% 100%;
+}
+
+@utility beam-head-pale {
+  background: radial-gradient(
+    closest-side,
+    var(--beam-core) 0 18%,
+    var(--beam-pale-bright) 34%,
+    var(--beam-pale-glow) 60%,
+    transparent 100%
+  );
+}
+
+@utility beam-head-bright {
+  background: radial-gradient(
+    closest-side,
+    var(--beam-core) 0 14%,
+    var(--beam-ring) 26%,
+    var(--beam-halo) 46%,
+    transparent 100%
+  );
+}

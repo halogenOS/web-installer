@@ -28,6 +28,7 @@ export const PageMessageKind = {
   FilesPicked: "files_picked",
   SavePackage: "save_package",
   Sideload: "sideload",
+  SideloadSavedPackage: "sideload_saved_package",
   Stop: "stop",
 } as const;
 
@@ -53,6 +54,13 @@ export type PageMessage =
   | {
       kind: typeof PageMessageKind.Sideload;
       releaseTag: string;
+      engine: WebAssembly.Module;
+      cpuPorts: MessagePort[];
+      storedFiles: MessagePort;
+    }
+  | {
+      kind: typeof PageMessageKind.SideloadSavedPackage;
+      zip: File;
       engine: WebAssembly.Module;
       cpuPorts: MessagePort[];
       storedFiles: MessagePort;
@@ -357,7 +365,7 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
 
 export function readPageMessage(data: unknown): PageMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, phone, ask, releaseTag, target, files, engine, cpuPorts, storedFiles } = data;
+  const { kind, phone, ask, releaseTag, target, zip, files, engine, cpuPorts, storedFiles } = data;
   if (kind === PageMessageKind.Stop || kind === PageMessageKind.PhoneNotBack) return { kind };
   if (kind === PageMessageKind.FilesPicked && isFileList(files)) return { kind, files };
   const runInputs =
@@ -371,6 +379,9 @@ export function readPageMessage(data: unknown): PageMessage | undefined {
   }
   if (kind === PageMessageKind.Sideload && typeof releaseTag === "string" && runInputs !== undefined) {
     return { kind, releaseTag, ...runInputs };
+  }
+  if (kind === PageMessageKind.SideloadSavedPackage && zip instanceof File && runInputs !== undefined) {
+    return { kind, zip, ...runInputs };
   }
   if (kind === PageMessageKind.Install && typeof releaseTag === "string" && runInputs !== undefined) {
     return { kind, releaseTag, ...runInputs };

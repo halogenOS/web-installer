@@ -61,6 +61,7 @@ export type {
   savePackage,
   ShownPick,
   sideloadPackage,
+  sideloadSavedPackage,
   StoredRange,
   TransferFailure,
   UserspaceReading,

@@ -7,11 +7,13 @@ import { describeStep, nameStep } from "../install/step_text.ts";
 import AppIcon from "../ui/AppIcon.vue";
 import { formatMegabytes, shareOf } from "../ui/amounts.ts";
 import { BarEdge } from "../ui/bar_edge.ts";
+import { RowProgress } from "../ui/bar_row.ts";
 import { BarTone } from "../ui/bar_tone.ts";
-import BlockBar from "../ui/BlockBar.vue";
+import { BeamSize } from "../ui/beam.ts";
 import BlockLoader from "../ui/BlockLoader.vue";
 import { Icon } from "../ui/icons.ts";
 import PhoneMessages from "../ui/PhoneMessages.vue";
+import ProgressBeam from "../ui/ProgressBeam.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
 import { STEP_STATE_TEXT, StepState, stepStateAt } from "../ui/step_state.ts";
 import type { InstallPlan } from "../wasm/contract.ts";
@@ -51,14 +53,14 @@ const sentShare = computed(() => (props.sent === undefined ? 0 : shareOf(props.s
       <p class="font-display text-[1.1875rem] font-bold wrap-anywhere">{{ describeStep(current.step) }}</p>
       <p class="text-sm text-on-surface-secondary">Step {{ current.index + 1 }} of {{ current.count }}</p>
       <template v-if="sent !== undefined">
-        <BlockBar
-          class="col-span-full [--bar-height:16px]"
+        <ProgressBeam
+          class="col-span-full"
           :share="sentShare"
           :tone="BarTone.Writing"
           :fill-from="BarEdge.Start"
-          :rest-skipped="false"
-          :label="describeStep(current.step)"
-          :value-text="formatMegabytes(sent)"
+          :progress="RowProgress.Running"
+          :size="BeamSize.Mid"
+          :reading="{ label: describeStep(current.step), valueText: formatMegabytes(sent) }"
         />
         <p class="col-span-full -mt-[0.3rem] justify-self-end text-sm text-on-surface-secondary">
           {{ formatMegabytes(sent) }}

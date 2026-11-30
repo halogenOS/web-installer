@@ -305,3 +305,13 @@ test("a sideload is read with a release tag, the compiled engine and its ports",
   assert.equal(readPageMessage({ ...message, engine: new Uint8Array([0]) }), undefined);
   assert.equal(readPageMessage({ ...message, storedFiles: undefined }), undefined);
 });
+
+test("a sideload of a saved zip is read with the zip file, the compiled engine and its ports", (context) => {
+  const storedFiles = storedFilesPort(context);
+  const zip = new File([new Uint8Array([1])], "package.zip");
+  const message = { kind: PageMessageKind.SideloadSavedPackage, zip, engine: COMPILED_ENGINE, cpuPorts: [], storedFiles };
+  assert.deepEqual(readPageMessage(message), message);
+  assert.equal(readPageMessage({ ...message, zip: "package.zip" }), undefined);
+  assert.equal(readPageMessage({ ...message, engine: new Uint8Array([0]) }), undefined);
+  assert.equal(readPageMessage({ ...message, storedFiles: undefined }), undefined);
+});

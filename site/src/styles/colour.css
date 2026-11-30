@@ -5,6 +5,7 @@
 
   --_base-130: oklch(0.13 0.016 250.87);
   --_base-170: oklch(0.17 0.021 250.87);
+  --_base-190: oklch(0.19 0.023 250.87);
   --_base-210: oklch(0.21 0.025 250.87);
   --_base-280: oklch(0.28 0.033 250.87);
   --_base-400: oklch(0.4 0.044 250.87);
@@ -15,6 +16,7 @@
   --_base-900: oklch(0.9 0.039 250.87);
   --_base-950: oklch(0.95 0.024 250.87);
   --_base-970: oklch(0.97 0.014 250.87);
+  --_base-975: oklch(0.975 0.012 250.87);
   --_base-980: oklch(0.98 0.009 250.87);
   --_base-990: oklch(0.99 0.004 250.87);
 
@@ -42,6 +44,7 @@
   --color-bg: light-dark(var(--_base-980), var(--_base-130));
   --color-surface: light-dark(var(--_base-990), var(--_base-170));
   --color-surface-raised: light-dark(var(--_base-990), var(--_base-210));
+  --color-row-alt: light-dark(var(--_base-975), var(--_base-190));
 
   --color-on-bg: light-dark(var(--_base-170), var(--_base-950));
   --color-on-bg-secondary: light-dark(var(--_base-500), var(--_base-650));
@@ -53,13 +56,19 @@
   --color-accent-hover: light-dark(var(--_accent-400), var(--_accent-800));
 
   --color-border: light-dark(var(--_base-900), var(--_base-280));
-  --color-skipped: light-dark(oklch(0.92 0.008 250.87), oklch(0.22 0.008 250.87));
   --color-outline: light-dark(var(--_accent-500), var(--_accent-900));
   --color-hover-on-surface: light-dark(var(--_base-970), var(--_base-210));
 
   --color-error: light-dark(oklch(0.58 0.2 25), oklch(0.65 0.2 25));
 
   --color-wedge-ink: oklch(0.97 0.008 250.87);
+
+  --color-beam-track: light-dark(
+    color-mix(in oklab, var(--_track-500) 20%, transparent),
+    color-mix(in oklab, var(--_track-878) 16%, transparent)
+  );
+  --color-beam-dust-core: light-dark(oklch(0.5 0.14 243), oklch(0.93 0.04 231));
+  --color-beam-dust-halo: light-dark(oklch(0.72 0.12 232), oklch(0.73 0.15 241));
   --color-wedge-outline: light-dark(oklch(0.68 0.14 245), oklch(0.76 0.13 240));
 }
 
@@ -120,5 +129,59 @@
   --fleck-spore-pale: light-dark(
     color-mix(in oklab, var(--_accent-500) 13%, transparent),
     color-mix(in oklab, var(--_accent-900) 14%, transparent)
+  );
+}
+
+/* The progress beam follows the progress line of the halogenOS boot animation: a thin track, a blue beam that brightens
+   towards its head, a soft bloom around it and a bright spark at the head. */
+:root {
+  --_blue-420: oklch(0.42 0.13 248);
+  --_blue-500: oklch(0.5 0.135 243);
+  --_blue-548: oklch(0.548 0.128 241.2);
+  --_blue-600: oklch(0.6 0.14 234);
+  --_blue-640: oklch(0.64 0.14 229);
+  --_blue-718: oklch(0.718 0.139 227.2);
+  --_blue-730: oklch(0.73 0.16 237.3);
+  --_white-808: oklch(0.808 0.067 235.1);
+  --_white-911: oklch(0.911 0.047 243.3);
+  --_white-949: oklch(0.949 0.03 231.9);
+  --_white-990: oklch(0.99 0.008 230);
+  --_slate-480: oklch(0.48 0.05 248);
+  --_slate-620: oklch(0.62 0.06 240);
+  --_track-500: oklch(0.5 0.06 250);
+  --_track-878: oklch(0.878 0.06 258.4);
+
+  --beam-deep: light-dark(var(--_blue-420), var(--_blue-548));
+  --beam-bright: light-dark(var(--_blue-600), var(--_blue-718));
+  --beam-tip: light-dark(var(--_blue-640), color-mix(in oklab, var(--_blue-718) 15%, var(--_white-911)));
+  --beam-glow: light-dark(
+    color-mix(in oklab, var(--_blue-640) 40%, transparent),
+    color-mix(in oklab, var(--_blue-730) 55%, transparent)
+  );
+  --beam-sweep: light-dark(
+    color-mix(in oklab, var(--_blue-718) 70%, transparent),
+    color-mix(in oklab, var(--_white-949) 70%, transparent)
+  );
+  --beam-core: var(--_white-990);
+  --beam-ring: light-dark(var(--_blue-600), var(--_white-949));
+  --beam-halo: light-dark(
+    color-mix(in oklab, var(--_blue-640) 45%, transparent),
+    color-mix(in oklab, var(--_blue-730) 62%, transparent)
+  );
+  --beam-pale-deep: light-dark(var(--_slate-480), color-mix(in oklab, var(--_white-808) 60%, transparent));
+  --beam-pale-bright: light-dark(var(--_slate-620), var(--_white-911));
+  --beam-pale-glow: light-dark(
+    color-mix(in oklab, var(--_slate-620) 30%, transparent),
+    color-mix(in oklab, var(--_white-911) 30%, transparent)
+  );
+  --beam-rest-deep: light-dark(var(--_blue-500), var(--_blue-548));
+  --beam-rest-bright: light-dark(var(--_blue-600), var(--_blue-718));
+  --beam-rest-glow: light-dark(
+    color-mix(in oklab, var(--_blue-640) 16%, transparent),
+    color-mix(in oklab, var(--_blue-730) 24%, transparent)
+  );
+  --stage-glow: light-dark(
+    color-mix(in oklab, var(--_blue-640) 9%, transparent),
+    color-mix(in oklab, var(--_blue-730) 13%, transparent)
   );
 }

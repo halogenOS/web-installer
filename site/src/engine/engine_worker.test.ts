@@ -110,6 +110,7 @@ interface EngineStandIns {
   install?: (page: InstallPage, releaseTag: string) => Promise<void>;
   savePackage?: (page: PackagePage, releaseTag: string) => Promise<void>;
   sideloadPackage?: (page: SideloadPage, releaseTag: string) => Promise<void>;
+  sideloadSavedPackage?: (page: SideloadPage, zip: File) => Promise<void>;
 }
 
 async function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): Promise<EngineWorkerScopeDouble> {
@@ -120,6 +121,9 @@ async function workerOnUsb(usb: UsbSystemDouble, standIns: EngineStandIns): Prom
     savePackage: standIns.savePackage ?? (() => Promise.reject(new Error("The test does not save a package."))),
     sideloadPackage:
       standIns.sideloadPackage ?? (() => Promise.reject(new Error("The test does not sideload a package."))),
+    sideloadSavedPackage:
+      standIns.sideloadSavedPackage ??
+      (() => Promise.reject(new Error("The test does not sideload a saved package."))),
     pauseBeforeRetry: () => undefined,
   };
   runEngineWorker(scope, engine);
@@ -214,6 +218,35 @@ test("a sideload opens the adb interface of each phone chosen on the page once t
   );
   assert.equal(phone.opened, false);
   await other.closed();
+});
+
+test("a sideload of a saved zip hands that zip to the engine, opens the adb interface of the phone chosen and closes it when the run ends", async (context) => {
+  const phone = adbPhone();
+  const zip = new File([new Uint8Array([7])], "package.zip");
+  const sent: File[] = [];
+  const scope = await installWorker(context, new UsbSystemDouble([phone]), {
+    sideloadSavedPackage: async (page, saved) => {
+      sent.push(saved);
+      await linkOf(await openChosenPhone(page)).send(new Uint8Array([7]));
+      page.report({ stage: Stage.SideloadEnded, filesKept: undefined });
+    },
+  });
+  scope.receive({
+    kind: PageMessageKind.SideloadSavedPackage,
+    zip,
+    engine: COMPILED_ENGINE,
+    cpuPorts: [],
+    storedFiles: storedFilesPort(context),
+  });
+  scope.receive({ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 });
+  await assertPostedNext(scope, [
+    phoneTaken(0),
+    phoneAskOpened(1),
+    progress({ stage: Stage.SideloadEnded, filesKept: undefined }),
+  ]);
+  assert.deepEqual(sent, [zip]);
+  assert.deepEqual(phone.sent.map(({ bytes }) => [...bytes]), [[7]]);
+  await phone.closed();
 });
 
 test("a sideload failure from the engine goes to the page as it is", async (context) => {

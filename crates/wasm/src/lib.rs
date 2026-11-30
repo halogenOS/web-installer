@@ -105,7 +105,7 @@ pub use page::{CompressionPage, InstallPage, PackagePage, ReleaseSite, SideloadP
 pub use range_arrival::RangeArrival;
 pub use releases::list_releases;
 pub use retry::pause_before_retry_ms;
-pub use sideload::sideload_package;
+pub use sideload::{sideload_package, sideload_saved_package};
 
 #[wasm_bindgen::prelude::wasm_bindgen(typescript_custom_section)]
 const PAGE_INTERFACES_DECLARATION: &str = r#"import type { CompressionPage, CpuPage, InstallPage, PackagePage, PageLink, ReleaseSite, SideloadPage } from "./contract.ts";"#;

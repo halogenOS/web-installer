@@ -3,7 +3,7 @@
 <script setup lang="ts">
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import FailureNotice from "../ui/FailureNotice.vue";
-import { Outcome } from "../ui/outcome.ts";
+import { Outcome, OutcomeMarkSize } from "../ui/outcome.ts";
 import OutcomeMark from "../ui/OutcomeMark.vue";
 import RecoveryPaths from "../ui/RecoveryPaths.vue";
 import ScreenFrame from "../ui/ScreenFrame.vue";
@@ -21,7 +21,7 @@ const LEAD =
 <template>
   <ScreenFrame :title="TITLE" :release="build">
     <template #mark>
-      <OutcomeMark :outcome="Outcome.HandedOver" />
+      <OutcomeMark :outcome="Outcome.HandedOver" :size="OutcomeMarkSize.Large" />
     </template>
 
     <FailureNotice v-if="filesKept !== undefined" :failure="filesKept" />

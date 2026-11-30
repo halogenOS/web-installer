@@ -1,13 +1,16 @@
 <!-- SPDX-FileCopyrightText: The halogenOS Project -->
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
+import { SCREEN_TITLE_ID } from "./screen_title.ts";
+import ScreenTitle from "./ScreenTitle.vue";
+
 defineProps<{ title: string; release?: string | undefined }>();
 </script>
 
 <template>
   <section
     class="grid motion-safe:animate-arrive rail:min-h-0 rail:grid-rows-[minmax(0,1fr)_auto]"
-    aria-labelledby="screen-title"
+    :aria-labelledby="SCREEN_TITLE_ID"
   >
     <div
       class="rail:-mx-(--panel-pad) rail:-mt-(--panel-pad) rail:min-h-0 rail:overflow-y-auto rail:overscroll-contain
@@ -16,15 +19,8 @@ defineProps<{ title: string; release?: string | undefined }>();
     >
       <div class="grid content-start gap-8 pb-8 rail:px-(--panel-pad) rail:pt-(--panel-pad)">
         <header class="grid gap-[0.6rem]">
-          <slot name="mark" />
-          <h1
-            id="screen-title"
-            class="font-display text-[clamp(1.9rem,1.5rem+1.2vw,2.45rem)] leading-[1.1] font-semibold tracking-tight
-                   text-balance focus:outline-none"
-            tabindex="-1"
-          >
-            {{ title }}
-          </h1>
+          <div v-if="$slots.mark" class="mb-[0.6rem]"><slot name="mark" /></div>
+          <ScreenTitle class="text-[clamp(1.9rem,1.5rem+1.2vw,2.45rem)]">{{ title }}</ScreenTitle>
           <p v-if="release" class="font-mono text-code text-on-surface-secondary wrap-anywhere">{{ release }}</p>
         </header>
         <div class="grid gap-7">

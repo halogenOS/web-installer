@@ -3,30 +3,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import AppIcon from "./AppIcon.vue";
-import { RowProgress, type BarRow } from "./bar_row.ts";
-import BlockBar from "./BlockBar.vue";
+import { RowProgress, shownTextOf, type BarRow } from "./bar_row.ts";
+import { BeamSize } from "./beam.ts";
 import BlockLoader from "./BlockLoader.vue";
 import { Icon } from "./icons.ts";
+import ProgressBeam from "./ProgressBeam.vue";
 
 const props = defineProps<{ row: BarRow; label: string }>();
-
-interface ShownRowText {
-  state: string;
-  details: string[];
-  valueText: string;
-}
-
-function shownTextOf(row: BarRow): ShownRowText {
-  const amounts = row.amount === undefined ? [] : [row.amount];
-  if (row.progress !== RowProgress.Waiting) {
-    return { state: row.state, details: amounts, valueText: [row.state, ...amounts].join(", ") };
-  }
-  if (row.awaitedRow === undefined) {
-    return { state: "Waiting", details: amounts, valueText: ["Waiting", ...amounts].join(", ") };
-  }
-  const waitingFor = `Waiting for ${row.awaitedRow}`;
-  return { state: "Waiting for", details: [row.awaitedRow, ...amounts], valueText: [waitingFor, ...amounts].join(", ") };
-}
 
 const shown = computed(() => shownTextOf(props.row));
 const checked = computed(() => props.row.progress === RowProgress.Checked);
@@ -40,14 +23,14 @@ const checked = computed(() => props.row.progress === RowProgress.Checked);
     class="grid min-h-9 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-[1.1rem] gap-y-[0.4rem] row:gap-y-0"
   >
     <span v-if="$slots.default" class="overflow-hidden text-sm text-ellipsis whitespace-nowrap"><slot /></span>
-    <BlockBar
+    <ProgressBeam
       class="col-span-full row-start-2 row:col-auto row:row-auto"
       :share="row.share"
       :tone="row.tone"
       :fill-from="row.fillFrom"
-      :rest-skipped="checked"
-      :label="label"
-      :value-text="shown.valueText"
+      :progress="row.progress"
+      :size="BeamSize.Row"
+      :reading="{ label, valueText: shown.valueText }"
     />
     <span
       :class="checked ? 'font-semibold text-accent' : 'text-on-surface-secondary'"

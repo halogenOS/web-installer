@@ -6,7 +6,8 @@ export const BarTone = {
 } as const;
 export type BarTone = (typeof BarTone)[keyof typeof BarTone];
 
-export const BAR_FILL_CLASS: Record<BarTone, string> = {
-  [BarTone.Arriving]: "bg-on-surface-secondary",
-  [BarTone.Writing]: "bg-accent",
+/** The lit part and the spark at the head of a beam that moves: pale while bytes arrive, blue while the page writes. */
+export const BEAM_TONE_CLASS: Record<BarTone, { lit: string; head: string }> = {
+  [BarTone.Arriving]: { lit: "beam-lit-pale", head: "beam-head-pale" },
+  [BarTone.Writing]: { lit: "beam-lit-bright", head: "beam-head-bright" },
 };

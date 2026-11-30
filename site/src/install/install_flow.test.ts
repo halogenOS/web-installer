@@ -9,7 +9,14 @@ import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loo
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import { writeStoredFile } from "../browser_doubles/origin_private_files.ts";
 import { SaveFilePickerError } from "../browser_doubles/save_file_picker.ts";
-import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, fastbootPhone, type UsbDeviceDouble } from "../browser_doubles/web_usb.ts";
+import {
+  OTHER_PHONE,
+  OTHER_PHONE_ID,
+  PHONE_ID,
+  adbPhone,
+  fastbootPhone,
+  type UsbDeviceDouble,
+} from "../browser_doubles/web_usb.ts";
 import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { UsbErrorName } from "../device/usb.ts";
 import { sharedMemoryUnavailable, storageRefused } from "../engine/install_failure.ts";
@@ -17,6 +24,7 @@ import { PageMessageKind, WorkerMessageKind, type WorkerMessage } from "../engin
 import { ListingEnd } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import { createPackageFile } from "../store/install_store.ts";
+import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
 import { FileChoice } from "../store/package_file.ts";
 import {
   AskedFiles,
@@ -31,7 +39,14 @@ import {
   Stage,
   UserspaceReadingKind,
 } from "../wasm/contract_constants.ts";
-import type { AskedGroupReport, AwaitedFileState, InstallFailure, ListedRelease, Progress } from "../wasm/contract.ts";
+import type {
+  AskedGroupReport,
+  AwaitedFileState,
+  InstallFailure,
+  InstallPlan,
+  ListedRelease,
+  Progress,
+} from "../wasm/contract.ts";
 import { InstallMethod, InstallStep, METHODS } from "./install_steps.ts";
 import {
   askForThePhone,
@@ -304,6 +319,108 @@ test("a zip kept in page storage is handed over together with the message that t
   await endStoppedEngines(workers);
   assert.deepEqual(rolesOfWorkersNotEnded(ofEndedSession), []);
   assert.equal(page.asksBeforeLeaving(), false);
+});
+
+const SAVED_PLAN: InstallPlan = {
+  device: RELEASE.device,
+  build: RELEASE.build,
+  shipped: ["boot"],
+  built: ["vendor"],
+  sources: [],
+  stockFiles: [],
+  install: [],
+  erasesOnWipe: false,
+};
+
+async function zipReady(context: TestContext): Promise<FlowOnPage & { storedZip: File }> {
+  const onPage = flowOnPage(context);
+  onPage.usbSystem.choose = () => Promise.resolve(adbPhone());
+  await onPage.flow.start();
+  await onPage.flow.saveZip();
+  const saving = onPage.workers.engine();
+  saving.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.ReleaseRead, ...SAVED_PLAN } });
+  const storedZip = new File([new Uint8Array([1])], `${RELEASE.build}.zip`);
+  saving.sendToPage(packageSaved(storedZip));
+  await reachedPhase(onPage.flow, Phase.Saved);
+  return { ...onPage, storedZip };
+}
+
+test("sideloading the ready zip sends that zip to the phone without building it again, once the session that saved it has let go of the stored files", async (context) => {
+  const { flow, workers, storedZip, page } = await zipReady(context);
+  const ofSavingSession = [...workers.all];
+  // Stands in for the worker of the saving session that still holds the stored files.
+  const releaseStoredFiles = await holdStoredFileHandles();
+  await flow.sideloadSavedZip();
+  assert.deepEqual([flow.phase.value, flow.method.value, flow.step.value], [Phase.Running, InstallMethod.Sideload, InstallStep.Phone]);
+  assert.deepEqual(flow.reports.plan, SAVED_PLAN);
+  assert.equal(page.asksBeforeLeaving(), true);
+  const [, sending] = workers.engines();
+  assert.ok(sending !== undefined);
+  await waitForEventLoopTurn();
+  assert.deepEqual(sending.pageMessages, []);
+  releaseStoredFiles();
+  await endStoppedEngines(workers);
+  assert.deepEqual(rolesOfWorkersNotEnded(ofSavingSession), []);
+  const start = await sending.firstPageMessage();
+  assert.deepEqual([start.kind, start.kind === PageMessageKind.SideloadSavedPackage && start.zip], [
+    PageMessageKind.SideloadSavedPackage,
+    storedZip,
+  ]);
+});
+
+test("the phone of a sideload of the ready zip goes to the run, and the run ends as handed over with no worker left", async (context) => {
+  const { flow, workers } = await zipReady(context);
+  await flow.sideloadSavedZip();
+  await endStoppedEngines(workers);
+  const [, sending] = workers.engines();
+  assert.ok(sending !== undefined);
+  await sending.firstPageMessage();
+  askForThePhone(sending);
+  openThePhoneAsk(sending, 0);
+  flow.riskAccepted.value = true;
+  await flow.connect();
+  assert.deepEqual(sending.pageMessages.slice(1), [{ kind: PageMessageKind.PhoneChosen, phone: PHONE_ID, ask: 0 }]);
+  takeThePhone(sending, 0);
+  sending.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.SendingPackage, done: 1, total: 2 } });
+  assert.equal(flow.step.value, InstallStep.Write);
+  sending.sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.SideloadEnded, filesKept: undefined } });
+  assert.deepEqual([flow.phase.value, flow.step.value, flow.reports.plan?.build], [Phase.HandedOver, InstallStep.Done, RELEASE.build]);
+  await endStoppedEngines(workers);
+  assert.deepEqual(rolesOfWorkersNotEnded(workers.all), []);
+});
+
+test("sideloading the ready zip twice at once starts one run", async (context) => {
+  const { flow, workers } = await zipReady(context);
+  await Promise.all([flow.sideloadSavedZip(), flow.sideloadSavedZip()]);
+  assert.equal(workers.engines().length, 2);
+});
+
+test("a zip saved into a file chosen in the save dialog has no ready zip to sideload, and asking for it starts nothing", async (context) => {
+  const { flow, page, workers, files } = flowOnPage(context);
+  page.showSaveFilePicker = () => files.root.getFileHandle("chosen.zip", { create: true });
+  await flow.start();
+  await flow.saveZip();
+  workers.engine().sendToPage(packageSaved(undefined));
+  await reachedPhase(flow, Phase.Saved);
+  await flow.sideloadSavedZip();
+  assert.equal(flow.phase.value, Phase.Saved);
+  assert.equal(workers.engines().length, 1);
+});
+
+test("starting again after a stopped sideload of the ready zip runs the sideload of the release", async (context) => {
+  const { flow, workers } = await zipReady(context);
+  await flow.sideloadSavedZip();
+  await endStoppedEngines(workers);
+  workers.engines()[1]?.sendToPage(RUN_STOPPED_BY_NAMED_FAILURE);
+  assert.equal(flow.phase.value, Phase.Stopped);
+  flow.startAgain();
+  await reachedPhase(flow, Phase.Running);
+  await endStoppedEngines(workers);
+  const again = await workers.engines()[2]?.firstPageMessage();
+  assert.deepEqual([again?.kind, again?.kind === PageMessageKind.Sideload && again.releaseTag], [
+    PageMessageKind.Sideload,
+    RELEASE.tag,
+  ]);
 });
 
 test("on a page without shared memory, saving the zip stops at once with the failure that says so, and starts no worker", async (context) => {

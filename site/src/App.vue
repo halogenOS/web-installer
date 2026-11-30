@@ -24,6 +24,7 @@ import PageBackdrop from "./ui/PageBackdrop.vue";
 import StepRail from "./ui/StepRail.vue";
 import PrivacyPolicy from "./ui/PrivacyPolicy.vue";
 import { PRIVACY_POLICY_ADDRESS } from "./ui/privacy_policy.ts";
+import { SCREEN_TITLE_ID } from "./ui/screen_title.ts";
 import { StepState, type CurrentStepState } from "./ui/step_state.ts";
 import ThemeSwitch from "./ui/ThemeSwitch.vue";
 import { Stage } from "./wasm/contract_constants.ts";
@@ -44,11 +45,36 @@ const CURRENT_STEP_STATE: Record<Phase, CurrentStepState> = {
   [Phase.Stopped]: StepState.Stopped,
 };
 
+// The zip screen sets its work beside its readout, so the card takes the width of the page there.
+const zipWorkbench = computed(
+  () =>
+    step.value === InstallStep.Save &&
+    flow.chosen.value !== undefined &&
+    !(phase.value === Phase.Stopped && flow.failure.value !== undefined),
+);
+
+const LAYOUT_CLASS = {
+  centred: {
+    page: "rail:grid-cols-[minmax(1rem,1fr)_minmax(0,44rem)_minmax(1rem,1fr)] rail:grid-rows-[auto_minmax(0,1fr)]",
+    rail: `rail:col-start-1 rail:mr-[clamp(2rem,4vw,4.5rem)] rail:justify-self-end
+      rail:pt-[calc(var(--panel-top)+var(--panel-pad)+0.4rem)]`,
+    main: "rail:row-start-2 rail:pt-(--panel-top) rail:pb-[clamp(1rem,3svh,2rem)]",
+    card: "p-(--panel-pad)",
+  },
+  workbench: {
+    page: "rail:grid-cols-[minmax(1rem,1fr)_minmax(0,74rem)_minmax(1rem,1fr)] rail:grid-rows-[auto_auto_minmax(0,1fr)]",
+    rail: "rail:pt-0",
+    main: "rail:pt-[0.9rem] rail:pb-[calc(var(--page-inset-y)+1.5rem)]",
+    card: "overflow-hidden",
+  },
+} as const;
+const layout = computed(() => (zipWorkbench.value ? LAYOUT_CLASS.workbench : LAYOUT_CLASS.centred));
+
 const screenKey = computed(() => `${phase.value}:${step.value}:${checkingPhone.value}`);
 
 watch(screenKey, async () => {
   await nextTick();
-  document.getElementById("screen-title")?.focus();
+  document.getElementById(SCREEN_TITLE_ID)?.focus();
 });
 
 const activity = computed((): string => {
@@ -84,11 +110,10 @@ onBeforeUnmount(flow.endSession);
 
 <template>
   <div
+    :class="layout.page"
     class="relative isolate grid min-h-dvh grid-cols-[1rem_minmax(0,1fr)_1rem] grid-rows-[auto_auto_1fr]
            [--page-inset-x:clamp(1rem,3vw,2.5rem)] [--page-inset-y:clamp(0.85rem,2.2svh,2.2rem)]
-           [--panel-pad:clamp(1.5rem,1rem+2vw,2.75rem)] [--panel-top:clamp(0rem,1vh,0.75rem)]
-           rail:h-dvh rail:grid-cols-[minmax(1rem,1fr)_minmax(0,44rem)_minmax(1rem,1fr)]
-           rail:grid-rows-[auto_minmax(0,1fr)]"
+           [--panel-pad:clamp(1.5rem,1rem+2vw,2.75rem)] [--panel-top:clamp(0rem,1vh,0.75rem)] rail:h-dvh"
   >
     <PageBackdrop />
 
@@ -121,20 +146,19 @@ onBeforeUnmount(flow.endSession);
     </header>
 
     <StepRail
-      class="col-start-2 row-start-2 justify-self-start pt-1 rail:col-start-1 rail:mr-[clamp(2rem,4vw,4.5rem)]
-             rail:justify-self-end rail:pt-[calc(var(--panel-top)+var(--panel-pad)+0.4rem)]"
+      :class="layout.rail"
+      class="col-start-2 row-start-2 justify-self-start pt-1"
       :steps="flow.run.value.steps"
       :current="step"
       :current-state="CURRENT_STEP_STATE[phase]"
+      :across="zipWorkbench"
     />
 
-    <main
-      class="col-start-2 row-start-3 pt-4 pb-16 rail:row-start-2 rail:min-h-0 rail:pt-(--panel-top)
-             rail:pb-[clamp(1rem,3svh,2rem)]"
-    >
+    <main :class="layout.main" class="col-start-2 row-start-3 pt-4 pb-16 rail:min-h-0">
       <div
-        class="rounded-2xl border border-border bg-surface p-(--panel-pad) text-on-surface rail:flex rail:max-h-full
-               rail:flex-col rail:overflow-hidden"
+        :class="layout.card"
+        class="rounded-2xl border border-border bg-surface text-on-surface rail:flex rail:max-h-full rail:flex-col
+               rail:overflow-hidden"
       >
         <ChooseRelease
           v-if="phase === Phase.Choosing"
@@ -187,14 +211,16 @@ onBeforeUnmount(flow.endSession);
           @cancel="flow.cancel"
         />
         <PrepareZip
-          v-else-if="step === InstallStep.Save && flow.chosen.value !== undefined"
+          v-else-if="zipWorkbench && flow.chosen.value !== undefined"
           :build="flow.chosen.value.build"
           :file-name="flow.packageFileName.value"
           :reports="reports"
           :saved="flow.savedZip.value"
+          :usb-problem="flow.usbProblem.value"
           @pick="flow.pickFiles"
           @cancel="flow.cancel"
           @again="flow.goToRelease"
+          @sideload="flow.sideloadSavedZip"
         />
         <SendZip
           v-else-if="step === InstallStep.Write && reports.plan !== undefined && reports.packageSent !== undefined"

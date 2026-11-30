@@ -238,10 +238,11 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     next: InstallMethod,
     target: PackageFile | undefined,
     start: () => InstallSession | RunStop,
+    known: Partial<RunReports> = {},
   ): void {
     method.value = next;
     packageFile.value = target;
-    Object.assign(reports, emptyReports());
+    Object.assign(reports, emptyReports(), known);
     runStep.value = run.value.stepOfStage(reports.stage);
     failure.value = undefined;
     connectRefusal.value = undefined;
@@ -292,6 +293,21 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     if (release === undefined) return;
     const compiled = await engine.compiledEngine();
     begin(InstallMethod.Sideload, undefined, () => InstallSession.sideload(release.tag, compiled, events));
+  }
+
+  // The zip of the saved run goes to the phone as it is, so the sideload starts at the phone with the plan of that zip.
+  async function sideloadSavedZip(): Promise<void> {
+    const zip = storedPackage.value;
+    const { plan } = reports;
+    if (phase.value !== Phase.Saved || zip === undefined) return;
+    const compiled = await engine.compiledEngine();
+    if (phase.value !== Phase.Saved) return;
+    begin(
+      InstallMethod.Sideload,
+      undefined,
+      () => InstallSession.sideloadSavedPackage(zip, compiled, events),
+      { stage: Stage.Connecting, plan },
+    );
   }
 
   async function handPhoneToRun(): Promise<void> {
@@ -359,6 +375,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     pickFiles,
     flash,
     sideload,
+    sideloadSavedZip,
     goToRelease,
     deleteKept: kept.remove,
     startAgain: () => {

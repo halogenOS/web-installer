@@ -42,3 +42,29 @@ export const CHECKED_ROW: StatedRow = {
   state: "Checked",
   progress: RowProgress.Checked,
 };
+
+/** The words that a row shows beside its beam, and the value text of the beam for assistive technology. */
+export interface ShownRowText {
+  state: string;
+  details: string[];
+  /** The state together with the row it waits for, for a row that shows both on one line. */
+  fullState: string;
+  valueText: string;
+}
+
+export function shownTextOf(row: BarRow): ShownRowText {
+  const amounts = row.amount === undefined ? [] : [row.amount];
+  if (row.progress !== RowProgress.Waiting) {
+    return { state: row.state, details: amounts, fullState: row.state, valueText: [row.state, ...amounts].join(", ") };
+  }
+  if (row.awaitedRow === undefined) {
+    return { state: "Waiting", details: amounts, fullState: "Waiting", valueText: ["Waiting", ...amounts].join(", ") };
+  }
+  const waitingFor = `Waiting for ${row.awaitedRow}`;
+  return {
+    state: "Waiting for",
+    details: [row.awaitedRow, ...amounts],
+    fullState: waitingFor,
+    valueText: [waitingFor, ...amounts].join(", "),
+  };
+}

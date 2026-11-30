@@ -6,7 +6,19 @@ import AppIcon from "./AppIcon.vue";
 import { Icon } from "./icons.ts";
 import { STEP_STATE_TEXT, StepState, stepStateAt, type CurrentStepState } from "./step_state.ts";
 
-const props = defineProps<{ steps: readonly InstallStep[]; current: InstallStep; currentState: CurrentStepState }>();
+const props = defineProps<{
+  steps: readonly InstallStep[];
+  current: InstallStep;
+  currentState: CurrentStepState;
+  across: boolean;
+}>();
+
+// The rail runs down beside the card on wide pages, unless the card takes the width, where it runs across above it.
+const LIST_CLASS = {
+  down: `rail:grid-flow-row rail:gap-[1.65rem] rail:before:absolute rail:before:inset-y-[14px] rail:before:left-[13px]
+    rail:before:w-0.5 rail:before:bg-border`,
+  across: "rail:gap-7",
+} as const;
 
 const STEP_CLASS: Record<StepState, { step: string; mark: string }> = {
   [StepState.Ahead]: { step: "font-medium text-on-bg-secondary", mark: "border-border bg-bg" },
@@ -26,11 +38,7 @@ function stateOf(step: InstallStep): StepState {
 
 <template>
   <nav aria-label="Steps of the install">
-    <ol
-      class="relative grid grid-flow-col justify-start gap-[0.6rem] rail:grid-flow-row rail:gap-[1.65rem]
-             rail:before:absolute rail:before:inset-y-[14px] rail:before:left-[13px] rail:before:w-0.5
-             rail:before:bg-border"
-    >
+    <ol :class="across ? LIST_CLASS.across : LIST_CLASS.down" class="relative grid grid-flow-col justify-start gap-[0.6rem]">
       <li
         v-for="step in steps"
         :key="step"

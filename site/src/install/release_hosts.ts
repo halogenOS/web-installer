@@ -20,10 +20,14 @@ function nameOf(fetch: ReleaseFetch): string | undefined {
   }
 }
 
+export function hostOf(address: string): string {
+  return new URL(address).host;
+}
+
 export function hostsOfFetches(fetches: readonly ReleaseFetch[]): FetchedHost[] {
   const hosts = new Map<string, Map<FetchKind, string[]>>();
   for (const fetch of fetches) {
-    const host = new URL(fetch.address).host;
+    const host = hostOf(fetch.address);
     const files = hosts.get(host) ?? new Map<FetchKind, string[]>();
     hosts.set(host, files);
     const names = files.get(fetch.kind) ?? [];

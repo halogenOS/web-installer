@@ -3,10 +3,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount } from "vue";
 import AppIcon from "./AppIcon.vue";
-import { BUTTON_CLASS, ButtonLook } from "./button_look.ts";
 import { Icon } from "./icons.ts";
 
-const props = defineProps<{ file: File }>();
+const props = defineProps<{ file: File; buttonClass: string }>();
 
 const address = URL.createObjectURL(props.file);
 onBeforeUnmount(() => {
@@ -15,7 +14,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <a :class="BUTTON_CLASS[ButtonLook.Primary]" :href="address" :download="file.name">
+  <a :class="buttonClass" :href="address" :download="file.name">
     <AppIcon :name="Icon.Download" />
     <slot />
   </a>

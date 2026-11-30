@@ -4,7 +4,7 @@
 import type { InstallEnd } from "../install/run_reports.ts";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
 import FailureNotice from "../ui/FailureNotice.vue";
-import { Outcome } from "../ui/outcome.ts";
+import { Outcome, OutcomeMarkSize } from "../ui/outcome.ts";
 import OutcomeMark from "../ui/OutcomeMark.vue";
 import PhoneMessages from "../ui/PhoneMessages.vue";
 import RecoveryPaths from "../ui/RecoveryPaths.vue";
@@ -17,7 +17,7 @@ const emit = defineEmits<{ again: [] }>();
 <template>
   <ScreenFrame title="Installed" :release="build">
     <template #mark>
-      <OutcomeMark :outcome="Outcome.Finished" />
+      <OutcomeMark :outcome="Outcome.Finished" :size="OutcomeMarkSize.Large" />
     </template>
 
     <FailureNotice v-if="end.filesKept !== undefined" :failure="end.filesKept" />

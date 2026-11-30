@@ -18,6 +18,7 @@ test("an engine worker told to stop ends once it has closed its stored files", a
     install: () => Promise.reject(new Error("The test does not run an install.")),
     savePackage: () => Promise.reject(new Error("The test does not save a package.")),
     sideloadPackage: () => Promise.reject(new Error("The test does not sideload a package.")),
+    sideloadSavedPackage: () => Promise.reject(new Error("The test does not sideload a saved package.")),
     pauseBeforeRetry: () => undefined,
   });
   scope.receive({ kind: PageMessageKind.Stop });

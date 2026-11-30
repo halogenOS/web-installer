@@ -5,7 +5,7 @@ import { ref } from "vue";
 import AppIcon from "../ui/AppIcon.vue";
 import FailureNotice from "../ui/FailureNotice.vue";
 import { BUTTON_CLASS, ButtonLook } from "../ui/button_look.ts";
-import { Outcome } from "../ui/outcome.ts";
+import { Outcome, OutcomeMarkSize } from "../ui/outcome.ts";
 import OutcomeMark from "../ui/OutcomeMark.vue";
 import PhoneCheckList from "../ui/PhoneCheckList.vue";
 import PhoneMessages from "../ui/PhoneMessages.vue";
@@ -33,7 +33,7 @@ async function copyFailure(): Promise<void> {
 <template>
   <ScreenFrame :title="title" :release="build">
     <template #mark>
-      <OutcomeMark :outcome="Outcome.Stopped" />
+      <OutcomeMark :outcome="Outcome.Stopped" :size="OutcomeMarkSize.Large" />
     </template>
 
     <FailureNotice :failure="failure" />

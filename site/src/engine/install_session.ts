@@ -143,6 +143,14 @@ export class InstallSession {
     }));
   }
 
+  static sideloadSavedPackage(zip: File, engine: WebAssembly.Module, events: InstallEvents): InstallSession | RunStop {
+    return InstallSession.#start(events, engine, (inputs) => ({
+      kind: PageMessageKind.SideloadSavedPackage,
+      zip,
+      ...inputs,
+    }));
+  }
+
   static #start(events: InstallEvents, engine: WebAssembly.Module, start: RunStart): InstallSession | RunStop {
     if (!pageHasSharedMemory()) return { kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.NoSharedMemory };
     return new InstallSession(events, engine, start);
