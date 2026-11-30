@@ -18,12 +18,13 @@ use crate::picked_files::{
 use crate::picked_release_files::{PickedReleaseFiles, release_files_to_pick};
 use crate::release_files_failure::ReleaseFilesError;
 use crate::step_graph::{ResultToFill, ResultsToFill};
-use crate::stock_firmware_picks::{PickedParts, firmware_parts_to_pick};
+use crate::stock_firmware_picks::{FirmwareProbes, PickedParts, firmware_parts_to_pick};
 
 pub(crate) async fn pick_files_the_page_cannot_download<'f, 'a: 'f>(
     storage: &Storage,
     release_fetches: impl IntoIterator<Item = &'f Fetch<'a>>,
     firmwares: &BTreeMap<SourceIndex, &[StockPackage]>,
+    first_missing_byte: impl Fn(SourceIndex, usize) -> Option<u64>,
     release_files: &ResultToFill<PickedReleaseFiles>,
     firmware_parts: &ResultsToFill<SourceIndex, PickedParts>,
 ) -> Result<(), ReleaseFilesError> {
@@ -31,8 +32,9 @@ pub(crate) async fn pick_files_the_page_cannot_download<'f, 'a: 'f>(
         release_files_to_pick(storage, release_fetches),
         firmware_parts_to_pick(
             firmwares,
-            async |address| storage.can_read_by_range(address).await,
-            |source| firmware_parts.fill(&source, PickedParts::default()),
+            first_missing_byte,
+            async |address, offset| storage.read_byte_by_range(address, offset).await,
+            |source, parts| firmware_parts.fill(&source, parts),
         ),
         firmwares,
         |picked| release_files.fill(picked),
@@ -46,7 +48,7 @@ pub(crate) async fn pick_files_the_page_cannot_download<'f, 'a: 'f>(
 /// results at once.
 fn asked_groups<'p, 'r: 'p>(
     release_check: impl Future<Output = Result<Vec<AskedFile<'r>>, ReleaseFilesError>>,
-    firmware_check: impl Future<Output = Result<Vec<(SourceIndex, usize)>, HostFailure>>,
+    firmware_check: impl Future<Output = Result<BTreeMap<SourceIndex, FirmwareProbes>, HostFailure>>,
     firmwares: &'p BTreeMap<SourceIndex, &'p [StockPackage]>,
     fill_release_files: impl Fn(PickedReleaseFiles) + 'p,
     fill_firmware_parts: impl Fn(SourceIndex, PickedParts) + 'p,
@@ -67,7 +69,11 @@ fn asked_groups<'p, 'r: 'p>(
         )))
     };
     let firmware = async move {
-        let awaited = firmware_check.await?;
+        let probes = firmware_check.await?;
+        let awaited: Vec<(SourceIndex, usize)> = probes
+            .iter()
+            .flat_map(|(&source, probes)| probes.to_pick.iter().map(move |&part| (source, part)))
+            .collect();
         let asked = awaited
             .iter()
             .map(|&(source, part)| AskedFile::from(&firmwares[&source][part]))
@@ -77,7 +83,9 @@ fn asked_groups<'p, 'r: 'p>(
                 AskedFiles::StockFirmware,
                 asked,
                 awaited,
-                move |source, parts| fill_firmware_parts(source, parts.into()),
+                move |source, picked| {
+                    fill_firmware_parts(source, probes[&source].with_picked(picked));
+                },
             )
         }))
     };
@@ -117,6 +125,7 @@ mod tests {
     use wasm_bindgen::JsValue;
 
     use super::*;
+    use crate::stock_firmware_picks::PartReading;
 
     type ReleaseCheck = Result<Vec<AskedFile<'static>>, ReleaseFilesError>;
 
@@ -146,11 +155,20 @@ mod tests {
         let firmware_filled = RefCell::new(Vec::new());
         let asked = asked_groups(
             poll_fn(|_| release_answer.take().map_or(Poll::Pending, Poll::Ready)),
-            future::ready(Ok(vec![(SourceIndex(0), 0)])),
+            future::ready(Ok(BTreeMap::from([(
+                SourceIndex(0),
+                FirmwareProbes {
+                    to_pick: vec![0],
+                    probed: BTreeMap::new(),
+                },
+            )]))),
             &firmwares,
             |_| panic!("the release files are still checked"),
             |source, parts: PickedParts| {
-                let name = parts.part(0).map(|picked| picked.name.clone());
+                let name = match parts.part(0) {
+                    PartReading::Picked(picked) => Some(picked.name.clone()),
+                    PartReading::ByRange { .. } => None,
+                };
                 firmware_filled.borrow_mut().push((source, name));
             },
         );
@@ -178,7 +196,7 @@ mod tests {
         let release_filled = Cell::new(0);
         let asked = asked_groups(
             poll_fn(|_| release_answer.take().map_or(Poll::Pending, Poll::Ready)),
-            future::ready(Ok(Vec::new())),
+            future::ready(Ok(BTreeMap::new())),
             &firmwares,
             |_| release_filled.set(release_filled.get() + 1),
             |_, _| panic!("no firmware part is asked"),

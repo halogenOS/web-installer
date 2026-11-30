@@ -96,8 +96,12 @@ extern "C" {
         signal: JsValue,
     ) -> Result<Promise, JsValue>;
 
-    #[wasm_bindgen(method, catch, js_name = canReadByRange)]
-    fn can_read_by_range(this: &StoragePage, address: &str) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = readByteByRange)]
+    fn read_byte_by_range(
+        this: &StoragePage,
+        address: &str,
+        offset: JsValue,
+    ) -> Result<Promise, JsValue>;
 
     #[wasm_bindgen(method, catch, js_name = canDownload)]
     fn can_download(this: &StoragePage, address: &str) -> Result<Promise, JsValue>;
@@ -393,8 +397,14 @@ impl Storage {
         Ok(CpuJobRun::new(outcome, abort))
     }
 
-    pub(crate) async fn can_read_by_range(&self, address: &str) -> Result<bool, HostFailure> {
-        settle(self.0.can_read_by_range(address)).await
+    /// The byte at `offset` of the file at `address`, `None` where the address does not answer a
+    /// range of it with that byte.
+    pub(crate) async fn read_byte_by_range(
+        &self,
+        address: &str,
+        offset: u64,
+    ) -> Result<Option<u8>, HostFailure> {
+        settle(self.0.read_byte_by_range(address, page_number(offset)?)).await
     }
 
     pub(crate) async fn can_download(&self, address: &str) -> Result<bool, HostFailure> {

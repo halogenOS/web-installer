@@ -3,6 +3,8 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::io::Write;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -22,13 +24,14 @@ use crate::cpu_page::CpuStorage;
 use crate::filled_ranges::{FillAt, FillClaim, FilledRanges, StoredLayout};
 use crate::firmware_source::FirmwareSource;
 use crate::host::HostFailure;
-use crate::kept_stores::{KeptStores, StoreRecord, drop_records_on_difference};
+use crate::host_sink::HostSink;
+use crate::kept_stores::{KeptStores, RecordedStore, StoreRecord, drop_records_on_difference};
 use crate::page::{RangeDownloadTarget, Storage, StoredRange, Transfer};
-use crate::picked_files::Picked;
 use crate::progress::{BlockDownload, BlockEdge, Progress};
 use crate::range_arrival::{RangeArrival, RangeEnd};
 use crate::release_files_failure::{PackageReading, ReleaseFilesError};
 use crate::remote_file::RemoteFile;
+use crate::stock_firmware_picks::{PartReading, ProbedByte};
 use crate::stored_files::{StoredName, create_stored_file};
 use crate::stored_pieces::{StoredPiece, StoredPieces};
 use crate::stored_reads::{MissedBytes, PartiallyStoredPart, merge_ranges};
@@ -103,7 +106,7 @@ impl StockPart {
     pub(crate) async fn open(
         storage: &Storage,
         kept: &KeptStores,
-        picked: Option<&Picked>,
+        reading: PartReading<'_>,
         firmware: FirmwareSource<'_>,
         source: SourceIndex,
         part: usize,
@@ -113,25 +116,22 @@ impl StockPart {
             part,
             firmware,
         };
-        if let Some(picked) = picked {
-            kept.remove(storage, name).await?;
-            return Ok(Self::Picked {
-                bytes: Rc::clone(&picked.bytes),
-                file: picked.job_file(),
-            });
-        }
+        let probed = match reading {
+            PartReading::Picked(picked) => {
+                kept.remove(storage, name).await?;
+                return Ok(Self::Picked {
+                    bytes: Rc::clone(&picked.bytes),
+                    file: picked.job_file(),
+                });
+            }
+            PartReading::ByRange { probed } => probed,
+        };
         let stored_name = name.to_string();
         let package = &firmware.parts()[part];
-        let recorded = kept.record_of(storage, name, ListedPart::of(package));
-        let (layout, held) = kept_part(
-            recorded.recorded_slices().to_vec(),
-            firmware.stored_layout(),
-            recorded.stored_len(),
-            package.size,
-        );
+        let (recorded, layout, held) = recorded_part(storage, kept, name, firmware, package);
         create_stored_file(storage, &stored_name, layout.created_len(package.size)).await?;
         let record = recorded.restart(storage, held.pieces()).await?;
-        Ok(Self::Ranged(PartDownload {
+        let download = PartDownload {
             address: package.address.clone(),
             len: package.size,
             stored: Rc::new(storage.open_stored(&stored_name)?),
@@ -139,7 +139,11 @@ impl StockPart {
             filled: FilledRanges::new(layout, held),
             record: Rc::new(record),
             claim_len: ClaimLen::default(),
-        }))
+        };
+        if let Some(probed) = probed {
+            download.store_probed_byte(storage, probed).await?;
+        }
+        Ok(Self::Ranged(download))
     }
 
     pub(crate) fn len(&self) -> u64 {
@@ -222,6 +226,27 @@ impl PartDownload {
             self.filled.held(),
             missed,
         )
+    }
+
+    /// Stores `probed`, the byte that the probe of the part downloaded, so that no read asks for it
+    /// again.
+    async fn store_probed_byte(
+        &self,
+        storage: &Storage,
+        probed: ProbedByte,
+    ) -> Result<(), ReleaseFilesError> {
+        let FillAt::Unclaimed(claim) = self
+            .filled
+            .at(probed.offset, probed.offset + 1, NonZeroU64::MIN)
+            .await
+        else {
+            return Ok(());
+        };
+        HostSink::open(storage.file_from(&self.stored_name, claim.stored_at())?)?
+            .write_all(&[probed.byte])
+            .map_err(|source| ReleaseFilesError::store_write(&self.stored_name, source))?;
+        claim.fill(0, 1);
+        ClaimRecord::new(Rc::clone(&self.record), &claim, self.len).record_up_to(1)
     }
 
     /// Fills `range` of the stored file of the part, or as much of it as `walk` needs. Bytes that
@@ -321,6 +346,50 @@ impl JobPart {
             missed,
         ))
     }
+}
+
+/// The first byte of part `part` of `firmware`, the firmware of `source`, that its kept store
+/// lacks, `None` where the kept store holds every byte of the part.
+pub(crate) fn first_missing_byte(
+    storage: &Storage,
+    kept: &KeptStores,
+    firmware: FirmwareSource<'_>,
+    source: SourceIndex,
+    part: usize,
+) -> Option<u64> {
+    let name = StoredName::StockPart {
+        source,
+        part,
+        firmware,
+    };
+    let package = &firmware.parts()[part];
+    let (_, _, held) = recorded_part(storage, kept, name, firmware, package);
+    held.missing_from(0..package.size)
+        .first()
+        .map(|missing| missing.start)
+}
+
+/// The kept store `name` of `package`, a part of `firmware`, as an earlier run recorded it, with
+/// the layout of its stored file and the bytes that it keeps.
+fn recorded_part<'s>(
+    storage: &Storage,
+    kept: &KeptStores,
+    name: StoredName<'s>,
+    firmware: FirmwareSource<'_>,
+    package: &StockPackage,
+) -> (
+    RecordedStore<'s, ListedPart, StoredPiece>,
+    StoredLayout,
+    StoredPieces,
+) {
+    let recorded = kept.record_of(storage, name, ListedPart::of(package));
+    let (layout, held) = kept_part(
+        recorded.recorded_slices().to_vec(),
+        firmware.stored_layout(),
+        recorded.stored_len(),
+        package.size,
+    );
+    (recorded, layout, held)
 }
 
 /// The layout of a stored part of `part_len` bytes and the bytes that it keeps: those that its

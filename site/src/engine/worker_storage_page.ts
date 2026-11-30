@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { PARTIAL_CONTENT, rangeHeader } from "../remote/byte_range.ts";
-import { canDownload, canReadByRange, fetchRemoteRange } from "../remote/fetch.ts";
+import { canDownload, fetchRemoteRange, readByteByRange } from "../remote/fetch.ts";
 import { RequestScheduler, monotonicMilliseconds } from "../remote/request_scheduler.ts";
 import { FetchedReleaseSite } from "../remote/release_site.ts";
 import type { BodySink, RangeSink, ReportRetry } from "../remote/transfer.ts";
@@ -169,8 +169,8 @@ export class WorkerStoragePage implements StoragePage {
     return this.cpu.run(job, workers, signal);
   }
 
-  canReadByRange(address: string): Promise<boolean> {
-    return canReadByRange(address, this.#ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
+  readByteByRange(address: string, offset: number): Promise<number | undefined> {
+    return readByteByRange(address, offset, this.#ports.pauseBeforeRetry, this.#reportRetry, this.#scheduler);
   }
 
   canDownload(address: string): Promise<boolean> {

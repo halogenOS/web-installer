@@ -32,6 +32,7 @@ use crate::remote_file::RemoteFile;
 use crate::step_graph::{Fills, Needs, ResultsToFill, StepGraph, StepResult};
 use crate::stock_files::{OpenedFirmware, open_stock_firmware};
 use crate::stored_files::{Destination, StoredName};
+use crate::stored_parts::first_missing_byte;
 
 pub(crate) struct ImagePlan<'r> {
     storage: &'r Storage,
@@ -168,11 +169,15 @@ impl<'r> ImagePlan<'r> {
             .iter()
             .map(|(&index, source)| (index, source.parts()))
             .collect();
+        let firmware_of_source = firmware_sources.clone();
         graph.add_filling(fills, async move {
             Ok(pick_files_the_page_cannot_download(
                 storage,
                 fetches,
                 &firmwares,
+                |source, part| {
+                    first_missing_byte(storage, kept, firmware_of_source[&source], source, part)
+                },
                 &release_files,
                 &firmware_parts,
             )

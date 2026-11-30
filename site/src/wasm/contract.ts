@@ -120,7 +120,7 @@ export interface StoragePage extends ReleaseSite {
   sealedFile(name: string): Promise<File>;
   readFile(file: File): PageFile;
   runOnCpu(job: CpuJob, workers: JobWorkers, signal: AbortSignal): Promise<CpuJobOutcome>;
-  canReadByRange(address: string): Promise<boolean>;
+  readByteByRange(address: string, offset: number): Promise<number | undefined>;
   canDownload(address: string): Promise<boolean>;
   pickedFiles(): Promise<PickedPageFile[]>;
   removeFile(name: string): Promise<void>;

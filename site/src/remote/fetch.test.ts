@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HttpStatus, lostConnection, provideFetch, servedFile, statusReply } from "../browser_doubles/web_requests.ts";
 import type { PauseBeforeRetry } from "../wasm/contract.ts";
-import { canDownload, canReadByRange } from "./fetch.ts";
+import { canDownload, readByteByRange } from "./fetch.ts";
 import { RequestScheduler } from "./request_scheduler.ts";
 
 const FILE_HREF = "https://release.example/build/vendor.img";
@@ -16,23 +16,23 @@ function scheduler(): RequestScheduler {
   return new RequestScheduler(() => 0);
 }
 
-test("a host can be read by range when it answers a range of the first byte with a partial answer", async (context) => {
+test("a byte read by range is the byte at its offset that the host sends in a partial answer", async (context) => {
   const sent = provideFetch(context, servedFile(FILE));
-  assert.equal(await canReadByRange(FILE_HREF, NO_PAUSE, () => undefined, scheduler()), true);
+  assert.equal(await readByteByRange(FILE_HREF, 3, NO_PAUSE, () => undefined, scheduler()), FILE[3]);
   assert.deepEqual(
     sent.map(({ href, headers }) => [href, headers.get("range")]),
-    [[FILE_HREF, "bytes=0-0"]],
+    [[FILE_HREF, "bytes=3-3"]],
   );
 });
 
-test("a host that sends the whole file for a range cannot be read by range", async (context) => {
+test("a host that sends the whole file for a range gives no byte read by range", async (context) => {
   provideFetch(context, statusReply(HttpStatus.Ok));
-  assert.equal(await canReadByRange(FILE_HREF, NO_PAUSE, () => undefined, scheduler()), false);
+  assert.equal(await readByteByRange(FILE_HREF, 0, NO_PAUSE, () => undefined, scheduler()), undefined);
 });
 
-test("a host that fails the range cannot be read by range", async (context) => {
+test("a host that fails the range gives no byte read by range", async (context) => {
   provideFetch(context, statusReply(HttpStatus.NotFound));
-  assert.equal(await canReadByRange(FILE_HREF, NO_PAUSE, () => undefined, scheduler()), false);
+  assert.equal(await readByteByRange(FILE_HREF, 0, NO_PAUSE, () => undefined, scheduler()), undefined);
 });
 
 test("a file can be downloaded when the host answers with an ok status", async (context) => {
