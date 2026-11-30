@@ -12,8 +12,10 @@ import {
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
 import { provideWorkersRunningStoredFilesInThread } from "../browser_doubles/stored_file_worker_in_thread.ts";
-import { pageStopped, sharedMemoryUnavailable } from "../engine/install_failure.ts";
+import { WebLocksError, lockRefusal, provideLocksRejectingWith } from "../browser_doubles/web_locks.ts";
+import { ThrownCauseKind } from "../engine/reported_error.ts";
 import { createPackageFile } from "../store/install_store.ts";
+import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
 import { KeptDownloadsStateKind, useKeptDownloads, type KeptDownloadsState } from "./kept_downloads_state.ts";
 
 const ZIP = "halogenOS_Pong.zip";
@@ -59,25 +61,34 @@ test("the state shows the kept size", async (context) => {
   assert.deepEqual(keptDownloads.state.value, kept(300));
 });
 
-test("on a page without cross-origin isolation, reading and deleting both show the failure that names the missing shared memory", async (context) => {
+test("on a page without cross-origin isolation, reading and deleting both leave the stored files unavailable for the missing shared memory", async (context) => {
   pageWithStoredFiles(context, false);
   const keptDownloads = useKeptDownloads();
   await keptDownloads.read();
   const read = keptDownloads.state.value;
   await keptDownloads.remove();
-  const unavailable = { kind: KeptDownloadsStateKind.Unavailable, failure: sharedMemoryUnavailable() };
+  const unavailable = { kind: KeptDownloadsStateKind.Unavailable, reason: StoredFilesUnavailable.NoSharedMemory };
   assert.deepEqual([read, keptDownloads.state.value], [unavailable, unavailable]);
 });
 
-test("a defect during a deletion ends the deletion and shows the stopped page", async (context) => {
+test("a lock request the browser rejects for another reason during a deletion ends the deletion and stops the line with that rejection", async (context) => {
   pageWithStoredFiles(context);
-  const defect = new TypeError("The locks of the page broke.");
-  provideGlobal(context, navigator, "locks", { request: () => Promise.reject(defect) });
+  provideLocksRejectingWith(context, WebLocksError.InvalidState);
+  const refusal = lockRefusal(WebLocksError.InvalidState);
   const keptDownloads = useKeptDownloads();
-  await assert.rejects(keptDownloads.remove(), (failure) => failure === defect);
+  await assert.rejects(
+    keptDownloads.remove(),
+    (failure) => failure instanceof DOMException && failure.name === refusal.name && failure.message === refusal.message,
+  );
   assert.deepEqual(
     [keptDownloads.deleting.value, keptDownloads.state.value],
-    [false, { kind: KeptDownloadsStateKind.Unavailable, failure: pageStopped(String(defect)) }],
+    [
+      false,
+      {
+        kind: KeptDownloadsStateKind.Stopped,
+        cause: { kind: ThrownCauseKind.Error, error: { name: refusal.name, message: refusal.message } },
+      },
+    ],
   );
 });
 

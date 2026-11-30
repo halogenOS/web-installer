@@ -16,6 +16,7 @@ export const BrowserFileSystemError = {
   NoModificationAllowed: BrowserWebIdlError.NoModificationAllowed,
   InvalidState: BrowserWebIdlError.InvalidState,
   QuotaExceeded: BrowserWebIdlError.QuotaExceeded,
+  Security: BrowserWebIdlError.Security,
 } as const;
 export type BrowserFileSystemError = (typeof BrowserFileSystemError)[keyof typeof BrowserFileSystemError];
 
@@ -25,11 +26,15 @@ function refusal(name: BrowserFileSystemError, message: string): DOMException {
 
 export const isBrowserFileSystemError = createDomExceptionCheck(BrowserFileSystemError);
 
-const FileLock = {
+export const FileLock = {
   WritableStreams: "writable streams",
   AccessHandle: "an access handle",
 } as const;
-type FileLock = (typeof FileLock)[keyof typeof FileLock];
+export type FileLock = (typeof FileLock)[keyof typeof FileLock];
+
+export function heldFileRefusal(name: string, lock: FileLock): DOMException {
+  return refusal(BrowserFileSystemError.NoModificationAllowed, `${name} is open with ${lock}.`);
+}
 
 const LOCK_SHARED: Record<FileLock, boolean> = {
   [FileLock.WritableStreams]: true,
@@ -195,7 +200,7 @@ class FileDouble implements FileSystemFileHandle {
 
   lockRefusal(): DOMException | undefined {
     if (this.#held === undefined) return undefined;
-    return refusal(BrowserFileSystemError.NoModificationAllowed, `${this.name} is open with ${this.#held.lock}.`);
+    return heldFileRefusal(this.name, this.#held.lock);
   }
 
   unlocked(): Promise<void> {
@@ -366,6 +371,10 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
 // Room for every file a test stores.
 export const ROOMY_QUOTA = 1 << 20;
 
+export function storageRefusal(): DOMException {
+  return refusal(BrowserFileSystemError.Security, "Storage directory access is denied.");
+}
+
 export class OriginPrivateFiles {
   readonly root: FileSystemDirectoryHandle;
   persistRequests = 0;
@@ -375,6 +384,7 @@ export class OriginPrivateFiles {
     [EntryOperation.GetFileHandle]: new Map(),
     [EntryOperation.RemoveEntry]: new Map(),
   };
+  #storageRefused = false;
 
   constructor(quota: number) {
     this.#quota = quota;
@@ -407,18 +417,35 @@ export class OriginPrivateFiles {
     hold.reach();
     await hold.released;
   }
+
+  // getDirectory() rejects only with a SecurityError, where the browser refuses the page its storage:
+  // https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory (checked 2026-11-30).
+  rejectGetDirectory(context: TestContext): void {
+    this.#storageRefused = true;
+    context.after(() => {
+      this.#storageRefused = false;
+    });
+  }
+
+  rootDirectory(): Promise<FileSystemDirectoryHandle> {
+    return this.#storageRefused ? Promise.reject(storageRefusal()) : Promise.resolve(this.root);
+  }
+
+  // A Firefox 160 private window answers persist() with false while it refuses getDirectory() (measured 2026-11-30),
+  // where the Storage Standard rejects persist() with a TypeError:
+  // https://storage.spec.whatwg.org/#dom-storagemanager-persist (checked 2026-11-30).
+  requestPersistence(): Promise<boolean> {
+    this.persistRequests += 1;
+    return Promise.resolve(!this.#storageRefused);
+  }
 }
 
 export function provideOriginPrivateFiles(context: TestContext, quota: number): OriginPrivateFiles {
   const files = new OriginPrivateFiles(quota);
   const storage: StorageManager = {
     estimate: () => Promise.reject(new Error("The page does not read a storage estimate.")),
-    getDirectory: () => Promise.resolve(files.root),
-    // The double grants every request.
-    persist: () => {
-      files.persistRequests += 1;
-      return Promise.resolve(true);
-    },
+    getDirectory: () => files.rootDirectory(),
+    persist: () => files.requestPersistence(),
     persisted: () => Promise.reject(new Error("The page does not read whether the storage for this origin persists.")),
   };
   provideGlobal(context, navigator, "storage", storage);

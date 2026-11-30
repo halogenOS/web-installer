@@ -3,11 +3,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { channelDeliveringAtOnce } from "../browser_doubles/message_channels.ts";
-import { BrowserFileSystemError, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { BrowserFileSystemError, ROOMY_QUOTA, provideOriginPrivateFiles, storageRefusal } from "../browser_doubles/origin_private_files.ts";
 import { FileSystemRefusal } from "./file_system_refusal.ts";
 import { InstallStore } from "./install_store.ts";
 import { UnreadableMessageError } from "../engine/messages.ts";
-import { StoredFileCallError, StoredFileClient } from "./stored_file_client.ts";
+import { StorageRefusedError } from "./storage_refused_error.ts";
+import { CallOutcomeKind, type CallAnswerMessage } from "./stored_file_calls.ts";
+import { StoredFileClient } from "./stored_file_client.ts";
+import { StoredFileCallError, StoredFileFailureKind, storedFileFailureOf } from "./stored_file_failure.ts";
 import { StoredFileExchange, StoredFileRequestKind } from "./stored_file_exchange.ts";
 import { answerStoredFilesOn } from "./stored_file_owner.ts";
 
@@ -140,6 +143,50 @@ test("a call the worker refuses rejects as a failed call named after the refusal
     files.remove("vendor.store"),
     (failure) => failure instanceof StoredFileCallError && failure.name === BrowserFileSystemError.NotFound,
   );
+});
+
+test("a call whose worker threw a value that is not an error rejects as a failed call named Error with that value as text", async () => {
+  const [answering, asking] = channelDeliveringAtOnce();
+  const waiting = new StoredFileClient(asking).list();
+  const answer: CallAnswerMessage = { id: 0, outcome: { kind: CallOutcomeKind.Failed, failure: storedFileFailureOf("The file broke.") } };
+  answering.postMessage(answer);
+  await assert.rejects(
+    waiting,
+    (failure) => failure instanceof StoredFileCallError && failure.name === Error.name && failure.message === "The file broke.",
+  );
+});
+
+test("a call that meets the storage the browser refuses rejects as the refused storage, with the browser's refusal", async (context) => {
+  const refusal = storageRefusal();
+  provideOriginPrivateFiles(context, ROOMY_QUOTA).rejectGetDirectory(context);
+  const { files } = servedStore();
+  await assert.rejects(
+    files.list(),
+    (failure) =>
+      failure instanceof StorageRefusedError &&
+      failure.cause.name === refusal.name &&
+      failure.cause.message === refusal.message,
+  );
+});
+
+test("a failed answer without a failure, or whose failure has no kind, a kind outside the set, no report or a report that cannot be read, cannot be read and fails the waiting call", async () => {
+  const report = { name: Error.name, message: "Gone." };
+  const unreadable = [
+    { kind: CallOutcomeKind.Failed, failure: { kind: `not ${Object.values(StoredFileFailureKind).join(" or ")}`, error: report } },
+    { kind: CallOutcomeKind.Failed, failure: { error: report } },
+    { kind: CallOutcomeKind.Failed, failure: { kind: StoredFileFailureKind.StorageRefused } },
+    { kind: CallOutcomeKind.Failed, failure: { kind: StoredFileFailureKind.Thrown } },
+    { kind: CallOutcomeKind.Failed, failure: { kind: StoredFileFailureKind.Thrown, error: { name: Error.name } } },
+    { kind: CallOutcomeKind.Failed, error: report },
+  ];
+  for (const outcome of unreadable) {
+    const [answering, asking] = channelDeliveringAtOnce();
+    const waiting = new StoredFileClient(asking).list();
+    assert.throws(() => {
+      answering.postMessage({ id: 0, outcome });
+    }, UnreadableMessageError);
+    await assert.rejects(waiting, UnreadableMessageError);
+  }
 });
 
 test("an answer that the page cannot read fails every call waiting for an answer", async () => {

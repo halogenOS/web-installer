@@ -7,6 +7,7 @@ import { PHONE_ID } from "../browser_doubles/web_usb.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { RELEASE_BUILD, RELEASE_TAG } from "../engine_doubles/contract_fixtures.ts";
 import { FileChoice } from "../store/package_file.ts";
+import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
 import {
   AskedFiles,
   AwaitedFileStateKind,
@@ -21,6 +22,8 @@ import {
 } from "../wasm/contract_constants.ts";
 import type { AwaitedFile, InstallFailure, InstallPlan } from "../wasm/contract.ts";
 import { PageMessageKind, WorkerMessageKind, readPageMessage, readWorkerMessage } from "./messages.ts";
+import { ThrownCauseKind } from "./reported_error.ts";
+import { RunStopKind } from "./run_stop.ts";
 
 const FAILURE: InstallFailure = { cause: "The phone left.", nextStep: "Plug the phone in again." };
 const PLAN: InstallPlan = {
@@ -129,14 +132,23 @@ test("a progress message that lacks a field of its stage, or names no stage, is 
   }
 });
 
-test("a retry, phone text, opened phone ask, taken phone, given-up phone ask or failure message is read when it has its field", () => {
+test("a retry, phone text, opened phone ask, taken phone, given-up phone ask or run stop message is read when it has its field", () => {
   const messages = [
     { kind: WorkerMessageKind.Retrying, failedAttempts: 2 },
     { kind: WorkerMessageKind.PhoneMessage, text: "erasing" },
     { kind: WorkerMessageKind.PhoneAskOpened, ask: 0 },
     { kind: WorkerMessageKind.PhoneTaken, ask: 0 },
     { kind: WorkerMessageKind.PhoneAskGivenUp, ask: 1 },
-    { kind: WorkerMessageKind.Failed, failure: FAILURE },
+    { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Failed, failure: FAILURE } },
+    {
+      kind: WorkerMessageKind.RunStopped,
+      stop: { kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.StorageRefused },
+    },
+    {
+      kind: WorkerMessageKind.RunStopped,
+      stop: { kind: RunStopKind.Thrown, cause: { kind: ThrownCauseKind.Error, error: { name: TypeError.name, message: "lost" } } },
+    },
+    { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Thrown, cause: { kind: ThrownCauseKind.NotAnError, text: "lost" } } },
   ];
   for (const message of messages) assert.deepEqual(readWorkerMessage(message), message);
 });
@@ -165,7 +177,19 @@ test("a worker message with an unknown kind or a field of the wrong type is not 
     { kind: WorkerMessageKind.PhoneAskOpened, ask: 0.5 },
     { kind: WorkerMessageKind.PhoneTaken },
     { kind: WorkerMessageKind.PhoneAskGivenUp, ask: "1" },
-    { kind: WorkerMessageKind.Failed, failure: { cause: "lost" } },
+    { kind: WorkerMessageKind.RunStopped },
+    { kind: WorkerMessageKind.RunStopped, stop: { kind: `not ${Object.values(RunStopKind).join(" or ")}` } },
+    { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Failed, failure: { cause: "lost" } } },
+    {
+      kind: WorkerMessageKind.RunStopped,
+      stop: { kind: RunStopKind.StoredFilesUnavailable, reason: `not ${Object.values(StoredFilesUnavailable).join(" or ")}` },
+    },
+    {
+      kind: WorkerMessageKind.RunStopped,
+      stop: { kind: RunStopKind.Thrown, cause: { kind: `not ${Object.values(ThrownCauseKind).join(" or ")}`, text: "lost" } },
+    },
+    { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Thrown, cause: { kind: ThrownCauseKind.Error, error: { name: TypeError.name } } } },
+    { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Thrown, cause: { kind: ThrownCauseKind.NotAnError } } },
     { kind: "shout", text: "hello" },
     "progress",
     null,

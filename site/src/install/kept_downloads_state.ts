@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { computed, shallowRef } from "vue";
-import { pageStopped } from "../engine/install_failure.ts";
-import type { ReportedError } from "../engine/reported_error.ts";
-import type { InstallFailure } from "../wasm/contract.ts";
+import { thrownCauseOf, type ReportedError, type ThrownCause } from "../engine/reported_error.ts";
+import type { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
 import {
   DeletionEnd,
   KeptSizeKind,
@@ -25,6 +24,7 @@ export const KeptDownloadsStateKind = {
   DeleteFailedSized: "delete_failed_sized",
   DeleteFailedUnsized: "delete_failed_unsized",
   Unavailable: "unavailable",
+  Stopped: "stopped",
 } as const;
 
 export type KeptDownloadsState =
@@ -38,7 +38,8 @@ export type KeptDownloadsState =
   | { kind: typeof KeptDownloadsStateKind.DeletedUnsized }
   | { kind: typeof KeptDownloadsStateKind.DeleteFailedSized; error: ReportedError; left: number }
   | { kind: typeof KeptDownloadsStateKind.DeleteFailedUnsized; error: ReportedError }
-  | { kind: typeof KeptDownloadsStateKind.Unavailable; failure: InstallFailure };
+  | { kind: typeof KeptDownloadsStateKind.Unavailable; reason: StoredFilesUnavailable }
+  | { kind: typeof KeptDownloadsStateKind.Stopped; cause: ThrownCause };
 
 function stateOfSize(size: KeptSize): KeptDownloadsState {
   switch (size.kind) {
@@ -49,7 +50,7 @@ function stateOfSize(size: KeptSize): KeptDownloadsState {
     case KeptSizeKind.Unknown:
       return { kind: KeptDownloadsStateKind.SizeUnknown, error: size.error };
     case KeptSizeKind.Unavailable:
-      return { kind: KeptDownloadsStateKind.Unavailable, failure: size.failure };
+      return { kind: KeptDownloadsStateKind.Unavailable, reason: size.reason };
   }
 }
 
@@ -73,7 +74,7 @@ function deletedState(size: number | undefined): KeptDownloadsState {
 
 function stateAfterDeletion(deletion: KeptDeletion, size: number | undefined): KeptDownloadsState {
   if (deletion.kind === DeletionEnd.Deleted) return deletedState(size);
-  if (deletion.kind === DeletionEnd.Unavailable) return { kind: KeptDownloadsStateKind.Unavailable, failure: deletion.failure };
+  if (deletion.kind === DeletionEnd.Unavailable) return { kind: KeptDownloadsStateKind.Unavailable, reason: deletion.reason };
   const { error, left } = deletion;
   switch (left.kind) {
     case KeptSizeKind.None:
@@ -92,7 +93,7 @@ async function showPageStoppedOnDefect(
   try {
     await step();
   } catch (cause) {
-    show({ kind: KeptDownloadsStateKind.Unavailable, failure: pageStopped(String(cause)) });
+    show({ kind: KeptDownloadsStateKind.Stopped, cause: thrownCauseOf(cause) });
     throw cause;
   }
 }

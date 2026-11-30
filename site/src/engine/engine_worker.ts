@@ -7,8 +7,7 @@ import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
 import { StoredFileClient } from "../store/stored_file_client.ts";
 import { UnendedRunRecord } from "../store/unended_run_record.ts";
 import { fileHandlesOfThisWorker } from "../store/worker_file_handles.ts";
-import type { install, InstallFailure, pauseBeforeRetry, savePackage, sideloadPackage } from "../wasm/contract.ts";
-import { isInstallFailure, pageStopped } from "./install_failure.ts";
+import type { install, pauseBeforeRetry, savePackage, sideloadPackage } from "../wasm/contract.ts";
 import type { InitEngine } from "./load_once.ts";
 import {
   PageMessageKind,
@@ -18,6 +17,7 @@ import {
   type WorkerMessage,
 } from "./messages.ts";
 import { PhoneAsks } from "./phone_asks.ts";
+import { runStopOf, type EngineRunStop } from "./run_stop.ts";
 import { Waits } from "./waits.ts";
 import { WorkerInstallPage } from "./worker_install_page.ts";
 import { WorkerPackagePage } from "./worker_package_page.ts";
@@ -38,10 +38,6 @@ export interface EngineWorkerScope extends UsbScope {
   close(): void;
 }
 
-function failureOf(cause: unknown): InstallFailure {
-  return isInstallFailure(cause) ? cause : pageStopped(String(cause));
-}
-
 export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerExports): void {
   const filesPicked = new Waits<File[]>();
 
@@ -53,7 +49,7 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
 
   let endOnStop: (() => Promise<void>) | undefined;
   let runRecord: Promise<UnendedRunRecord> | undefined;
-  let runRecordEnded: Promise<InstallFailure | undefined> = Promise.resolve(undefined);
+  let runRecordEnded: Promise<EngineRunStop | undefined> = Promise.resolve(undefined);
 
   function openRunRecord(): Promise<UnendedRunRecord> {
     runRecord = UnendedRunRecord.open(fileHandlesOfThisWorker);
@@ -62,12 +58,12 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
 
   // A stop that comes while the run opens or removes its record waits for the removal, since closing the worker drops
   // it. A record that failed to open stops the run, which reports that failure itself.
-  function endRunRecord(): Promise<InstallFailure | undefined> {
+  function endRunRecord(): Promise<EngineRunStop | undefined> {
     const record = runRecord;
     runRecord = undefined;
     if (record !== undefined) {
       runRecordEnded = record.then(
-        (opened) => opened.end().then(() => undefined, failureOf),
+        (opened) => opened.end().then(() => undefined, runStopOf),
         () => undefined,
       );
     }
@@ -103,14 +99,12 @@ export function runEngineWorker(scope: EngineWorkerScope, engine: EngineWorkerEx
     start: (ports: StoragePorts, signal: AbortSignal) => Promise<void>,
   ): Promise<void> {
     const run = new AbortController();
-    const runFailure = await runOnce(compiled, cpuPorts, storedFiles, start, run.signal).then(() => undefined, failureOf);
-    if (runFailure !== undefined) post({ kind: WorkerMessageKind.Failed, failure: runFailure });
+    const runStop = await runOnce(compiled, cpuPorts, storedFiles, start, run.signal).then(() => undefined, runStopOf);
+    if (runStop !== undefined) post({ kind: WorkerMessageKind.RunStopped, stop: runStop });
     endOnStop = undefined;
-    const recordFailure = await endRunRecord();
+    const recordStop = await endRunRecord();
     run.abort();
-    if (runFailure === undefined && recordFailure !== undefined) {
-      post({ kind: WorkerMessageKind.Failed, failure: recordFailure });
-    }
+    if (runStop === undefined && recordStop !== undefined) post({ kind: WorkerMessageKind.RunStopped, stop: recordStop });
   }
 
   async function install(ports: StoragePorts, signal: AbortSignal, releaseTag: string): Promise<void> {

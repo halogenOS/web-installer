@@ -15,6 +15,7 @@ export const WebIdlError = {
   NoModificationAllowed: "NoModificationAllowedError",
   InvalidState: "InvalidStateError",
   QuotaExceeded: StorageFullName.QuotaExceededError,
+  Security: "SecurityError",
 } as const;
 export type WebIdlError = (typeof WebIdlError)[keyof typeof WebIdlError];
 

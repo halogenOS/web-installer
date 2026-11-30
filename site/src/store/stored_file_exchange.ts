@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { isRecord } from "../engine/messages.ts";
+import { isRecord } from "../engine/posted_record.ts";
 
 export const StoredFileRequestKind = {
   Size: "size",

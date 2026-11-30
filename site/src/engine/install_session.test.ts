@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
+import { blockSiteData } from "../browser_doubles/blocked_site_data.ts";
+import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { WebLocksError, lockRefusal, provideLocksRejectingWith } from "../browser_doubles/web_locks.ts";
 import { PHONE_ID } from "../browser_doubles/web_usb.ts";
 import { provideWorkers } from "../browser_doubles/web_workers.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
@@ -11,25 +14,33 @@ import { RELEASE_TAG } from "../engine_doubles/contract_fixtures.ts";
 import { FileChoice } from "../store/package_file.ts";
 import { holdStoredFileHandles } from "../store/stored_file_locks.ts";
 import { StoredFileWorkerMessageKind } from "../store/stored_file_worker.ts";
-import type { InstallFailure } from "../wasm/contract.ts";
-import { sharedMemoryUnavailable } from "./install_failure.ts";
-import { InstallSession, type InstallEvents } from "./install_session.ts";
-import { PageMessageKind, WorkerMessageKind, type WorkerMessage } from "./messages.ts";
+import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
+import { InstallSession, type InstallEvents, type MessageOfOngoingRun } from "./install_session.ts";
+import { PageMessageKind, WorkerMessageKind } from "./messages.ts";
+import { ThrownCauseKind } from "./reported_error.ts";
+import { RunStopKind, type RunStop } from "./run_stop.ts";
 
 interface RecordedEvents {
   events: InstallEvents;
-  messages: WorkerMessage[];
-  crashes: string[];
+  messages: MessageOfOngoingRun[];
+  runStops: RunStop[];
 }
 
 function recordEvents(): RecordedEvents {
-  const messages: WorkerMessage[] = [];
-  const crashes: string[] = [];
+  const messages: MessageOfOngoingRun[] = [];
+  const runStops: RunStop[] = [];
   return {
-    events: { onMessage: (message) => messages.push(message), onCrash: (report) => crashes.push(report) },
+    events: {
+      onMessage: (message) => messages.push(message),
+      onRunStopped: (stop) => runStops.push(stop),
+    },
     messages,
-    crashes,
+    runStops,
   };
+}
+
+function workerFailed(report: string): RunStop {
+  return { kind: RunStopKind.WorkerFailed, report };
 }
 
 const STORED_PACKAGE = { kind: FileChoice.Stored, name: "package.zip" } as const;
@@ -40,7 +51,7 @@ function isolatedPageWithThreads(context: TestContext, threads: number): void {
 }
 
 // Sessions share their locks with every later test of the file, so each ends with its test.
-function endedWithTest(context: TestContext, started: InstallSession | InstallFailure): InstallSession {
+function endedWithTest(context: TestContext, started: InstallSession | RunStop): InstallSession {
   assert.ok(started instanceof InstallSession);
   context.after(() => {
     started.end();
@@ -79,7 +90,7 @@ test("a sideload starts the engine worker with the release, the compiled engine 
   assert.deepEqual([start.releaseTag, start.cpuPorts.length], [RELEASE_TAG, 2]);
 });
 
-test("a page without shared memory starts no worker and the session ends as a failure that says so", (context) => {
+test("a page without shared memory starts no worker and the session ends with the stored files unavailable for the missing shared memory", (context) => {
   provideGlobal(context, globalThis, "crossOriginIsolated", false);
   const workers = provideWorkers(context);
   const started = [
@@ -87,23 +98,54 @@ test("a page without shared memory starts no worker and the session ends as a fa
     InstallSession.savePackage(STORED_PACKAGE, RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
     InstallSession.sideload(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events),
   ];
-  assert.deepEqual(started, [sharedMemoryUnavailable(), sharedMemoryUnavailable(), sharedMemoryUnavailable()]);
+  const noSharedMemory = { kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.NoSharedMemory };
+  assert.deepEqual(started, [noSharedMemory, noSharedMemory, noSharedMemory]);
   assert.deepEqual(workers.all, []);
 });
 
-test("a message of the engine worker that the page reads goes to the page, and any other is a crash", (context) => {
+test("a stop of the run that the page reads from the engine worker goes to the page as the stop, any other message it reads as that message, and one it cannot read stops the run as a failed worker", (context) => {
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const recorded = recordEvents();
   endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recorded.events));
   const retrying = { kind: WorkerMessageKind.Retrying, failedAttempts: 1 };
+  const refused = { kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.StorageRefused };
   workers.engine().sendToPage(retrying);
+  workers.engine().sendToPage({ kind: WorkerMessageKind.RunStopped, stop: refused });
   workers.engine().sendUnreadableToPage({ kind: WorkerMessageKind.Retrying });
-  assert.deepEqual(recorded.messages, [retrying]);
-  assert.equal(recorded.crashes.length, 1);
+  assert.deepEqual(
+    [recorded.messages, recorded.runStops],
+    [[retrying], [refused, workerFailed("The engine worker sent a message that the page cannot read.")]],
+  );
 });
 
-test("an error in a worker is a crash with the message of the error", (context) => {
+test("a page that throws on a message of the engine worker stops the run with the thrown error", (context) => {
+  isolatedPageWithThreads(context, 1);
+  const workers = provideWorkers(context);
+  const recorded = recordEvents();
+  const events: InstallEvents = {
+    ...recorded.events,
+    onMessage: () => {
+      throw new TypeError("The page cannot show the message.");
+    },
+  };
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, events));
+  workers.engine().sendToPage({ kind: WorkerMessageKind.Retrying, failedAttempts: 1 });
+  assert.deepEqual(
+    [recorded.runStops, recorded.messages],
+    [
+      [
+        {
+          kind: RunStopKind.Thrown,
+          cause: { kind: ThrownCauseKind.Error, error: { name: "TypeError", message: "The page cannot show the message." } },
+        },
+      ],
+      [],
+    ],
+  );
+});
+
+test("an error in a worker stops the run as a failed worker with the message of the error", (context) => {
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const recorded = recordEvents();
@@ -111,20 +153,20 @@ test("an error in a worker is a crash with the message of the error", (context) 
   workers.engine().fail("The engine ran out of memory.");
   workers.cpu()[0]?.fail("A processor worker ran out of memory.");
   workers.storedFiles().fail("The worker holding the stored files ran out of memory.");
-  assert.deepEqual(recorded.crashes, [
-    "The engine ran out of memory.",
-    "A processor worker ran out of memory.",
-    "The worker holding the stored files ran out of memory.",
+  assert.deepEqual(recorded.runStops, [
+    workerFailed("The engine ran out of memory."),
+    workerFailed("A processor worker ran out of memory."),
+    workerFailed("The worker holding the stored files ran out of memory."),
   ]);
 });
 
-test("a worker that fails to start is a crash that says so", (context) => {
+test("a worker that fails to start stops the run as a failed worker that says so", (context) => {
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const recorded = recordEvents();
   endedWithTest(context, InstallSession.savePackage(STORED_PACKAGE, RELEASE_TAG, COMPILED_ENGINE, recorded.events));
   workers.engine().failToStart();
-  assert.deepEqual(recorded.crashes, ["A worker of the page failed to start."]);
+  assert.deepEqual(recorded.runStops, [workerFailed("A worker of the page failed to start.")]);
 });
 
 test("each processor worker has the compiled engine, a channel to the engine worker for tasks and one to the worker holding the stored files, and so has the engine worker", async (context) => {
@@ -177,7 +219,7 @@ test("ending a session stops the engine worker and the worker holding the stored
   assert.ok(workers.cpu().every((worker) => worker.terminated && !worker.stopped));
   workers.engine().sendToPage({ kind: WorkerMessageKind.Retrying, failedAttempts: 1 });
   workers.engine().fail("The engine ran out of memory.");
-  assert.deepEqual([recorded.messages, recorded.crashes], [[], []]);
+  assert.deepEqual([recorded.messages, recorded.runStops], [[], []]);
 });
 
 test("a session starts its engine worker once the session before it has ended", async (context) => {
@@ -206,11 +248,12 @@ test("a session starts its engine worker once no worker of an earlier session ho
   await workers.engine().firstPageMessage();
 });
 
-test("a session that ends while it waits never starts its engine worker, and the next session starts", async (context) => {
+test("a session that ends while it waits never starts its engine worker and reports no stop, and the next session starts", async (context) => {
   isolatedPageWithThreads(context, 1);
   const workers = provideWorkers(context);
   const release = await holdStoredFileHandles();
-  const waiting = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recordEvents().events);
+  const ended = recordEvents();
+  const waiting = InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, ended.events);
   assert.ok(waiting instanceof InstallSession);
   waiting.end();
   release();
@@ -218,5 +261,42 @@ test("a session that ends while it waits never starts its engine worker, and the
   const [endedEngine, nextEngine] = workers.engines();
   assert.ok(endedEngine !== undefined && nextEngine !== undefined);
   await nextEngine.firstPageMessage();
-  assert.deepEqual(endedEngine.pageMessages, [{ kind: PageMessageKind.Stop }]);
+  assert.deepEqual([endedEngine.pageMessages, ended.runStops], [[{ kind: PageMessageKind.Stop }], []]);
+});
+
+test("a session in a browser that blocks the data of the site ends as the refused storage, and its workers get no run", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  blockSiteData(context, provideOriginPrivateFiles(context, ROOMY_QUOTA));
+  const workers = provideWorkers(context);
+  const recorded = recordEvents();
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recorded.events));
+  await waitForEventLoopTurn();
+  assert.deepEqual(
+    [recorded.runStops, recorded.messages, workers.engine().pageMessages, workers.storedFiles().storedFileMessages],
+    [[{ kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.StorageRefused }], [], [], []],
+  );
+});
+
+test("a session whose lock requests the browser rejects for another reason stops the page with that rejection, and its workers get no run", async (context) => {
+  isolatedPageWithThreads(context, 1);
+  provideLocksRejectingWith(context, WebLocksError.InvalidState);
+  const refusal = lockRefusal(WebLocksError.InvalidState);
+  const workers = provideWorkers(context);
+  const recorded = recordEvents();
+  endedWithTest(context, InstallSession.install(RELEASE_TAG, COMPILED_ENGINE, recorded.events));
+  await waitForEventLoopTurn();
+  assert.deepEqual(
+    [recorded.runStops, recorded.messages, workers.engine().pageMessages, workers.storedFiles().storedFileMessages],
+    [
+      [
+        {
+          kind: RunStopKind.Thrown,
+          cause: { kind: ThrownCauseKind.Error, error: { name: refusal.name, message: refusal.message } },
+        },
+      ],
+      [],
+      [],
+      [],
+    ],
+  );
 });

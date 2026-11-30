@@ -11,6 +11,7 @@ export const FileSystemRefusal = {
   NoModificationAllowed: WebIdlError.NoModificationAllowed,
   InvalidState: WebIdlError.InvalidState,
   QuotaExceeded: WebIdlError.QuotaExceeded,
+  Security: WebIdlError.Security,
 } as const;
 export type FileSystemRefusal = (typeof FileSystemRefusal)[keyof typeof FileSystemRefusal];
 

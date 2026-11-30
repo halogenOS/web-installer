@@ -12,9 +12,10 @@ import {
   type PhoneInterface,
 } from "../device/usb.ts";
 import { pageStopped } from "../engine/install_failure.ts";
-import { InstallSession } from "../engine/install_session.ts";
-import { WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
+import { InstallSession, type MessageOfOngoingRun } from "../engine/install_session.ts";
+import { WorkerMessageKind } from "../engine/messages.ts";
 import { ListingEnd, type Listing, type PageEngine } from "../engine/page_engine.ts";
+import { failureOfRunStop, type RunStop } from "../engine/run_stop.ts";
 import { requestPersistentStorage } from "../store/install_store.ts";
 import { choosePackageFile, FileChoice, nameOfPackageFile, type PackageFile } from "../store/package_file.ts";
 import { PhoneProblem, Stage } from "../wasm/contract_constants.ts";
@@ -166,7 +167,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     followRun(progress);
   }
 
-  function onMessage(message: WorkerMessage): void {
+  function onMessage(message: MessageOfOngoingRun): void {
     switch (message.kind) {
       case WorkerMessageKind.Progress:
         followProgress(message.progress);
@@ -191,9 +192,6 @@ export function useInstallFlow(engine: InstallFlowEngine) {
       case WorkerMessageKind.PhoneMessage:
         reports.phoneMessages.push(message.text);
         break;
-      case WorkerMessageKind.Failed:
-        stop(message.failure);
-        break;
     }
   }
 
@@ -204,6 +202,10 @@ export function useInstallFlow(engine: InstallFlowEngine) {
   function stop(reason: InstallFailure): void {
     failure.value = reason;
     end(Phase.Stopped);
+  }
+
+  function stopRun(runStop: RunStop): void {
+    stop(failureOfRunStop(runStop));
   }
 
   async function choosePhone(spoken: PhoneInterface): Promise<ChosenPhone | undefined> {
@@ -218,15 +220,13 @@ export function useInstallFlow(engine: InstallFlowEngine) {
 
   const events = {
     onMessage,
-    onCrash: (report: string) => {
-      stop(pageStopped(report));
-    },
+    onRunStopped: stopRun,
   };
 
   function begin(
     next: InstallMethod,
     target: PackageFile | undefined,
-    start: () => InstallSession | InstallFailure,
+    start: () => InstallSession | RunStop,
   ): void {
     method.value = next;
     packageFile.value = target;
@@ -241,7 +241,7 @@ export function useInstallFlow(engine: InstallFlowEngine) {
     window.addEventListener("beforeunload", preventUnload);
     const started = start();
     if (started instanceof InstallSession) session = started;
-    else stop(started);
+    else stopRun(started);
   }
 
   function releaseToRun(): ListedRelease | undefined {

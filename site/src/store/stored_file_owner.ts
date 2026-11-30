@@ -18,6 +18,7 @@ import {
   type StoredFilePort,
   type StoredFileRequest,
 } from "./stored_file_exchange.ts";
+import { storedFileFailureOf } from "./stored_file_failure.ts";
 
 function performStoredFileRequest(store: InstallStore, request: StoredFileRequest, exchange: StoredFileExchange): void {
   switch (request.kind) {
@@ -66,7 +67,7 @@ async function answerStoredFileCall(port: StoredFilePort, store: InstallStore, i
   try {
     outcome = await performStoredFileCall(store, call);
   } catch (cause) {
-    outcome = { kind: CallOutcomeKind.Failed, error: reportOf(cause) };
+    outcome = { kind: CallOutcomeKind.Failed, failure: storedFileFailureOf(cause) };
   }
   const answer: CallAnswerMessage = { id, outcome };
   port.postMessage(answer);

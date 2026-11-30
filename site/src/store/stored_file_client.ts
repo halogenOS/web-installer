@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import { UnreadableMessageError } from "../engine/messages.ts";
-import { errorOf, readReportedError, type ReportedError } from "../engine/reported_error.ts";
+import { errorOf, readReportedError } from "../engine/reported_error.ts";
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
 import { SinkFrom, type WritesAtOffsets } from "./sink_from.ts";
 import {
@@ -20,6 +20,7 @@ import {
   type StoredFilePort,
   type StoredFileRequest,
 } from "./stored_file_exchange.ts";
+import { errorOfStoredFileFailure } from "./stored_file_failure.ts";
 
 type OutcomeOf<K extends CallOutcome["kind"]> = Extract<CallOutcome, { kind: K }>;
 
@@ -32,16 +33,6 @@ function errorOfRefusal(text: Uint8Array): Error {
   return reported === undefined
     ? new UnreadableMessageError("The worker that holds the stored files refused with a reason that cannot be read.")
     : errorOf(reported);
-}
-
-export class StoredFileCallError extends Error {
-  readonly reported: ReportedError;
-
-  constructor(reported: ReportedError) {
-    super(reported.message);
-    this.name = reported.name;
-    this.reported = reported;
-  }
 }
 
 interface WaitingCall {
@@ -158,7 +149,7 @@ export class StoredFileClient {
     this.#nextCall += 1;
     return new Promise((resolve, reject) => {
       const answer = (outcome: CallOutcome): void => {
-        if (isOutcomeOf(outcome, CallOutcomeKind.Failed)) reject(new StoredFileCallError(outcome.error));
+        if (isOutcomeOf(outcome, CallOutcomeKind.Failed)) reject(errorOfStoredFileFailure(outcome.failure));
         else if (isOutcomeOf(outcome, expected)) resolve(outcome);
         else reject(new UnreadableMessageError(`The worker that holds the stored files answered ${call.kind} with ${outcome.kind}.`));
       };

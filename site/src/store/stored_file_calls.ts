@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { isRecord } from "../engine/messages.ts";
-import { readReportedError, type ReportedError } from "../engine/reported_error.ts";
+import { isRecord } from "../engine/posted_record.ts";
 import type { KeptFile } from "../wasm/contract.ts";
+import { readStoredFileFailure, type StoredFileFailure } from "./stored_file_failure.ts";
 
 export const StoredFileCallKind = {
   Keep: "keep",
@@ -40,7 +40,7 @@ export type CallOutcome =
   | { kind: typeof CallOutcomeKind.Kept; files: KeptFile[] }
   | { kind: typeof CallOutcomeKind.Listed; files: KeptFile[] }
   | { kind: typeof CallOutcomeKind.Sealed; file: File }
-  | { kind: typeof CallOutcomeKind.Failed; error: ReportedError };
+  | { kind: typeof CallOutcomeKind.Failed; failure: StoredFileFailure };
 
 export interface CallAnswerMessage {
   id: number;
@@ -88,7 +88,7 @@ function isKeptFile(value: unknown): value is KeptFile {
 
 function readCallOutcome(value: unknown): CallOutcome | undefined {
   if (!isRecord(value)) return undefined;
-  const { kind, files, file, error } = value;
+  const { kind, files, file, failure } = value;
   switch (kind) {
     case CallOutcomeKind.Done:
       return { kind };
@@ -98,8 +98,8 @@ function readCallOutcome(value: unknown): CallOutcome | undefined {
     case CallOutcomeKind.Sealed:
       return file instanceof File ? { kind, file } : undefined;
     case CallOutcomeKind.Failed: {
-      const reported = readReportedError(error);
-      return reported === undefined ? undefined : { kind, error: reported };
+      const read = readStoredFileFailure(failure);
+      return read === undefined ? undefined : { kind, failure: read };
     }
     default:
       return undefined;

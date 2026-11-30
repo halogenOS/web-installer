@@ -7,6 +7,10 @@ function workerClosedItsFiles(): DOMException {
   return new DOMException("The worker closed its stored files before it ended.", FileSystemRefusal.InvalidState);
 }
 
+function ignoreRejectionThatEveryOpenAlreadyGot(): undefined {
+  return undefined;
+}
+
 // Chromium releases the access handles of a terminated worker only some time after its Web Locks, and refuses to
 // remove a file that such a handle still holds (measured 2026-11-26 in Chromium 158: 59 of 60 removals right after the
 // lock of the terminated worker was free failed with NoModificationAllowedError). So a worker closes every handle
@@ -37,7 +41,7 @@ export class WorkerFileHandles {
     await Promise.allSettled(this.#opening);
     for (const handle of this.#open) handle.close();
     this.#open.clear();
-    (await this.#lock)?.();
+    (await this.#lock?.catch(ignoreRejectionThatEveryOpenAlreadyGot))?.();
   }
 
   async #openWhileHeld(create: () => Promise<FileSystemSyncAccessHandle>): Promise<FileSystemSyncAccessHandle> {

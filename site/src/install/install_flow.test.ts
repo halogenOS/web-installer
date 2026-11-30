@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { watch, type Ref } from "vue";
+import { whileSiteDataBlocked } from "../browser_doubles/blocked_site_data.ts";
 import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import { writeStoredFile } from "../browser_doubles/origin_private_files.ts";
@@ -11,7 +12,7 @@ import { SaveFilePickerError } from "../browser_doubles/save_file_picker.ts";
 import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, fastbootPhone, type UsbDeviceDouble } from "../browser_doubles/web_usb.ts";
 import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { UsbErrorName } from "../device/usb.ts";
-import { sharedMemoryUnavailable } from "../engine/install_failure.ts";
+import { sharedMemoryUnavailable, storageRefused } from "../engine/install_failure.ts";
 import { PageMessageKind, WorkerMessageKind, type WorkerMessage } from "../engine/messages.ts";
 import { ListingEnd } from "../engine/page_engine.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
@@ -36,6 +37,8 @@ import {
   NAMED_FAILURE,
   openThePhoneAsk,
   phoneProblemFailure,
+  RUN_STOPPED_BY_NAMED_FAILURE,
+  RUN_STOPPED_BY_REFUSED_STORAGE,
   SAVE_DIALOG_FAILURE,
   takeThePhone,
   type FlowOnPage,
@@ -180,7 +183,7 @@ test("the step follows the phase, and the stage of the run while the run goes on
   steps.push(flow.step.value);
   workers.engine().sendToPage({ kind: WorkerMessageKind.Progress, progress: { stage: Stage.Sending, done: 1, total: 2 } });
   steps.push(flow.step.value);
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  workers.engine().sendToPage(RUN_STOPPED_BY_NAMED_FAILURE);
   steps.push(flow.step.value);
   assert.deepEqual(steps, [
     InstallStep.Release,
@@ -300,6 +303,16 @@ test("on a page without shared memory, saving the zip stops at once with the fai
   assert.equal(flow.phase.value, Phase.Stopped);
   assert.deepEqual(flow.failure.value, sharedMemoryUnavailable());
   assert.deepEqual(workers.engines(), []);
+});
+
+test("in a browser that blocks the data of the site, saving the zip stops with the refused storage, and the engine worker gets only the stop", async (context) => {
+  const { flow, workers, files } = flowOnPage(context);
+  await whileSiteDataBlocked(context, files, async () => {
+    await flow.start();
+    await flow.saveZip();
+    await reachedPhase(flow, Phase.Stopped);
+    assert.deepEqual([flow.failure.value, workers.engine().pageMessages], [storageRefused(), [{ kind: PageMessageKind.Stop }]]);
+  });
 });
 
 test("a crash of a processor worker stops the zip as a stopped page with the crash message", async (context) => {
@@ -445,10 +458,16 @@ test("messages from the run fill the reports, and the installed phone ends the r
 
 test("a failure in the run stops the run with that failure", async (context) => {
   const { flow, engineWorker } = await flashRun(context);
-  engineWorker.sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  engineWorker.sendToPage(RUN_STOPPED_BY_NAMED_FAILURE);
   assert.equal(flow.phase.value, Phase.Stopped);
   assert.deepEqual(flow.failure.value, NAMED_FAILURE);
   assert.equal(engineWorker.stopped, true);
+});
+
+test("an install whose engine worker meets the refused storage stops with the refused storage, and the engine worker gets its stop", async (context) => {
+  const { flow, engineWorker } = await flashRun(context);
+  engineWorker.sendToPage(RUN_STOPPED_BY_REFUSED_STORAGE);
+  assert.deepEqual([flow.phase.value, flow.failure.value, engineWorker.stopped], [Phase.Stopped, storageRefused(), true]);
 });
 
 test("a crash in the run stops the run as a stopped page with the crash message", async (context) => {
@@ -665,7 +684,7 @@ test("cancelling a zip ends it and goes back to the releases with the risk no lo
 
 test("starting again after a stopped install runs the install of the release again", async (context) => {
   const { flow, engineWorker, workers } = await flashRun(context);
-  engineWorker.sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  engineWorker.sendToPage(RUN_STOPPED_BY_NAMED_FAILURE);
   flow.startAgain();
   await reachedPhase(flow, Phase.Running);
   const [, again] = workers.engines();
@@ -683,7 +702,7 @@ test("starting again after a stopped zip goes back to the releases with the risk
   await flow.start();
   flow.riskAccepted.value = true;
   await flow.saveZip();
-  workers.engine().sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  workers.engine().sendToPage(RUN_STOPPED_BY_NAMED_FAILURE);
   flow.startAgain();
   assert.equal(flow.phase.value, Phase.Choosing);
   assert.equal(flow.method.value, InstallMethod.Zip);

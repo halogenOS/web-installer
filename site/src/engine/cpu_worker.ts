@@ -13,8 +13,9 @@ import type {
 } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply } from "./cpu_messages.ts";
 import { loadOnce, type InitEngine, type LoadEngine } from "./load_once.ts";
-import { UnreadableMessageError, isRecord } from "./messages.ts";
+import { UnreadableMessageError } from "./messages.ts";
 import { PickedFile } from "./picked_file.ts";
+import { isRecord } from "./posted_record.ts";
 import { reportOf } from "./reported_error.ts";
 
 export interface CpuEngineExports {

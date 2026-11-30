@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
+import { failureOfUnavailableFiles, pageStoppedBy } from "../engine/install_failure.ts";
 import type { ReportedError } from "../engine/reported_error.ts";
 import { KeptDownloadsStateKind, type KeptDownloadsState } from "../install/kept_downloads_state.ts";
 import type { InstallFailure } from "../wasm/contract.ts";
@@ -77,6 +78,8 @@ export function viewOf(state: KeptDownloadsState): LineView | undefined {
     case KeptDownloadsStateKind.DeleteFailedUnsized:
       return { mark: LineMark.Failed, sentence: SENTENCE.deleteFailed(), error: state.error, left: undefined };
     case KeptDownloadsStateKind.Unavailable:
-      return { mark: LineMark.Unavailable, failure: state.failure };
+      return { mark: LineMark.Unavailable, failure: failureOfUnavailableFiles(state.reason) };
+    case KeptDownloadsStateKind.Stopped:
+      return { mark: LineMark.Unavailable, failure: pageStoppedBy(state.cause) };
   }
 }

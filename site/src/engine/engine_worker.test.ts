@@ -5,12 +5,13 @@ import { test, type TestContext } from "node:test";
 import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { BytesFile, provideFileReaderSync } from "../browser_doubles/file_reader_sync.ts";
 import {
-  BrowserFileSystemError,
   EntryOperation,
+  FileLock,
   OriginPrivateFiles,
   ROOMY_QUOTA,
   entryNames,
   fileUnlocked,
+  heldFileRefusal,
   provideOriginPrivateFiles,
   readStoredFile,
   writeStoredFile,
@@ -27,8 +28,11 @@ import { WorkerScopeDouble } from "../browser_doubles/web_workers.ts";
 import { COMPILED_ENGINE } from "../engine_doubles/compiled_engine.ts";
 import { CpuEngineDouble, cpuWorkerPort } from "../engine_doubles/cpu_worker_double.ts";
 import { RELEASE_TAG, linkOf, openChosenPhone } from "../engine_doubles/contract_fixtures.ts";
+import { servedStoredFilesPort, storedFilesChannel } from "../engine_doubles/served_stored_files.ts";
 import { RUN_RECORD_FILE, createPackageFile, storedPackageName } from "../store/install_store.ts";
 import { FileChoice, type PackageFile } from "../store/package_file.ts";
+import { StorageRefusedError } from "../store/storage_refused_error.ts";
+import { StoredFilesUnavailable } from "../store/stored_files_unavailable.ts";
 import type { InstallFailure, InstallPage, PackagePage, Progress, SideloadPage } from "../wasm/contract.ts";
 import { AskedFiles, ChunkOperationKind, Stage } from "../wasm/contract_constants.ts";
 import { runEngineWorker, type EngineWorkerExports, type EngineWorkerScope } from "./engine_worker.ts";
@@ -40,6 +44,8 @@ import {
   type PageMessage,
   type WorkerMessage,
 } from "./messages.ts";
+import { ThrownCauseKind, type ReportedError } from "./reported_error.ts";
+import { RunStopKind } from "./run_stop.ts";
 
 const NAMED_FAILURE: InstallFailure = {
   cause: "The release does not include a build for this phone.",
@@ -64,11 +70,12 @@ function progress(reported: Progress): WorkerMessage {
   return { kind: WorkerMessageKind.Progress, progress: reported };
 }
 
-// A failure that the engine does not name comes to the page with the thrown text in its cause. The rest of the failure
-// is text for people, so the test does not compare it.
-function assertStoppedBy(message: WorkerMessage, thrown: string): void {
-  assert.ok(message.kind === WorkerMessageKind.Failed);
-  assert.ok(message.failure.cause.includes(thrown), message.failure.cause);
+function runFailed(failure: InstallFailure): WorkerMessage {
+  return { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Failed, failure } };
+}
+
+function runThrown(error: ReportedError): WorkerMessage {
+  return { kind: WorkerMessageKind.RunStopped, stop: { kind: RunStopKind.Thrown, cause: { kind: ThrownCauseKind.Error, error } } };
 }
 
 async function assertPostedNext(scope: EngineWorkerScopeDouble, expected: WorkerMessage[]): Promise<void> {
@@ -118,12 +125,7 @@ function installWorker(
 }
 
 function storedFilesPort(context: TestContext): MessagePort {
-  const channel = new MessageChannel();
-  context.after(() => {
-    channel.port1.close();
-    channel.port2.close();
-  });
-  return channel.port2;
+  return storedFilesChannel(context).port2;
 }
 
 function install(context: TestContext): PageMessage {
@@ -205,7 +207,7 @@ test("a sideload opens the adb interface of each phone chosen on the page once t
 test("a sideload failure from the engine goes to the page as it is", async (context) => {
   const scope = await installWorker(context, new UsbSystemDouble([]), { sideloadPackage: () => Promise.reject(NAMED_FAILURE) });
   scope.receive(sideload(context));
-  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  assert.deepEqual(await scope.nextPosted(), runFailed(NAMED_FAILURE));
 });
 
 test("a page message that the worker cannot read makes the worker throw, and no run starts", async () => {
@@ -226,7 +228,7 @@ test("a page message that the worker cannot read makes the worker throw, and no 
 test("an install failure from the engine goes to the page as it is", async (context) => {
   const scope = await installWorker(context, new UsbSystemDouble([]), { install: () => Promise.reject(NAMED_FAILURE) });
   scope.receive(install(context));
-  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  assert.deepEqual(await scope.nextPosted(), runFailed(NAMED_FAILURE));
 });
 
 test("any other failure, also one while the engine loads, goes to the page as a stopped page", async (context) => {
@@ -235,8 +237,38 @@ test("any other failure, also one while the engine loads, goes to the page as a 
   const failedLoad = await workerOnUsb(new UsbSystemDouble([]), { init: () => Promise.reject(thrown) });
   failedRun.receive(install(context));
   failedLoad.receive(install(context));
-  assertStoppedBy(await failedRun.nextPosted(), thrown.message);
-  assertStoppedBy(await failedLoad.nextPosted(), thrown.message);
+  const stopped = runThrown({ name: thrown.name, message: thrown.message });
+  assert.deepEqual([await failedRun.nextPosted(), await failedLoad.nextPosted()], [stopped, stopped]);
+});
+
+test("a run in a browser that refuses the page its storage fails with the refused storage at its run record, before the engine runs", async (context) => {
+  provideOriginPrivateFiles(context, ROOMY_QUOTA).rejectGetDirectory(context);
+  const scope = await workerOnUsb(new UsbSystemDouble([]), {});
+  scope.receive(install(context));
+  assert.deepEqual(await scope.nextPosted(), {
+    kind: WorkerMessageKind.RunStopped,
+    stop: { kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.StorageRefused },
+  });
+});
+
+test("a refusal of storage that comes after the run record is open reaches the engine as a stored-file call rejected with the refused storage, and the run ends with the outcome of the engine, not as the refused storage", async (context) => {
+  const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
+  let creation: Promise<void> | undefined;
+  const scope = await workerOnUsb(new UsbSystemDouble([]), {
+    install: (page) => {
+      files.rejectGetDirectory(context);
+      creation = page.createFile("boot.img", 2);
+      return creation.catch(() => Promise.reject(NAMED_FAILURE));
+    },
+  });
+  scope.receive({ ...install(context), storedFiles: servedStoredFilesPort(context) });
+  const posted = await scope.nextPosted();
+  assert.ok(creation !== undefined);
+  await assert.rejects(creation, StorageRefusedError);
+  assert.deepEqual(posted, runFailed(NAMED_FAILURE));
+  scope.receive({ kind: PageMessageKind.Stop });
+  await waitForEventLoopTurn();
+  assert.deepEqual([scope.unread(), scope.closed], [[], true]);
 });
 
 test("files picked on the page while the run waits for them go to the run", async (context) => {
@@ -434,7 +466,7 @@ test("a failed save goes to the page and aborts the package, which leaves the fi
     await page.writePackage(new Uint8Array([1]));
     throw NAMED_FAILURE;
   });
-  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  assert.deepEqual(await scope.nextPosted(), runFailed(NAMED_FAILURE));
   await fileUnlocked(file);
   assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
 });
@@ -458,7 +490,8 @@ test("a save whose file cannot be written goes to the page as a stopped page, an
     cpuPorts: [],
     storedFiles: storedFilesPort(context),
   });
-  assertStoppedBy(await scope.nextPosted(), BrowserFileSystemError.NoModificationAllowed);
+  const refusal = heldFileRefusal(file.name, FileLock.AccessHandle);
+  assert.deepEqual(await scope.nextPosted(), runThrown({ name: refusal.name, message: refusal.message }));
   assert.equal(saves, 0);
   handle.close();
 });
@@ -521,7 +554,8 @@ test("a run record that cannot be removed after a run that succeeded reaches the
   await removal.whenReached();
   const open = await keepRunRecordOpen(files);
   removal.release();
-  assertStoppedBy(await scope.nextPosted(), BrowserFileSystemError.NoModificationAllowed);
+  const refusal = heldFileRefusal(RUN_RECORD_FILE, FileLock.AccessHandle);
+  assert.deepEqual(await scope.nextPosted(), runThrown({ name: refusal.name, message: refusal.message }));
   scope.receive({ kind: PageMessageKind.Stop });
   await waitForEventLoopTurn();
   open.close();
@@ -532,7 +566,7 @@ test("a run record that cannot be removed after a run that failed leaves only th
   const { files, file } = await storedPackage(context);
   const removal = files.hold(EntryOperation.RemoveEntry, RUN_RECORD_FILE);
   const scope = await saveOnFile(context, { kind: FileChoice.Chosen, file }, () => Promise.reject(NAMED_FAILURE));
-  assert.deepEqual(await scope.nextPosted(), { kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  assert.deepEqual(await scope.nextPosted(), runFailed(NAMED_FAILURE));
   await removal.whenReached();
   const open = await keepRunRecordOpen(files);
   removal.release();

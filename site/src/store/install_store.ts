@@ -3,6 +3,7 @@
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
 import { FileSystemRefusal, isFileSystemRefusal } from "./file_system_refusal.ts";
 import { SinkFrom, type WritesAtOffsets } from "./sink_from.ts";
+import { StorageRefusedError } from "./storage_refused_error.ts";
 import { readExactly, writeUntilRefused } from "./sync_transfer.ts";
 import { fileHandlesOfThisWorker, type WorkerFileHandles } from "./worker_file_handles.ts";
 
@@ -11,6 +12,17 @@ const INSTALL_DIRECTORY = "install";
 const PACKAGE_DIRECTORY = "package";
 
 export const RUN_RECORD_FILE = "unended-run.json";
+
+// getDirectory() rejects with a SecurityError where the browser refuses the page its storage:
+// https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory (checked 2026-11-29).
+async function storageRoot(): Promise<FileSystemDirectoryHandle> {
+  try {
+    return await navigator.storage.getDirectory();
+  } catch (cause) {
+    if (isFileSystemRefusal(cause, FileSystemRefusal.Security)) throw new StorageRefusedError(cause);
+    throw cause;
+  }
+}
 
 function storageFull(name: string, size: number): DOMException {
   return new DOMException(
@@ -107,7 +119,7 @@ async function listFiles(entries: AsyncIterable<FileSystemHandle> | Iterable<Fil
 async function listFilesIn(name: string): Promise<KeptFile[]> {
   let directory: FileSystemDirectoryHandle;
   try {
-    directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(name);
+    directory = await (await storageRoot()).getDirectoryHandle(name);
   } catch (cause) {
     if (!isNotFound(cause)) throw cause;
     return [];
@@ -117,7 +129,7 @@ async function listFilesIn(name: string): Promise<KeptFile[]> {
 
 async function entriesOutsideInstallFolder(): Promise<FileSystemHandle[]> {
   const entries: FileSystemHandle[] = [];
-  for await (const entry of (await navigator.storage.getDirectory()).values()) {
+  for await (const entry of (await storageRoot()).values()) {
     if (entry.name !== INSTALL_DIRECTORY) entries.push(entry);
   }
   return entries;
@@ -130,14 +142,14 @@ export async function listFilesOutsideInstallFolder(): Promise<KeptFile[]> {
 // Every entry is tried, and the first refusal is the one thrown. The listing ends before any entry goes, since a
 // listing may skip entries once the folder changes under it.
 export async function removeEntriesOutsideInstallFolder(): Promise<void> {
-  const root = await navigator.storage.getDirectory();
+  const root = await storageRoot();
   const entries = await entriesOutsideInstallFolder();
   const removals = await Promise.allSettled(entries.map(({ name }) => removeEntry(root, name)));
   for (const removal of removals) if (removal.status === "rejected") throw removal.reason;
 }
 
 async function emptyDirectory(name: string): Promise<FileSystemDirectoryHandle> {
-  const root = await navigator.storage.getDirectory();
+  const root = await storageRoot();
   await removeEntry(root, name);
   return root.getDirectoryHandle(name, { create: true });
 }
@@ -147,15 +159,15 @@ export async function createPackageFile(name: string): Promise<FileSystemFileHan
 }
 
 export async function openRunRecordFile(): Promise<FileSystemFileHandle> {
-  return (await navigator.storage.getDirectory()).getFileHandle(RUN_RECORD_FILE, { create: true });
+  return (await storageRoot()).getFileHandle(RUN_RECORD_FILE, { create: true });
 }
 
 export async function removeRunRecordFile(): Promise<void> {
-  await removeEntry(await navigator.storage.getDirectory(), RUN_RECORD_FILE);
+  await removeEntry(await storageRoot(), RUN_RECORD_FILE);
 }
 
 export async function storedPackageName(file: FileSystemFileHandle): Promise<string | undefined> {
-  return (await (await navigator.storage.getDirectory()).resolve(file)) === null ? undefined : file.name;
+  return (await (await storageRoot()).resolve(file)) === null ? undefined : file.name;
 }
 
 // The run goes on whatever the browser answers. persist() rejects only with a TypeError, where the page gets no storage
@@ -180,9 +192,7 @@ export class InstallStore {
   }
 
   #installDirectory(): Promise<FileSystemDirectoryHandle> {
-    this.#directory ??= navigator.storage
-      .getDirectory()
-      .then((root) => root.getDirectoryHandle(INSTALL_DIRECTORY, { create: true }));
+    this.#directory ??= storageRoot().then((root) => root.getDirectoryHandle(INSTALL_DIRECTORY, { create: true }));
     return this.#directory;
   }
 

@@ -12,12 +12,14 @@ import {
   provideOriginPrivateFiles,
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
+import { blockSiteData } from "../browser_doubles/blocked_site_data.ts";
 import { provideWorkersRunningStoredFilesInThread } from "../browser_doubles/stored_file_worker_in_thread.ts";
+import { pendingLocks } from "../browser_doubles/web_locks.ts";
 import { provideWorkers, type StartedWorkers } from "../browser_doubles/web_workers.ts";
-import { sharedMemoryUnavailable } from "../engine/install_failure.ts";
 import { createPackageFile, openRunRecordFile, storedPackageName } from "./install_store.ts";
 import { DeletionEnd, KeptSizeKind, deleteKeptDownloads, readKeptSize, type KeptSize } from "./kept_downloads.ts";
-import { STORED_FILE_HANDLES_LOCK, holdStoredFileHandles, runSessionAlone } from "./stored_file_locks.ts";
+import { StoredFileLock, holdStoredFileHandles, runSessionAlone } from "./stored_file_locks.ts";
+import { StoredFilesUnavailable } from "./stored_files_unavailable.ts";
 
 interface PageWithStoredFiles {
   files: OriginPrivateFiles;
@@ -179,11 +181,48 @@ test("a page without cross-origin isolation starts no worker, and its size and d
   assert.deepEqual(
     [await readKeptSize(), await deleteKeptDownloads(ignoreListed), workers.all],
     [
-      { kind: KeptSizeKind.Unavailable, failure: sharedMemoryUnavailable() },
-      { kind: DeletionEnd.Unavailable, failure: sharedMemoryUnavailable() },
+      { kind: KeptSizeKind.Unavailable, reason: StoredFilesUnavailable.NoSharedMemory },
+      { kind: DeletionEnd.Unavailable, reason: StoredFilesUnavailable.NoSharedMemory },
       [],
     ],
   );
+});
+
+test("a browser that refuses the page its storage leaves the size and the deletion unavailable for the refused storage", async (context) => {
+  const { files } = pageWithStoredFiles(context);
+  files.rejectGetDirectory(context);
+  assert.deepEqual(
+    [await readKeptSize(), await deleteKeptDownloads(ignoreListed)],
+    [
+      { kind: KeptSizeKind.Unavailable, reason: StoredFilesUnavailable.StorageRefused },
+      { kind: DeletionEnd.Unavailable, reason: StoredFilesUnavailable.StorageRefused },
+    ],
+  );
+});
+
+test("a browser that blocks the data of the site leaves the size and the deletion unavailable for the refused storage, and starts no worker", async (context) => {
+  const { files, workers } = pageWithStoredFiles(context);
+  blockSiteData(context, files);
+  assert.deepEqual(
+    [await readKeptSize(), await deleteKeptDownloads(ignoreListed), workers.all],
+    [
+      { kind: KeptSizeKind.Unavailable, reason: StoredFilesUnavailable.StorageRefused },
+      { kind: DeletionEnd.Unavailable, reason: StoredFilesUnavailable.StorageRefused },
+      [],
+    ],
+  );
+});
+
+test("another error of the browser storage, here a file where the store keeps its folder, leaves the size unknown with that error", async (context) => {
+  const { files } = pageWithStoredFiles(context);
+  const { name } = await folderLeftByDeletion(files);
+  await files.root.removeEntry(name);
+  await files.root.getFileHandle(name, { create: true });
+  // getDirectoryHandle() rejects with a TypeMismatchError where the name belongs to a file:
+  // https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-getdirectoryhandle (checked 2026-11-30).
+  const size = await readKeptSize();
+  assert.ok(size.kind === KeptSizeKind.Unknown);
+  assert.equal(size.error.name, BrowserFileSystemError.TypeMismatch);
 });
 
 test("a listing waits until the running session has ended", async (context) => {
@@ -219,12 +258,12 @@ test("a deletion waits while a worker of an ended session still holds stored fil
   const release = await holdStoredFileHandles();
   const deleting = deleteKeptDownloads(ignoreListed);
   await waitForEventLoopTurn();
-  const { pending } = await navigator.locks.query();
+  const pending = await pendingLocks();
   const leftWhileHeld = await entryNames(folder);
   release();
   await deleting;
   assert.deepEqual(
     [pending?.map(({ name }) => name), leftWhileHeld, await entryNames(folder)],
-    [[STORED_FILE_HANDLES_LOCK], ["vendor.store"], []],
+    [[StoredFileLock.StoredFileHandles], ["vendor.store"], []],
   );
 });

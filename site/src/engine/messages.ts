@@ -13,8 +13,10 @@ import {
   PickStateKind,
   Stage,
 } from "../wasm/contract_constants.ts";
-import type { InstallFailure, Progress } from "../wasm/contract.ts";
+import type { Progress } from "../wasm/contract.ts";
 import { isInstallFailure } from "./install_failure.ts";
+import { isRecord } from "./posted_record.ts";
+import { readRunStop, type EngineRunStop } from "./run_stop.ts";
 
 export const PageMessageKind = {
   Install: "install",
@@ -60,7 +62,7 @@ export const WorkerMessageKind = {
   PhoneAskOpened: "phone_ask_opened",
   PhoneTaken: "phone_taken",
   PhoneAskGivenUp: "phone_ask_given_up",
-  Failed: "failed",
+  RunStopped: "run_stopped",
 } as const;
 
 export type SavedPackage = Extract<Progress, { stage: typeof Stage.PackageSaved }>;
@@ -73,15 +75,11 @@ export type WorkerMessage =
   | { kind: typeof WorkerMessageKind.PhoneAskOpened; ask: number }
   | { kind: typeof WorkerMessageKind.PhoneTaken; ask: number }
   | { kind: typeof WorkerMessageKind.PhoneAskGivenUp; ask: number }
-  | { kind: typeof WorkerMessageKind.Failed; failure: InstallFailure };
+  | { kind: typeof WorkerMessageKind.RunStopped; stop: EngineRunStop };
 
 // A worker throws it for a message that it cannot read, so the page handles it as a worker crash.
 export class UnreadableMessageError extends Error {
   override name = "UnreadableMessageError";
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function isWholeNumber(value: unknown): value is number {
@@ -296,7 +294,7 @@ export function isProgress(value: unknown): value is Progress {
 
 export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
   if (!isRecord(data)) return undefined;
-  const { kind, progress, storedZip, failedAttempts, text, failure, ask } = data;
+  const { kind, progress, storedZip, failedAttempts, text, ask, stop } = data;
   if (kind === WorkerMessageKind.Progress && isProgress(progress)) return { kind, progress };
   if (
     kind === WorkerMessageKind.PackageSaved &&
@@ -313,7 +311,10 @@ export function readWorkerMessage(data: unknown): WorkerMessage | undefined {
   if (kind === WorkerMessageKind.PhoneAskOpened && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.PhoneTaken && isWholeNumber(ask)) return { kind, ask };
   if (kind === WorkerMessageKind.PhoneAskGivenUp && isWholeNumber(ask)) return { kind, ask };
-  if (kind === WorkerMessageKind.Failed && isInstallFailure(failure)) return { kind, failure };
+  if (kind === WorkerMessageKind.RunStopped) {
+    const read = readRunStop(stop);
+    return read === undefined ? undefined : { kind, stop: read };
+  }
   return undefined;
 }
 

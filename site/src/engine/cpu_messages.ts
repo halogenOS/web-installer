@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { ChunkOperationKind, CpuJobKind, JobOutcomeKind, NextStepKind, ReadFault } from "../wasm/contract_constants.ts";
 import type { CpuFailure, CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
-import { isProgress, isRecord } from "./messages.ts";
+import { isProgress } from "./messages.ts";
+import { isRecord } from "./posted_record.ts";
 
 export const CpuTaskKind = {
   Compress: "compress",

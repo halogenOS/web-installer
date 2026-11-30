@@ -5,19 +5,24 @@ import type { PackageFile } from "../store/package_file.ts";
 import { StoredFileClient } from "../store/stored_file_client.ts";
 import { runSessionAlone, runWithoutSession } from "../store/stored_file_locks.ts";
 import { StoredFileWorkerMessageKind, type StoredFileWorkerMessage } from "../store/stored_file_worker.ts";
-import type { InstallFailure, KeptFile } from "../wasm/contract.ts";
+import { StoredFilesUnavailable, unavailableReasonOf } from "../store/stored_files_unavailable.ts";
+import type { KeptFile } from "../wasm/contract.ts";
 import type { CpuWorkerStart } from "./cpu_worker.ts";
-import { sharedMemoryUnavailable } from "./install_failure.ts";
 import {
   PageMessageKind,
+  WorkerMessageKind,
   readWorkerMessage,
   type PageMessage,
   type WorkerMessage,
 } from "./messages.ts";
+import { thrownCauseOf } from "./reported_error.ts";
+import { RunStopKind, runStopOf, type RunStop } from "./run_stop.ts";
+
+export type MessageOfOngoingRun = Exclude<WorkerMessage, { kind: typeof WorkerMessageKind.RunStopped }>;
 
 export interface InstallEvents {
-  onMessage: (message: WorkerMessage) => void;
-  onCrash: (report: string) => void;
+  onMessage: (message: MessageOfOngoingRun) => void;
+  onRunStopped: (stop: RunStop) => void;
 }
 
 interface RunInputs {
@@ -45,9 +50,18 @@ function reportOfWorkerError(event: Event, notStarted: string): string {
   return event instanceof ErrorEvent && event.message !== "" ? event.message : notStarted;
 }
 
+function deliverToPage(events: InstallEvents, deliver: () => void): void {
+  try {
+    deliver();
+  } catch (cause) {
+    events.onRunStopped({ kind: RunStopKind.Thrown, cause: thrownCauseOf(cause) });
+  }
+}
+
 function reportCrashesOf(worker: Worker, events: InstallEvents): Worker {
   worker.onerror = (event) => {
-    events.onCrash(reportOfWorkerError(event, "A worker of the page failed to start."));
+    const report = reportOfWorkerError(event, "A worker of the page failed to start.");
+    events.onRunStopped({ kind: RunStopKind.WorkerFailed, report });
   };
   return worker;
 }
@@ -58,7 +72,7 @@ export class InstallSession {
   readonly #cpuWorkers: Worker[];
   readonly #ended = new AbortController();
 
-  static install(releaseTag: string, engine: WebAssembly.Module, events: InstallEvents): InstallSession | InstallFailure {
+  static install(releaseTag: string, engine: WebAssembly.Module, events: InstallEvents): InstallSession | RunStop {
     return InstallSession.#start(events, engine, (inputs) => ({
       kind: PageMessageKind.Install,
       releaseTag,
@@ -71,7 +85,7 @@ export class InstallSession {
     releaseTag: string,
     engine: WebAssembly.Module,
     events: InstallEvents,
-  ): InstallSession | InstallFailure {
+  ): InstallSession | RunStop {
     return InstallSession.#start(events, engine, (inputs) => ({
       kind: PageMessageKind.SavePackage,
       target,
@@ -80,7 +94,7 @@ export class InstallSession {
     }));
   }
 
-  static sideload(releaseTag: string, engine: WebAssembly.Module, events: InstallEvents): InstallSession | InstallFailure {
+  static sideload(releaseTag: string, engine: WebAssembly.Module, events: InstallEvents): InstallSession | RunStop {
     return InstallSession.#start(events, engine, (inputs) => ({
       kind: PageMessageKind.Sideload,
       releaseTag,
@@ -88,8 +102,8 @@ export class InstallSession {
     }));
   }
 
-  static #start(events: InstallEvents, engine: WebAssembly.Module, start: RunStart): InstallSession | InstallFailure {
-    if (!pageHasSharedMemory()) return sharedMemoryUnavailable();
+  static #start(events: InstallEvents, engine: WebAssembly.Module, start: RunStart): InstallSession | RunStop {
+    if (!pageHasSharedMemory()) return { kind: RunStopKind.StoredFilesUnavailable, reason: StoredFilesUnavailable.NoSharedMemory };
     return new InstallSession(events, engine, start);
   }
 
@@ -102,14 +116,16 @@ export class InstallSession {
     this.#worker.onmessage = (event: MessageEvent<unknown>) => {
       const message = readWorkerMessage(event.data);
       if (message === undefined) {
-        events.onCrash("The engine worker sent a message that the page cannot read.");
+        events.onRunStopped({
+          kind: RunStopKind.WorkerFailed,
+          report: "The engine worker sent a message that the page cannot read.",
+        });
         return;
       }
-      try {
-        events.onMessage(message);
-      } catch (cause) {
-        events.onCrash(String(cause));
-      }
+      deliverToPage(events, () => {
+        if (message.kind === WorkerMessageKind.RunStopped) events.onRunStopped(message.stop);
+        else events.onMessage(message);
+      });
     };
     const cpuChannels: CpuChannels[] = Array.from({ length: navigator.hardwareConcurrency }, () => ({
       tasks: new MessageChannel(),
@@ -136,7 +152,7 @@ export class InstallSession {
       this.#storedFileWorker.postMessage(serve, served);
       this.#worker.postMessage(start(run), [...run.cpuPorts, run.storedFiles]);
     }).catch((cause: unknown) => {
-      events.onCrash(String(cause));
+      events.onRunStopped(runStopOf(cause));
     });
   }
 
@@ -214,11 +230,19 @@ export const StoredFileWorkOutcomeKind = {
 
 export type StoredFileWorkOutcome<T> =
   | { kind: typeof StoredFileWorkOutcomeKind.Answered; value: T }
-  | { kind: typeof StoredFileWorkOutcomeKind.Unavailable; failure: InstallFailure };
+  | { kind: typeof StoredFileWorkOutcomeKind.Unavailable; reason: StoredFilesUnavailable };
 
 export async function askStoredFileWorkerAlone<T>(
   ask: (files: KeptStoredFiles) => Promise<T>,
 ): Promise<StoredFileWorkOutcome<T>> {
-  if (!pageHasSharedMemory()) return { kind: StoredFileWorkOutcomeKind.Unavailable, failure: sharedMemoryUnavailable() };
-  return { kind: StoredFileWorkOutcomeKind.Answered, value: await runWithoutSession(() => askNewStoredFileWorker(ask)) };
+  if (!pageHasSharedMemory()) {
+    return { kind: StoredFileWorkOutcomeKind.Unavailable, reason: StoredFilesUnavailable.NoSharedMemory };
+  }
+  try {
+    return { kind: StoredFileWorkOutcomeKind.Answered, value: await runWithoutSession(() => askNewStoredFileWorker(ask)) };
+  } catch (cause) {
+    const reason = unavailableReasonOf(cause);
+    if (reason === undefined) throw cause;
+    return { kind: StoredFileWorkOutcomeKind.Unavailable, reason };
+  }
 }

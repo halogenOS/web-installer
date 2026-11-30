@@ -6,6 +6,7 @@ import { PHONE_ID, adbPhone } from "../browser_doubles/web_usb.ts";
 import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { ADB_INTERFACE } from "../device/usb.ts";
 import { PageMessageKind, WorkerMessageKind } from "../engine/messages.ts";
+import { storageRefused } from "../engine/install_failure.ts";
 import { RELEASE } from "../engine_doubles/contract_fixtures.ts";
 import { Stage } from "../wasm/contract_constants.ts";
 import {
@@ -13,6 +14,8 @@ import {
   flowOnPage,
   NAMED_FAILURE,
   openThePhoneAsk,
+  RUN_STOPPED_BY_NAMED_FAILURE,
+  RUN_STOPPED_BY_REFUSED_STORAGE,
   takeThePhone,
   type FlowOnPage,
 } from "./flow_on_page.ts";
@@ -105,10 +108,16 @@ test("a sideload that ended with stored files it could not delete keeps that fai
 
 test("starting again after a stopped sideload runs it again", async (context) => {
   const { flow, engineWorker, workers } = await sideloadRun(context);
-  engineWorker.sendToPage({ kind: WorkerMessageKind.Failed, failure: NAMED_FAILURE });
+  engineWorker.sendToPage(RUN_STOPPED_BY_NAMED_FAILURE);
   flow.startAgain();
   await workers.engines()[1]?.firstPageMessage();
   assert.deepEqual([flow.phase.value, flow.method.value], [Phase.Running, InstallMethod.Sideload]);
+});
+
+test("a sideload whose engine worker meets the refused storage stops with the refused storage, and the engine worker gets its stop", async (context) => {
+  const { flow, engineWorker } = await sideloadRun(context);
+  engineWorker.sendToPage(RUN_STOPPED_BY_REFUSED_STORAGE);
+  assert.deepEqual([flow.phase.value, flow.failure.value, engineWorker.stopped], [Phase.Stopped, storageRefused(), true]);
 });
 
 test("cancelling a sideload ends it and goes back to the releases", async (context) => {

@@ -7,9 +7,9 @@ import {
   type KeptStoredFiles,
 } from "../engine/install_session.ts";
 import { reportOf, type ReportedError } from "../engine/reported_error.ts";
-import type { InstallFailure } from "../wasm/contract.ts";
 import { listFilesOutsideInstallFolder, removeEntriesOutsideInstallFolder } from "./install_store.ts";
-import { StoredFileCallError } from "./stored_file_client.ts";
+import { StoredFileCallError } from "./stored_file_failure.ts";
+import type { StoredFilesUnavailable } from "./stored_files_unavailable.ts";
 
 export const KeptSizeKind = {
   Kept: "kept",
@@ -23,7 +23,7 @@ export type ListedSize =
   | { kind: typeof KeptSizeKind.None }
   | { kind: typeof KeptSizeKind.Unknown; error: ReportedError };
 
-export type KeptSize = ListedSize | { kind: typeof KeptSizeKind.Unavailable; failure: InstallFailure };
+export type KeptSize = ListedSize | { kind: typeof KeptSizeKind.Unavailable; reason: StoredFilesUnavailable };
 
 export const DeletionEnd = {
   Deleted: "deleted",
@@ -34,7 +34,7 @@ export const DeletionEnd = {
 export type KeptDeletion =
   | { kind: typeof DeletionEnd.Deleted }
   | { kind: typeof DeletionEnd.Failed; error: ReportedError; left: ListedSize }
-  | { kind: typeof DeletionEnd.Unavailable; failure: InstallFailure };
+  | { kind: typeof DeletionEnd.Unavailable; reason: StoredFilesUnavailable };
 
 function isStoreFailure(cause: unknown): cause is Error {
   return (
@@ -57,7 +57,7 @@ export async function readKeptSize(): Promise<KeptSize> {
   const outcome = await askStoredFileWorkerAlone(sizeKeptBy);
   return outcome.kind === StoredFileWorkOutcomeKind.Answered
     ? outcome.value
-    : { kind: KeptSizeKind.Unavailable, failure: outcome.failure };
+    : { kind: KeptSizeKind.Unavailable, reason: outcome.reason };
 }
 
 async function deleteKeptBy(files: KeptStoredFiles, listed: (before: ListedSize) => void): Promise<KeptDeletion> {
@@ -79,5 +79,5 @@ export async function deleteKeptDownloads(listed: (before: ListedSize) => void):
   const outcome = await askStoredFileWorkerAlone((files) => deleteKeptBy(files, listed));
   return outcome.kind === StoredFileWorkOutcomeKind.Answered
     ? outcome.value
-    : { kind: DeletionEnd.Unavailable, failure: outcome.failure };
+    : { kind: DeletionEnd.Unavailable, reason: outcome.reason };
 }

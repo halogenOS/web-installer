@@ -11,11 +11,14 @@ const FETCH_MODULE = "src/remote/fetch.ts";
 const WORKER_MODULE = "src/engine/install_session.ts";
 const USB_MODULE = "src/device/usb.ts";
 const STORAGE_MODULE = "src/store/install_store.ts";
+const LOCKS_MODULE = "src/store/stored_file_locks.ts";
+const LOCKS_DOUBLE = "src/browser_doubles/web_locks.ts";
 const PROCESSOR_ENTRY = "src/engine/cpu_worker_main.ts";
 
 const ONLY_NAMED_MODULES = `Only ${FETCH_MODULE} may send requests, and only ${WORKER_MODULE} may start a worker.`;
 const ONLY_THE_USB_MODULE = `Only ${USB_MODULE} may use USB.`;
 const ONLY_THE_STORAGE_MODULE = `Only ${STORAGE_MODULE} may store data of the page.`;
+const ONLY_THE_LOCKS_MODULE = `Only ${LOCKS_MODULE} may request a lock, and only ${LOCKS_DOUBLE} may read the locks of a test.`;
 
 const IMPORT_EXPRESSION = { selector: "ImportExpression", message: ONLY_NAMED_MODULES };
 
@@ -66,6 +69,12 @@ const CAPABILITIES = [
     message: ONLY_NAMED_MODULES,
   },
   STORAGE,
+  {
+    globals: [],
+    selectors: propertySelectors("locks"),
+    modules: [LOCKS_MODULE, LOCKS_DOUBLE],
+    message: ONLY_THE_LOCKS_MODULE,
+  },
   {
     globals: [],
     selectors: propertySelectors("usb"),

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-import { UnreadableMessageError, isRecord } from "../engine/messages.ts";
+import { UnreadableMessageError } from "../engine/messages.ts";
+import { isRecord } from "../engine/posted_record.ts";
 import { InstallStore } from "./install_store.ts";
 import { answerStoredFilesOn } from "./stored_file_owner.ts";
 import { endWorkerOnceItsFilesAreClosed, type WorkerFileHandles } from "./worker_file_handles.ts";

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { parentPort } from "node:worker_threads";
 import { runCpuWorker, type CpuWorkerScope } from "../engine/cpu_worker.ts";
-import { isRecord } from "../engine/messages.ts";
+import { isRecord } from "../engine/posted_record.ts";
 import type { CpuJob } from "../wasm/contract.ts";
 import { CpuJobKind, JobOutcomeKind, Stage } from "../wasm/contract_constants.ts";
 import { CpuEngineDouble } from "./cpu_worker_double.ts";
