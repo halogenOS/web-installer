@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { BytesFile, provideFileReaderSync } from "../browser_doubles/file_reader_sync.ts";
 import {
+  BrowserFileSystemError,
   EntryOperation,
   OriginPrivateFiles,
   ROOMY_QUOTA,
@@ -457,7 +458,7 @@ test("a save whose file cannot be written goes to the page as a stopped page, an
     cpuPorts: [],
     storedFiles: storedFilesPort(context),
   });
-  assertStoppedBy(await scope.nextPosted(), "NoModificationAllowedError");
+  assertStoppedBy(await scope.nextPosted(), BrowserFileSystemError.NoModificationAllowed);
   assert.equal(saves, 0);
   handle.close();
 });
@@ -520,7 +521,7 @@ test("a run record that cannot be removed after a run that succeeded reaches the
   await removal.whenReached();
   const open = await keepRunRecordOpen(files);
   removal.release();
-  assertStoppedBy(await scope.nextPosted(), "NoModificationAllowedError");
+  assertStoppedBy(await scope.nextPosted(), BrowserFileSystemError.NoModificationAllowed);
   scope.receive({ kind: PageMessageKind.Stop });
   await waitForEventLoopTurn();
   open.close();

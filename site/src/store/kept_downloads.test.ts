@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import {
+  BrowserFileSystemError,
   OriginPrivateFiles,
   ROOMY_QUOTA,
   entryNames,
@@ -134,7 +135,7 @@ test("a deletion the browser refuses fails with the browser's error and reports 
   const deletion = await deleteKeptDownloads(ignoreListed);
   open.close();
   assert.ok(deletion.kind === DeletionEnd.Failed);
-  assert.deepEqual([deletion.error.name, deletion.left], ["NoModificationAllowedError", kept(4)]);
+  assert.deepEqual([deletion.error.name, deletion.left], [BrowserFileSystemError.NoModificationAllowed, kept(4)]);
 });
 
 test("a stored file the browser refuses to delete leaves the stored zip and the run record to be deleted all the same", async (context) => {
@@ -151,7 +152,7 @@ test("a stored file the browser refuses to delete leaves the stored zip and the 
   assert.ok(deletion.kind === DeletionEnd.Failed);
   assert.deepEqual(
     [deletion.error.name, deletion.left, await storedPackageName(zip), await entryNames(files.root)],
-    ["NoModificationAllowedError", kept(300), undefined, ["install"]],
+    [BrowserFileSystemError.NoModificationAllowed, kept(300), undefined, ["install"]],
   );
 });
 

@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
+import { WebIdlError, isWebIdlError } from "../browser_errors/web_idl_error.ts";
 import { Icon } from "../ui/icons.ts";
 import type { InstallFailure } from "../wasm/contract.ts";
 
@@ -12,8 +13,6 @@ export const COPY_BUTTON: Record<CopyState, { label: string; icon: Icon }> = {
   [CopyState.Refused]: { label: "Copying refused, select the text", icon: Icon.Alert },
 };
 
-const NOT_ALLOWED = "NotAllowedError";
-
 export async function copyReport(
   failure: InstallFailure,
   build: string | undefined,
@@ -24,7 +23,7 @@ export async function copyReport(
     await navigator.clipboard.writeText(lines.join("\n"));
     return CopyState.Copied;
   } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === NOT_ALLOWED)) throw cause;
+    if (!isWebIdlError(cause, WebIdlError.NotAllowed)) throw cause;
     return CopyState.Refused;
   }
 }

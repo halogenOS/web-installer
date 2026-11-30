@@ -3,14 +3,18 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import {
+  BrowserFileSystemError,
   OriginPrivateFiles,
   ROOMY_QUOTA,
   entryNames,
+  isBrowserFileSystemError,
   provideOriginPrivateFiles,
   readStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
 import { waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
+import { WebIdlError, isWebIdlError } from "../browser_errors/web_idl_error.ts";
+import { FileSystemRefusal, isFileSystemRefusal } from "./file_system_refusal.ts";
 import {
   InstallStore,
   createPackageFile,
@@ -18,11 +22,6 @@ import {
   storedPackageName,
 } from "./install_store.ts";
 import { WorkerFileHandles } from "./worker_file_handles.ts";
-
-
-function isQuotaExceeded(failure: unknown): failure is DOMException {
-  return failure instanceof DOMException && failure.name === "QuotaExceededError";
-}
 
 // The store puts its files into one folder of page storage. A store that has created a file shows which folder that
 // is, so a test can lay out what an earlier run left there.
@@ -74,7 +73,7 @@ test("a created file has the asked size, and its bytes read back as written", as
 
 test("a file fails to be created as full storage when the storage does not have room for its size", async (context) => {
   const { store } = storeWithFolder(context, 4);
-  await assert.rejects(store.create("boot.img", 8), isQuotaExceeded);
+  await assert.rejects(store.create("boot.img", 8), (failure) => isBrowserFileSystemError(failure, BrowserFileSystemError.QuotaExceeded));
 });
 
 test("a write fails as full storage when its bytes do not fit", async (context) => {
@@ -82,7 +81,7 @@ test("a write fails as full storage when its bytes do not fit", async (context) 
   await store.create("boot.img", 4);
   assert.throws(() => {
     store.file("boot.img").writeAt(3, new Uint8Array([1, 2, 3, 4]));
-  }, isQuotaExceeded);
+  }, (failure) => isFileSystemRefusal(failure, FileSystemRefusal.QuotaExceeded));
 });
 
 test("a read past the end of a stored file fails as not readable", async (context) => {
@@ -90,7 +89,7 @@ test("a read past the end of a stored file fails as not readable", async (contex
   await store.create("boot.img", 4);
   assert.throws(
     () => store.file("boot.img").read(2, 3),
-    (failure) => failure instanceof DOMException && failure.name === "NotReadableError",
+    (failure) => isWebIdlError(failure, WebIdlError.NotReadable),
   );
 });
 
@@ -151,7 +150,7 @@ test("the store holds the only access handle of a file it opened, so another con
   await store.create("stock-0-part-0.7z", 2);
   const file = await (await folder()).getFileHandle("stock-0-part-0.7z");
   assert.ok(file.createSyncAccessHandle !== undefined);
-  await assert.rejects(file.createSyncAccessHandle(), { name: "NoModificationAllowedError" });
+  await assert.rejects(file.createSyncAccessHandle(), { name: BrowserFileSystemError.NoModificationAllowed });
   await store.remove("stock-0-part-0.7z");
 });
 
@@ -175,7 +174,7 @@ test("a create that a worker asks for after it closed its files is refused befor
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const handles = new WorkerFileHandles();
   await handles.closeAll();
-  await assert.rejects(new InstallStore(handles).create("boot.img", 2), { name: "InvalidStateError" });
+  await assert.rejects(new InstallStore(handles).create("boot.img", 2), { name: FileSystemRefusal.InvalidState });
   assert.deepEqual(await entryNames(files.root), []);
 });
 

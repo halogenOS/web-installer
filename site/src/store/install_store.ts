@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
 import type { KeptFile, PageFile, PageSink } from "../wasm/contract.ts";
+import { FileSystemRefusal, isFileSystemRefusal } from "./file_system_refusal.ts";
 import { SinkFrom, type WritesAtOffsets } from "./sink_from.ts";
-import { QUOTA_EXCEEDED, readExactly, writeUntilRefused } from "./sync_transfer.ts";
+import { readExactly, writeUntilRefused } from "./sync_transfer.ts";
 import { fileHandlesOfThisWorker, type WorkerFileHandles } from "./worker_file_handles.ts";
 
 const INSTALL_DIRECTORY = "install";
@@ -11,12 +12,10 @@ const PACKAGE_DIRECTORY = "package";
 
 export const RUN_RECORD_FILE = "unended-run.json";
 
-const NOT_FOUND = "NotFoundError";
-
 function storageFull(name: string, size: number): DOMException {
   return new DOMException(
     `The browser did not give the stored file ${name} its ${size} bytes.`,
-    QUOTA_EXCEEDED,
+    FileSystemRefusal.QuotaExceeded,
   );
 }
 
@@ -85,7 +84,7 @@ async function openSyncFile(
 }
 
 function isNotFound(cause: unknown): boolean {
-  return cause instanceof DOMException && cause.name === NOT_FOUND;
+  return isFileSystemRefusal(cause, FileSystemRefusal.NotFound);
 }
 
 async function removeEntry(root: FileSystemDirectoryHandle, name: string): Promise<void> {

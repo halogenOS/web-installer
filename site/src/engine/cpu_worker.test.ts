@@ -96,8 +96,8 @@ test("an engine failure comes back with its name and message", async (context) =
   assert.deepEqual(
     [thrownError, thrownText],
     [
-      [{ kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is larger than a block." }],
-      [{ kind: CpuReplyKind.Failed, name: "Error", message: "The encoder ran out of memory." }],
+      [{ kind: CpuReplyKind.Failed, name: RangeError.name, message: "The chunk is larger than a block." }],
+      [{ kind: CpuReplyKind.Failed, name: Error.name, message: "The encoder ran out of memory." }],
     ],
   );
 });

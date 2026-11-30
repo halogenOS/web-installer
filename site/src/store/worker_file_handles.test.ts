@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ROOMY_QUOTA, fileUnlocked, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { FileSystemRefusal } from "./file_system_refusal.ts";
 import { STORED_FILE_HANDLES_LOCK } from "./stored_file_locks.ts";
 import { WorkerFileHandles } from "./worker_file_handles.ts";
 
@@ -20,8 +21,8 @@ test("closing every handle closes the open ones, refuses one still opening and e
   assert.equal(await lockIsFree(), false);
   const stillOpening = handles.open(() => createSyncAccessHandle());
   await handles.closeAll();
-  await assert.rejects(stillOpening, { name: "InvalidStateError" });
-  await assert.rejects(handles.open(() => createSyncAccessHandle()), { name: "InvalidStateError" });
+  await assert.rejects(stillOpening, { name: FileSystemRefusal.InvalidState });
+  await assert.rejects(handles.open(() => createSyncAccessHandle()), { name: FileSystemRefusal.InvalidState });
   await fileUnlocked(file);
   assert.equal(await lockIsFree(), true);
 });

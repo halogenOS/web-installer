@@ -7,6 +7,7 @@ import { watch, type Ref } from "vue";
 import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import { writeStoredFile } from "../browser_doubles/origin_private_files.ts";
+import { SaveFilePickerError } from "../browser_doubles/save_file_picker.ts";
 import { OTHER_PHONE, OTHER_PHONE_ID, PHONE_ID, fastbootPhone, type UsbDeviceDouble } from "../browser_doubles/web_usb.ts";
 import type { WorkerDouble } from "../browser_doubles/web_workers.ts";
 import { UsbErrorName } from "../device/usb.ts";
@@ -264,10 +265,10 @@ test("a zip saved into a file chosen in the save dialog ends the run without a s
 test("a closed save dialog starts nothing, and a failed one shows the failure the engine returns", async (context) => {
   const { flow, page, workers } = flowOnPage(context);
   await flow.start();
-  page.showSaveFilePicker = () => Promise.reject(new DOMException("The user aborted a request.", "AbortError"));
+  page.showSaveFilePicker = () => Promise.reject(new DOMException("The user aborted a request.", SaveFilePickerError.Abort));
   await flow.saveZip();
   assert.equal(flow.zipProblem.value, undefined);
-  page.showSaveFilePicker = () => Promise.reject(new DOMException("The file cannot be chosen.", "SecurityError"));
+  page.showSaveFilePicker = () => Promise.reject(new DOMException("The file cannot be chosen.", SaveFilePickerError.Security));
   await flow.saveZip();
   assert.deepEqual(flow.zipProblem.value, SAVE_DIALOG_FAILURE);
   assert.equal(flow.phase.value, Phase.Choosing);

@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { watch } from "vue";
 import { provideGlobal } from "../browser_doubles/globals.ts";
 import {
+  BrowserFileSystemError,
   OriginPrivateFiles,
   ROOMY_QUOTA,
   provideOriginPrivateFiles,
@@ -121,7 +122,7 @@ test("a deletion that leaves the zip shows the failure with what is left, and of
   open.close();
   const failed = keptDownloads.state.value;
   assert.ok(failed.kind === KeptDownloadsStateKind.DeleteFailedSized);
-  assert.deepEqual([failed.error.name, failed.left], ["NoModificationAllowedError", 4]);
+  assert.deepEqual([failed.error.name, failed.left], [BrowserFileSystemError.NoModificationAllowed, 4]);
   await keptDownloads.remove();
   assert.deepEqual(keptDownloads.state.value, { kind: KeptDownloadsStateKind.DeletedSized, size: 4 });
 });

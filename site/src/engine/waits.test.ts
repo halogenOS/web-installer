@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { failWhenIdle, waitForEventLoopTurn } from "../browser_doubles/event_loop.ts";
+import { BrowserWebIdlError } from "../browser_doubles/web_idl_error.ts";
 import { Waits } from "./waits.ts";
 
 const NEVER_ABORTED = new AbortController().signal;
@@ -36,7 +37,7 @@ test("a wait whose signal aborts rejects, and the value that comes after goes to
   const choiceGivenUp = new AbortController();
   const givenUp = waits.next(choiceGivenUp.signal);
   choiceGivenUp.abort();
-  await assert.rejects(failWhenIdle(givenUp), { name: "AbortError" });
+  await assert.rejects(failWhenIdle(givenUp), { name: BrowserWebIdlError.Abort });
   waits.deliver("pixel");
   assert.equal(await waits.next(NEVER_ABORTED), "pixel");
 });
@@ -44,9 +45,9 @@ test("a wait whose signal aborts rejects, and the value that comes after goes to
 test("a wait on a signal aborted before it begins rejects and leaves every value to the next wait", async () => {
   const waits = new Waits<string>();
   waits.deliver("kept");
-  await assert.rejects(waits.next(AbortSignal.abort()), { name: "AbortError" });
+  await assert.rejects(waits.next(AbortSignal.abort()), { name: BrowserWebIdlError.Abort });
   assert.equal(await waits.next(NEVER_ABORTED), "kept");
-  await assert.rejects(waits.next(AbortSignal.abort()), { name: "AbortError" });
+  await assert.rejects(waits.next(AbortSignal.abort()), { name: BrowserWebIdlError.Abort });
   waits.deliver("later");
   assert.equal(await waits.next(NEVER_ABORTED), "later");
 });

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BytesFile, provideFileReaderSync } from "../browser_doubles/file_reader_sync.ts";
+import { WebIdlError, isWebIdlError } from "../browser_errors/web_idl_error.ts";
 import { PickedFile } from "./picked_file.ts";
 
 const STOCK = new BytesFile(new Uint8Array([5, 6, 7, 8, 9]), "stock.zip");
@@ -19,6 +20,6 @@ test("a read past the end of a picked file fails as not readable", (context) => 
   provideFileReaderSync(context);
   assert.throws(
     () => new PickedFile(STOCK).read(3, 4),
-    (failure) => failure instanceof DOMException && failure.name === "NotReadableError",
+    (failure) => isWebIdlError(failure, WebIdlError.NotReadable),
   );
 });

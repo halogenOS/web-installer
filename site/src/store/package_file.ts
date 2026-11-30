@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
-const ABORTED = "AbortError";
+import { WebIdlError, isWebIdlError } from "../browser_errors/web_idl_error.ts";
 
 const ZIP_FILE = { description: "OTA package", accept: { "application/zip": [".zip"] } };
 
@@ -38,7 +38,7 @@ export async function choosePackageFile(
     return { kind: FileChoice.Chosen, file };
   } catch (cause) {
     if (!(cause instanceof DOMException)) throw cause;
-    if (cause.name === ABORTED) return { kind: FileChoice.Cancelled };
+    if (isWebIdlError(cause, WebIdlError.Abort)) return { kind: FileChoice.Cancelled };
     return { kind: FileChoice.DialogFailed };
   }
 }

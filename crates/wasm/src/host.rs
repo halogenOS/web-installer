@@ -6,6 +6,7 @@ use std::io;
 
 use byte_io::SourceError;
 use js_sys::{Function, Reflect, Uint8Array};
+use serde::de::{IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 use tsify::Tsify;
 use wasm_bindgen::{JsCast, JsValue};
@@ -18,7 +19,32 @@ const COMPRESSION_FAILED: &str = "CompressionFailed";
 
 const UNNAMED_FAILURE: &str = "Error";
 
-const QUOTA_EXCEEDED: &str = "QuotaExceededError";
+/// The name of the error that the browser throws where the storage has no room left. The page
+/// names it through the constant generated from this type.
+///
+/// The name of the `QuotaExceededError` interface defined by Web IDL:
+/// <https://webidl.spec.whatwg.org/#quotaexceedederror> (checked 2026-11-30).
+/// The File System standard throws it in step 12 of the `write()` method of
+/// `FileSystemSyncAccessHandle`:
+/// <https://fs.spec.whatwg.org/#api-filesystemsyncaccesshandle-write> (checked 2026-11-30).
+#[derive(Deserialize, Serialize, Tsify)]
+pub(crate) enum StorageFullName {
+    QuotaExceededError,
+}
+
+impl StorageFullName {
+    #[cfg(test)]
+    fn name(&self) -> String {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => name,
+            written => unreachable!("a unit variant serializes as its name, not as {written:?}"),
+        }
+    }
+
+    fn of_name(name: &str) -> Option<Self> {
+        Self::deserialize(IntoDeserializer::<value::Error>::into_deserializer(name)).ok()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Tsify)]
 pub(crate) struct HostFailure {
@@ -37,7 +63,10 @@ impl HostFailure {
 
     #[cfg(test)]
     pub(crate) fn storage_full(message: impl Into<String>) -> Self {
-        Self::of_parts(Some(QUOTA_EXCEEDED.to_owned()), Some(message.into()))
+        Self {
+            name: StorageFullName::QuotaExceededError.name(),
+            message: message.into(),
+        }
     }
 
     pub(crate) fn of_exception(thrown: &JsValue) -> Self {
@@ -64,7 +93,7 @@ impl HostFailure {
     }
 
     pub(crate) fn is_storage_full(&self) -> bool {
-        self.name == QUOTA_EXCEEDED
+        StorageFullName::of_name(&self.name).is_some()
     }
 
     pub(crate) fn is_contract_violation(&self) -> bool {
@@ -179,7 +208,8 @@ mod tests {
             matches!(
                 &error,
                 SourceError::Host { name, message }
-                    if name == QUOTA_EXCEEDED && message == "no room left"
+                    if *name == StorageFullName::QuotaExceededError.name()
+                        && message == "no room left"
             ),
             "{error:?}"
         );
@@ -189,7 +219,8 @@ mod tests {
     fn a_failure_of_the_page_keeps_its_name_and_message_as_an_io_error() {
         let error = io::Error::from(quota_failure());
 
-        assert_eq!(error.to_string(), "QuotaExceededError: no room left");
+        let name = StorageFullName::QuotaExceededError.name();
+        assert_eq!(error.to_string(), format!("{name}: no room left"));
         assert_eq!(
             error
                 .get_ref()

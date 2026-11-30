@@ -2,23 +2,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
+import { createDomExceptionCheck } from "../browser_errors/dom_exception_check.ts";
 import { failWhenIdle } from "./event_loop.ts";
 import { provideGlobal } from "./globals.ts";
+import { BrowserWebIdlError } from "./web_idl_error.ts";
 
-// The steps and error names follow the File System standard, https://fs.spec.whatwg.org/ (read 2026-11-19).
-const FileSystemRefusal = {
-  NotFound: "NotFoundError",
-  TypeMismatch: "TypeMismatchError",
-  InvalidModification: "InvalidModificationError",
-  NoModificationAllowed: "NoModificationAllowedError",
-  InvalidState: "InvalidStateError",
-  QuotaExceeded: "QuotaExceededError",
+// The steps and error names follow the File System standard, https://fs.spec.whatwg.org/ (read 2026-11-19, the names
+// checked again 2026-11-30).
+export const BrowserFileSystemError = {
+  NotFound: BrowserWebIdlError.NotFound,
+  TypeMismatch: BrowserWebIdlError.TypeMismatch,
+  InvalidModification: BrowserWebIdlError.InvalidModification,
+  NoModificationAllowed: BrowserWebIdlError.NoModificationAllowed,
+  InvalidState: BrowserWebIdlError.InvalidState,
+  QuotaExceeded: BrowserWebIdlError.QuotaExceeded,
 } as const;
-type FileSystemRefusal = (typeof FileSystemRefusal)[keyof typeof FileSystemRefusal];
+export type BrowserFileSystemError = (typeof BrowserFileSystemError)[keyof typeof BrowserFileSystemError];
 
-function refusal(name: FileSystemRefusal, message: string): DOMException {
+function refusal(name: BrowserFileSystemError, message: string): DOMException {
   return new DOMException(message, name);
 }
+
+export const isBrowserFileSystemError = createDomExceptionCheck(BrowserFileSystemError);
 
 const FileLock = {
   WritableStreams: "writable streams",
@@ -87,12 +92,12 @@ class SyncHandleDouble implements FileSystemSyncAccessHandle {
   }
 
   #requireOpen(): void {
-    if (this.#closed) throw refusal(FileSystemRefusal.InvalidState, "The access handle is closed.");
+    if (this.#closed) throw refusal(BrowserFileSystemError.InvalidState, "The access handle is closed.");
   }
 
   #resize(size: number): void {
     if (size - this.#file.bytes.length > this.#files.room()) {
-      throw refusal(FileSystemRefusal.QuotaExceeded, `${this.#file.name} cannot grow to ${String(size)} bytes.`);
+      throw refusal(BrowserFileSystemError.QuotaExceeded, `${this.#file.name} cannot grow to ${String(size)} bytes.`);
     }
     const resized = new Uint8Array(size);
     resized.set(this.#file.bytes.subarray(0, size));
@@ -110,7 +115,7 @@ class WritableFileDouble extends WritableStream<FileSystemWriteChunkType> implem
       if (!(chunk instanceof Uint8Array)) throw new TypeError("The tests write bytes only.");
       if (swapSize + chunk.length > files.room()) {
         const size = String(swapSize + chunk.length);
-        throw refusal(FileSystemRefusal.QuotaExceeded, `The swap file of ${file.name} cannot grow to ${size} bytes.`);
+        throw refusal(BrowserFileSystemError.QuotaExceeded, `The swap file of ${file.name} cannot grow to ${size} bytes.`);
       }
       swap.push(new Uint8Array(chunk));
       swapSize += chunk.length;
@@ -190,7 +195,7 @@ class FileDouble implements FileSystemFileHandle {
 
   lockRefusal(): DOMException | undefined {
     if (this.#held === undefined) return undefined;
-    return refusal(FileSystemRefusal.NoModificationAllowed, `${this.name} is open with ${this.#held.lock}.`);
+    return refusal(BrowserFileSystemError.NoModificationAllowed, `${this.name} is open with ${this.#held.lock}.`);
   }
 
   unlocked(): Promise<void> {
@@ -275,9 +280,9 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
   async removeEntry(name: string, options?: FileSystemRemoveOptions): Promise<void> {
     await this.#files.waitWhileHeld(EntryOperation.RemoveEntry, name);
     const entry = this.#entries.get(name);
-    if (this.#removed || entry === undefined) throw refusal(FileSystemRefusal.NotFound, `${name} does not exist.`);
+    if (this.#removed || entry === undefined) throw refusal(BrowserFileSystemError.NotFound, `${name} does not exist.`);
     if (entry instanceof DirectoryDouble && entry.#entries.size > 0 && options?.recursive !== true) {
-      throw refusal(FileSystemRefusal.InvalidModification, `${name} is a folder with entries.`);
+      throw refusal(BrowserFileSystemError.InvalidModification, `${name} is a folder with entries.`);
     }
     const refused = entry.lockRefusal();
     if (refused !== undefined) throw refused;
@@ -327,7 +332,7 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
   }
 
   #requirePresent(): void {
-    if (this.#removed) throw refusal(FileSystemRefusal.NotFound, `The folder ${this.name} was removed.`);
+    if (this.#removed) throw refusal(BrowserFileSystemError.NotFound, `The folder ${this.name} was removed.`);
   }
 
   #child<E extends EntryDouble>(
@@ -339,12 +344,12 @@ class DirectoryDouble implements FileSystemDirectoryHandle {
     this.#requirePresent();
     const found = this.#entries.get(name);
     if (found === undefined) {
-      if (create !== true) throw refusal(FileSystemRefusal.NotFound, `${name} does not exist.`);
+      if (create !== true) throw refusal(BrowserFileSystemError.NotFound, `${name} does not exist.`);
       const made = make();
       this.#entries.set(name, made);
       return made;
     }
-    if (!(found instanceof kind)) throw refusal(FileSystemRefusal.TypeMismatch, `${name} is a ${found.kind}.`);
+    if (!(found instanceof kind)) throw refusal(BrowserFileSystemError.TypeMismatch, `${name} is a ${found.kind}.`);
     return found;
   }
 

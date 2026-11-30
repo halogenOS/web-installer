@@ -8,6 +8,7 @@ import {
   entryNames,
   provideOriginPrivateFiles,
 } from "../browser_doubles/origin_private_files.ts";
+import { SaveFilePickerError } from "../browser_doubles/save_file_picker.ts";
 import { RELEASE_BUILD } from "../engine_doubles/contract_fixtures.ts";
 import { FileChoice, choosePackageFile } from "./package_file.ts";
 
@@ -37,12 +38,12 @@ test("a save dialog suggests the build name as zip file, and the chosen file is 
 });
 
 test("a save dialog closed without a choice cancels the package", async () => {
-  const dialogWindow = windowWithDialog(() => Promise.reject(new DOMException("The user aborted a request.", "AbortError")));
+  const dialogWindow = windowWithDialog(() => Promise.reject(new DOMException("The user aborted a request.", SaveFilePickerError.Abort)));
   assert.deepEqual(await choosePackageFile(dialogWindow, RELEASE_BUILD), { kind: FileChoice.Cancelled });
 });
 
 test("a save dialog that fails in any other way is a failed dialog", async () => {
-  const dialogWindow = windowWithDialog(() => Promise.reject(new DOMException("The file cannot be chosen.", "SecurityError")));
+  const dialogWindow = windowWithDialog(() => Promise.reject(new DOMException("The file cannot be chosen.", SaveFilePickerError.Security)));
   assert.deepEqual(await choosePackageFile(dialogWindow, RELEASE_BUILD), { kind: FileChoice.DialogFailed });
 });
 

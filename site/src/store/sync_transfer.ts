@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-
-export const QUOTA_EXCEEDED = "QuotaExceededError";
-
-const NOT_READABLE = "NotReadableError";
-
-function isQuotaExceeded(cause: unknown): boolean {
-  return cause instanceof DOMException && cause.name === QUOTA_EXCEEDED;
-}
+import { WebIdlError } from "../browser_errors/web_idl_error.ts";
+import { FileSystemRefusal, isFileSystemRefusal } from "./file_system_refusal.ts";
 
 function writeOnce(handle: FileSystemSyncAccessHandle, bytes: Uint8Array, at: number): number {
   try {
     return handle.write(bytes, { at });
   } catch (cause) {
-    if (isQuotaExceeded(cause)) return 0;
+    if (isFileSystemRefusal(cause, FileSystemRefusal.QuotaExceeded)) return 0;
     throw cause;
   }
 }
@@ -42,7 +36,7 @@ export function readExactly(
     const rest = target.subarray(done);
     const read = handle.read(rest, { at: at + done });
     if (read === 0 || read > rest.length) {
-      throw new DOMException("The file has fewer bytes than were asked for.", NOT_READABLE);
+      throw new DOMException("The file has fewer bytes than were asked for.", WebIdlError.NotReadable);
     }
     done += read;
   }

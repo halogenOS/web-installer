@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ROOMY_QUOTA, entryNames, provideOriginPrivateFiles, writeStoredFile } from "../browser_doubles/origin_private_files.ts";
+import { FileSystemRefusal } from "./file_system_refusal.ts";
 import { UnendedRunRecord } from "./unended_run_record.ts";
 import { WorkerFileHandles } from "./worker_file_handles.ts";
 
@@ -30,7 +31,7 @@ test("a record that fails to open leaves no file behind and fails with the failu
   const files = provideOriginPrivateFiles(context, ROOMY_QUOTA);
   const closed = new WorkerFileHandles();
   await closed.closeAll();
-  await assert.rejects(UnendedRunRecord.open(closed), { name: "InvalidStateError" });
+  await assert.rejects(UnendedRunRecord.open(closed), { name: FileSystemRefusal.InvalidState });
   assert.deepEqual(await entryNames(files.root), []);
 });
 

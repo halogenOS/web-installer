@@ -5,6 +5,8 @@ import { test, type TestContext } from "node:test";
 import { ChunkOperationKind, JobOutcomeKind, JobWorkers, Stage } from "../wasm/contract_constants.ts";
 import type { CpuJob, CpuJobOutcome, Progress } from "../wasm/contract.ts";
 import { CpuReplyKind, CpuTaskKind, readCpuTask, type CpuReply, type CpuTask } from "./cpu_messages.ts";
+import { BrowserFileSystemError } from "../browser_doubles/origin_private_files.ts";
+import { BrowserWebIdlError, isBrowserWebIdlError } from "../browser_doubles/web_idl_error.ts";
 import { ReaderRecordDouble } from "../engine_doubles/reader_record_double.ts";
 import { CpuPorts } from "./cpu_ports.ts";
 
@@ -137,8 +139,8 @@ test("a failed compression rejects its chunk with the name and message sent by t
   const failing = ports.compress(ChunkOperationKind.ReplaceBz, new Uint8Array([1]));
   const next = ports.compress(ChunkOperationKind.ReplaceBz, new Uint8Array([2]));
   await worker.next();
-  worker.reply({ kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is too large." });
-  await assert.rejects(failing, (failure) => failure instanceof Error && failure.name === "RangeError" && failure.message === "The chunk is too large.");
+  worker.reply({ kind: CpuReplyKind.Failed, name: RangeError.name, message: "The chunk is too large." });
+  await assert.rejects(failing, (failure) => failure instanceof Error && failure.name === RangeError.name && failure.message === "The chunk is too large.");
   assert.deepEqual(bytesOf(await worker.next()), new Uint8Array([2]));
   worker.reply(compressed([7]));
   assert.deepEqual(await next, new Uint8Array([7]));
@@ -180,7 +182,7 @@ test("an aborted job that still waits never reaches a worker, and the next task 
   const givenUp = ports.run(JOB, JobWorkers.Any, abort.signal);
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([2]));
   abort.abort();
-  await assert.rejects(givenUp, (failure) => failure instanceof DOMException && failure.name === "AbortError");
+  await assert.rejects(givenUp, (failure) => isBrowserWebIdlError(failure, BrowserWebIdlError.Abort));
   await worker.next();
   worker.reply(compressed([1]));
   await running;
@@ -199,7 +201,7 @@ test("an aborted running job rejects at once, its reports stop, and its worker t
   const next = ports.compress(ChunkOperationKind.Replace, new Uint8Array([2]));
   await worker.next();
   abort.abort();
-  await assert.rejects(givenUp, (failure) => failure instanceof DOMException && failure.name === "AbortError");
+  await assert.rejects(givenUp, (failure) => isBrowserWebIdlError(failure, BrowserWebIdlError.Abort));
   worker.reply({ kind: CpuReplyKind.Report, progress: { stage: Stage.ReadingStockFiles, partition: "vendor", done: 3, total: 6 } });
   worker.reply(jobDone(0));
   assert.deepEqual(bytesOf(await worker.next()), new Uint8Array([2]));
@@ -277,8 +279,8 @@ test("a reader job whose reader cannot be recorded fails with the refusal, and t
   const { ports, workers, record } = cpuChannels(context, 1);
   const [worker] = workers;
   assert.ok(worker !== undefined);
-  record.refusal = new DOMException("The storage is full.", "QuotaExceededError");
-  await assert.rejects(readerJob(ports), (failure) => failure instanceof Error && failure.name === "QuotaExceededError");
+  record.refusal = new DOMException("The storage is full.", BrowserFileSystemError.QuotaExceeded);
+  await assert.rejects(readerJob(ports), (failure) => failure instanceof Error && failure.name === BrowserFileSystemError.QuotaExceeded);
   record.refusal = undefined;
   const read = readerJob(ports);
   await worker.next();

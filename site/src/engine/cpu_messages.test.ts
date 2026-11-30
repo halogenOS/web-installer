@@ -44,7 +44,7 @@ test("a reply of a processor worker is read with the fields of its kind", () => 
       readBytes: 0,
       heldMemory: 0,
     },
-    { kind: CpuReplyKind.Failed, name: "RangeError", message: "The chunk is too large." },
+    { kind: CpuReplyKind.Failed, name: RangeError.name, message: "The chunk is too large." },
     { kind: CpuReplyKind.MemoryRefused },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, partition: "vendor", done: 1, total: 4 } },
   ];
@@ -61,7 +61,7 @@ test("a reply without the fields of its kind is not read", () => {
     { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null } },
     { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null }, readBytes: 1.5, heldMemory: 0 },
     { kind: CpuReplyKind.JobDone, reply: { kind: JobOutcomeKind.Done, reply: null }, readBytes: 0 },
-    { kind: CpuReplyKind.Failed, name: "RangeError" },
+    { kind: CpuReplyKind.Failed, name: RangeError.name },
     { kind: CpuReplyKind.Report, progress: { stage: Stage.Building, done: 1, total: 4 } },
     { kind: "half_done", bytes: new Uint8Array([9]) },
     "compressed",

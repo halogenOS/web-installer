@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { channelDeliveringAtOnce } from "../browser_doubles/message_channels.ts";
-import { ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { BrowserFileSystemError, ROOMY_QUOTA, provideOriginPrivateFiles } from "../browser_doubles/origin_private_files.ts";
+import { FileSystemRefusal } from "./file_system_refusal.ts";
 import { InstallStore } from "./install_store.ts";
 import { UnreadableMessageError } from "../engine/messages.ts";
 import { StoredFileCallError, StoredFileClient } from "./stored_file_client.ts";
@@ -59,10 +60,10 @@ test("a refused request throws with the name and message of the refusal, whether
   provideOriginPrivateFiles(context, 4);
   const { store, files } = servedStore();
   await files.create("boot.img", 4);
-  assert.throws(() => files.size("dtbo.img"), failureNamed("Error", /no stored file dtbo.img/));
+  assert.throws(() => files.size("dtbo.img"), failureNamed(Error.name, /no stored file dtbo.img/));
   assert.throws(
     () => files.write("boot.img", 2, new Uint8Array(200)),
-    failureNamed("QuotaExceededError", /boot.img/),
+    failureNamed(FileSystemRefusal.QuotaExceeded, /boot.img/),
   );
   assert.deepEqual(store.file("boot.img").read(0, 4), new Uint8Array(4));
 });
@@ -86,7 +87,7 @@ test("a refused write whose reason does not fit the exchange runs once, and the 
     },
   });
   await files.create("boot.img", 4);
-  assert.throws(() => files.write("boot.img", 3, new Uint8Array(2)), failureNamed("QuotaExceededError", /boot.img/));
+  assert.throws(() => files.write("boot.img", 3, new Uint8Array(2)), failureNamed(FileSystemRefusal.QuotaExceeded, /boot.img/));
   assert.deepEqual(asked, ["call", StoredFileRequestKind.Write, StoredFileRequestKind.RefusalText]);
 });
 
@@ -119,7 +120,7 @@ test("a sealed file reads as the bytes stored before, and a removed file is gone
   assert.deepEqual(await files.keep(["vendor.store"]), [{ name: "vendor.store", size: 3 }]);
   await files.remove("vendor.store");
   assert.deepEqual(await files.keep(["vendor.store"]), []);
-  await assert.rejects(files.remove("vendor.store"), { name: "NotFoundError" });
+  await assert.rejects(files.remove("vendor.store"), { name: BrowserFileSystemError.NotFound });
 });
 
 test("a list names every stored file with its size, sealed or still open", async (context) => {
@@ -137,7 +138,7 @@ test("a call the worker refuses rejects as a failed call named after the refusal
   const { files } = servedStore();
   await assert.rejects(
     files.remove("vendor.store"),
-    (failure) => failure instanceof StoredFileCallError && failure.name === "NotFoundError",
+    (failure) => failure instanceof StoredFileCallError && failure.name === BrowserFileSystemError.NotFound,
   );
 });
 

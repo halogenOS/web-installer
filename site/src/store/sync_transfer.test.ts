@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { BrowserFileSystemError } from "../browser_doubles/origin_private_files.ts";
+import { WebIdlError, isWebIdlError } from "../browser_errors/web_idl_error.ts";
 import { readExactly, writeUntilRefused } from "./sync_transfer.ts";
 
 // An access handle may move fewer bytes than asked for in one call, so this handle moves at most `piece` bytes per
@@ -27,7 +29,7 @@ class PieceHandle implements FileSystemSyncAccessHandle {
     if (this.#failure !== undefined) throw this.#failure;
     const at = options?.at ?? 0;
     const count = Math.min(buffer.length, this.#piece);
-    if (at + count > this.#room) throw new DOMException("The storage is full.", "QuotaExceededError");
+    if (at + count > this.#room) throw new DOMException("The storage is full.", BrowserFileSystemError.QuotaExceeded);
     if (at + count > this.bytes.length) {
       const grown = new Uint8Array(at + count);
       grown.set(this.bytes);
@@ -71,7 +73,7 @@ test("a write that the storage refuses as full returns the bytes stored before t
 
 test("a write fails with any refusal other than a full storage", () => {
   const handle = new PieceHandle(new Uint8Array(0), 2);
-  const closed = new DOMException("The access handle is closed.", "InvalidStateError");
+  const closed = new DOMException("The access handle is closed.", BrowserFileSystemError.InvalidState);
   handle.failWith(closed);
   assert.throws(() => writeUntilRefused(handle, new Uint8Array([1]), 0), closed);
 });
@@ -87,6 +89,6 @@ test("a read fails as not readable when the file ends before the target is full"
   const handle = new PieceHandle(new Uint8Array([9, 8, 7]), 2);
   assert.throws(
     () => readExactly(handle, new Uint8Array(4), 0),
-    (failure) => failure instanceof DOMException && failure.name === "NotReadableError",
+    (failure) => isWebIdlError(failure, WebIdlError.NotReadable),
   );
 });

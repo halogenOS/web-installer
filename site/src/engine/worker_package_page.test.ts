@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  BrowserFileSystemError,
   OriginPrivateFiles,
   ROOMY_QUOTA,
   fileUnlocked,
+  isBrowserFileSystemError,
   readStoredFile,
   writeStoredFile,
 } from "../browser_doubles/origin_private_files.ts";
@@ -63,7 +65,7 @@ test("a package larger than the room left in storage fails to write and releases
   await page.writePackage(new Uint8Array([1, 2]));
   await assert.rejects(
     page.writePackage(new Uint8Array([3])),
-    (failure) => failure instanceof DOMException && failure.name === "QuotaExceededError",
+    (failure) => isBrowserFileSystemError(failure, BrowserFileSystemError.QuotaExceeded),
   );
   assert.deepEqual(await readStoredFile(folder, "package.zip"), STORED);
   await fileUnlocked(file);

@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: The halogenOS Project
 // SPDX-License-Identifier: GPL-3.0-only
+import { FileSystemRefusal } from "./file_system_refusal.ts";
 import { holdStoredFileHandles, type ReleaseLock } from "./stored_file_locks.ts";
 
-const INVALID_STATE = "InvalidStateError";
-
 function workerClosedItsFiles(): DOMException {
-  return new DOMException("The worker closed its stored files before it ended.", INVALID_STATE);
+  return new DOMException("The worker closed its stored files before it ended.", FileSystemRefusal.InvalidState);
 }
 
 // Chromium releases the access handles of a terminated worker only some time after its Web Locks, and refuses to
