@@ -19,6 +19,7 @@ import SendZip from "./screens/SendZip.vue";
 import SideloadDone from "./screens/SideloadDone.vue";
 import WriteImages from "./screens/WriteImages.vue";
 import { formatMegabytes, formatPercent, formatShare } from "./ui/amounts.ts";
+import DeployedCommit from "./ui/DeployedCommit.vue";
 import PageBackdrop from "./ui/PageBackdrop.vue";
 import StepRail from "./ui/StepRail.vue";
 import PrivacyPolicy from "./ui/PrivacyPolicy.vue";
@@ -84,6 +85,7 @@ onBeforeUnmount(flow.endSession);
 <template>
   <div
     class="relative isolate grid min-h-dvh grid-cols-[1rem_minmax(0,1fr)_1rem] grid-rows-[auto_auto_1fr]
+           [--page-inset-x:clamp(1rem,3vw,2.5rem)] [--page-inset-y:clamp(0.85rem,2.2svh,2.2rem)]
            [--panel-pad:clamp(1.5rem,1rem+2vw,2.75rem)] [--panel-top:clamp(0rem,1vh,0.75rem)]
            rail:h-dvh rail:grid-cols-[minmax(1rem,1fr)_minmax(0,44rem)_minmax(1rem,1fr)]
            rail:grid-rows-[auto_minmax(0,1fr)]"
@@ -92,7 +94,7 @@ onBeforeUnmount(flow.endSession);
 
     <header
       class="col-span-full flex min-h-(--field-clearance) flex-wrap items-start justify-between gap-x-4 gap-y-1
-             px-[clamp(1rem,3vw,2.5rem)] pt-[clamp(0.85rem,2.2svh,2.2rem)] pb-3"
+             px-(--page-inset-x) pt-(--page-inset-y) pb-3"
     >
       <p class="flex min-h-11 shrink-0 items-center gap-[0.7rem] text-wedge-ink">
         <img
@@ -222,6 +224,7 @@ onBeforeUnmount(flow.endSession);
       </div>
     </main>
 
+    <DeployedCommit class="absolute bottom-(--page-inset-y) left-(--page-inset-x)" />
     <p class="sr-only" aria-live="polite">{{ activity }}</p>
     <PrivacyPolicy />
   </div>

@@ -112,6 +112,7 @@
           web-installer = mkSiteBuild pkgs {
             pname = "web-installer";
             script = "build";
+            env.DEPLOYED_COMMIT = self.shortRev or self.dirtyShortRev or "";
             nativeBuildInputs = [ pkgs.makeWrapper ];
             installPhase = ''
               runHook preInstall
