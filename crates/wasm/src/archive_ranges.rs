@@ -4,13 +4,11 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Duration;
 
-use byte_io::{ByteSource, SourceCursor, clamp_len};
+use byte_io::{ByteSource, READ_PIECE_LEN, SourceCursor, clamp_len, to_len};
 use futures_util::future::try_join_all;
-use image_archive::{DecoderStart, ForwardWalk, ImageArchive, ImageRanges, PieceLen, WalkedStarts};
+use image_archive::{DecoderStart, ForwardWalk, ImageArchive, ImageRanges, WalkedStarts};
 use release::{PartitionName, SourceIndex};
-use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::arrived_bytes::ArrivedBytes;
 use crate::cpu_job::{CpuWork, JobFile, run_on_cpu};
@@ -29,14 +27,6 @@ use crate::stored_parts::{
     ranges_in_parts, report_arrival, report_checked, walk_part_bytes,
 };
 use crate::stored_reads::{MissedBytes, read_in_rounds};
-
-const MILLISECONDS_PER_SECOND: f64 = 1000.0;
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = performance, js_name = now)]
-    fn monotonic_milliseconds() -> f64;
-}
 
 pub(crate) async fn open_image_archive(
     storage: &Storage,
@@ -216,15 +206,11 @@ async fn decode_from_ranges<D: ImageDecode>(
             let block = search.range();
             let download = block_download(block.end - block.start, BlockEdge::End);
             let arrived = report_arrival(storage, download);
-            let mut piece_len = PieceLen::default();
+            let mut piece_end = block.end;
             loop {
-                let range = search.next_piece(piece_len.get())?;
-                let started = monotonic_milliseconds();
+                let range = search.next_piece(piece_len(&archive.parts, block.start..piece_end))?;
+                piece_end = range.start;
                 fetch_range(storage, &archive.parts, range.clone(), None, &arrived).await?;
-                piece_len.follow_speed(
-                    downloaded_bytes(&archive.parts, &range),
-                    elapsed_since(started),
-                );
                 for start in search.read_piece(read_range(&archive.parts, &range)?) {
                     if let ResetDecode::Decoded(decoded) = decode.decode_from_reset(start).await? {
                         report_checked(storage, download, &arrived);
@@ -276,23 +262,28 @@ fn read_range(parts: &[StockPart], range: &Range<u64>) -> Result<Vec<u8>, Releas
     Ok(bytes)
 }
 
-fn downloaded_bytes(parts: &[StockPart], range: &Range<u64>) -> u64 {
-    ranges_in_parts(parts, range)
-        .filter(|(part, _)| matches!(part, StockPart::Ranged(_)))
-        .map(|(_, in_part)| in_part.end - in_part.start)
-        .sum()
-}
-
-fn elapsed_since(start: f64) -> Duration {
-    let seconds = (monotonic_milliseconds() - start) / MILLISECONDS_PER_SECOND;
-    Duration::try_from_secs_f64(seconds).unwrap_or_default()
+/// The length of the piece of the reset search that ends with the bytes `unread`, which the search
+/// has yet to read: the claim length of the part that holds the last of them, or one read of a
+/// picked part, whose bytes take no transfer. Without bytes left, nothing is read.
+fn piece_len(parts: &[StockPart], unread: Range<u64>) -> u64 {
+    ranges_in_parts(parts, &unread)
+        .last()
+        .map_or(0, |(part, _)| match part {
+            StockPart::Ranged(download) => download.claim_len.get().get(),
+            StockPart::Picked { .. } => to_len(READ_PIECE_LEN.get()),
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use byte_io::MemorySource;
     use futures_util::FutureExt;
+    use wasm_bindgen::JsValue;
 
     use super::*;
+    use crate::claim_len::ClaimLen;
     use crate::filled_ranges::StoredLayout;
     use crate::stock_part_doubles::{
         archive_bytes, fill_as_downloaded, filled_ranges, ranged_part,
@@ -315,5 +306,51 @@ mod tests {
 
         assert!(opened.is_ok());
         assert_ne!(fills, 0);
+    }
+
+    const PART_LEN: u64 = 1000;
+
+    fn part_bytes() -> Rc<dyn ByteSource> {
+        Rc::new(MemorySource::new(vec![0; clamp_len(PART_LEN, usize::MAX)]))
+    }
+
+    fn claim_len(part: &StockPart) -> &ClaimLen {
+        let StockPart::Ranged(download) = part else {
+            panic!("only a ranged part claims");
+        };
+        &download.claim_len
+    }
+
+    #[test]
+    fn a_piece_of_the_reset_search_takes_the_claim_length_of_the_part_that_holds_its_last_byte() {
+        let parts = [
+            ranged_part(part_bytes(), StoredLayout::AtPartOffsets),
+            ranged_part(part_bytes(), StoredLayout::AtPartOffsets),
+        ];
+        claim_len(&parts[1]).follow(1 << 20, Duration::from_secs(1));
+        let (first, second) = (claim_len(&parts[0]).get(), claim_len(&parts[1]).get());
+        assert_ne!(first, second);
+
+        assert_eq!(piece_len(&parts, 0..PART_LEN + 1), second.get());
+        assert_eq!(piece_len(&parts, 0..PART_LEN), first.get());
+    }
+
+    #[test]
+    fn a_piece_of_the_reset_search_that_ends_in_a_picked_part_is_one_read() {
+        let parts = [
+            ranged_part(part_bytes(), StoredLayout::AtPartOffsets),
+            StockPart::Picked {
+                bytes: part_bytes(),
+                file: JobFile::File {
+                    name: "firmware.7z.002".to_owned(),
+                    file: JsValue::NULL,
+                },
+            },
+        ];
+
+        assert_eq!(
+            piece_len(&parts, 0..PART_LEN + 1),
+            to_len(READ_PIECE_LEN.get())
+        );
     }
 }
