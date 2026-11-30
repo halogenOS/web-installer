@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { PARTIAL_CONTENT } from "./byte_range.ts";
+import { PARTIAL_CONTENT, lastByteOf, rangeHeader, readContentRange, type ByteRange } from "./byte_range.ts";
 import { AttemptLoad, type AttemptScheduler } from "./request_scheduler.ts";
-import type { FinalFailure, PauseBeforeRetry, TransferFailure, TransferResult } from "../wasm/contract.ts";
+import type {
+  AttemptArrival,
+  FinalFailure,
+  PauseBeforeRetry,
+  TransferFailure,
+  TransferResult,
+} from "../wasm/contract.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 
 export interface RemotePorts {
@@ -9,6 +15,7 @@ export interface RemotePorts {
   pauseBeforeRetry: PauseBeforeRetry;
   wait: (milliseconds: number) => Promise<void>;
   scheduler: AttemptScheduler;
+  now: () => number;
 }
 
 export type ReportRetry = (failedAttempts: number) => void;
@@ -17,6 +24,21 @@ export interface BodySink<T> {
   begin(response: Response): void;
   chunk(bytes: Uint8Array<ArrayBuffer>): boolean;
   end(): Promise<T>;
+}
+
+export interface RangeSink<T> {
+  chunk(bytes: Uint8Array<ArrayBuffer>): boolean;
+  // Read when a body ends: a body that ends before the sink holds the whole range is a lost connection.
+  holdsWholeRange(): boolean;
+  end(lastAttempt: AttemptArrival): Promise<T>;
+}
+
+export interface RangeTransfer<T> {
+  href: string;
+  // Read before every attempt, so that a retry asks only for the bytes the sink still lacks.
+  range: () => ByteRange;
+  sink: RangeSink<T>;
+  reportRetry: ReportRetry;
 }
 
 export interface RemoteTransfer<T> {
@@ -65,8 +87,12 @@ async function requestFile(send: SendRequest): Promise<Response | TransferFailur
   return requestAgainAfterProbe(send);
 }
 
-async function failureOfStatus(response: Response): Promise<TransferFailure> {
+async function cancelBody(response: Response): Promise<void> {
   if (response.body !== null) await catchNetworkFailure(response.body.cancel(), undefined);
+}
+
+async function failureOfStatus(response: Response): Promise<TransferFailure> {
+  await cancelBody(response);
   return {
     kind: TransferFailureKind.Status,
     status: response.status,
@@ -77,6 +103,7 @@ async function failureOfStatus(response: Response): Promise<TransferFailure> {
 async function receiveBody<T>(
   response: Response,
   sink: BodySink<T>,
+  bodyIsWhole: () => boolean,
 ): Promise<Received<T> | TransferFailure> {
   const reader = (response.body ?? new Blob().stream()).getReader();
   let bodyEnded = false;
@@ -86,12 +113,13 @@ async function receiveBody<T>(
       const next = await catchNetworkFailure(reader.read(), LOST_CONNECTION);
       bodyEnded = "kind" in next || next.done;
       if ("kind" in next) return next;
+      if (next.done && !bodyIsWhole()) return LOST_CONNECTION;
       if (next.done || !sink.chunk(next.value)) {
         return { kind: TransferEnd.Received, value: await sink.end() };
       }
     }
   } finally {
-    if (!bodyEnded) await reader.cancel();
+    if (!bodyEnded) await catchNetworkFailure(reader.cancel(), undefined);
   }
 }
 
@@ -127,6 +155,8 @@ function loadOf<T>(tried: TriedAttempt<T>): AttemptLoad {
       return AttemptLoad.RequestFailed;
     case TransferFailureKind.CrossOriginRefused:
       return AttemptLoad.ReachedHost;
+    case TransferFailureKind.WrongRange:
+      return AttemptLoad.Delivered;
   }
 }
 
@@ -172,33 +202,81 @@ async function sendWithRetries<T>(
   }
 }
 
-function fetchBodyWithRetries<T>(
+export function fetchWithRetries<T>(
   transfer: RemoteTransfer<T>,
   ports: RemotePorts,
-  hasBody: (response: Response) => boolean,
 ): Promise<TransferResult<T>> {
   return sendWithRetries(
     transfer.href,
     (init) => ports.request(transfer.href, { ...init, ...ANONYMOUS, headers: transfer.headers() }),
     async (response) =>
-      hasBody(response) ? receiveBody(response, transfer.sink) : failureOfStatus(response),
+      response.ok ? receiveBody(response, transfer.sink, () => true) : failureOfStatus(response),
     transfer.reportRetry,
     ports,
   );
 }
 
-export function fetchWithRetries<T>(
-  transfer: RemoteTransfer<T>,
-  ports: RemotePorts,
-): Promise<TransferResult<T>> {
-  return fetchBodyWithRetries(transfer, ports, (response) => response.ok);
+// A host read across origins hides Content-Range unless it exposes the header, so a reply without it tells nothing.
+function wrongRangeOf(response: Response, asked: ByteRange): TransferFailure | undefined {
+  const contentRange = response.headers.get("content-range");
+  if (contentRange === null) return undefined;
+  const answered = readContentRange(contentRange);
+  if (answered?.offset === asked.offset && lastByteOf(answered) <= lastByteOf(asked)) return undefined;
+  return {
+    kind: TransferFailureKind.WrongRange,
+    firstByte: asked.offset,
+    lastByte: lastByteOf(asked),
+    contentRange,
+  };
 }
 
+async function receiveRange<T>(
+  response: Response,
+  asked: ByteRange,
+  sink: BodySink<T>,
+  bodyIsWhole: () => boolean,
+): Promise<Received<T> | TransferFailure> {
+  if (response.status !== PARTIAL_CONTENT) return failureOfStatus(response);
+  const wrongRange = wrongRangeOf(response, asked);
+  if (wrongRange === undefined) return receiveBody(response, sink, bodyIsWhole);
+  await cancelBody(response);
+  return wrongRange;
+}
+
+// The sink ends with the bytes of the attempt that completed the range and the time from their first byte, so that
+// the wait for a request and the attempts before take no part in the speed measured from them.
 export function fetchRangeWithRetries<T>(
-  transfer: RemoteTransfer<T>,
+  transfer: RangeTransfer<T>,
   ports: RemotePorts,
 ): Promise<TransferResult<T>> {
-  return fetchBodyWithRetries(transfer, ports, (response) => response.status === PARTIAL_CONTENT);
+  let asked = transfer.range();
+  let firstByteAt: number | undefined;
+  let received = 0;
+  const sink: BodySink<T> = {
+    begin: () => {
+      firstByteAt = undefined;
+      received = 0;
+    },
+    chunk: (bytes) => {
+      firstByteAt ??= ports.now();
+      received += bytes.length;
+      return transfer.sink.chunk(bytes);
+    },
+    end: () => {
+      const endedAt = ports.now();
+      return transfer.sink.end({ bytes: received, milliseconds: endedAt - (firstByteAt ?? endedAt) });
+    },
+  };
+  return sendWithRetries(
+    transfer.href,
+    (init) => {
+      asked = transfer.range();
+      return ports.request(transfer.href, { ...init, ...ANONYMOUS, headers: { Range: rangeHeader(asked) } });
+    },
+    (response) => receiveRange(response, asked, sink, () => transfer.sink.holdsWholeRange()),
+    transfer.reportRetry,
+    ports,
+  );
 }
 
 export interface StatusRequest {

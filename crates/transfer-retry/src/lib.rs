@@ -36,6 +36,18 @@ pub enum TransferFailure {
         status: u16,
         retry_after: Option<String>,
     },
+    WrongRange(Box<WrongRangeAnswer>),
+}
+
+/// The answer of a host to a request for the bytes from `first_byte` to `last_byte`, which sent
+/// other bytes, those that its `Content-Range` header `content_range` names.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[cfg_attr(feature = "tsify", derive(tsify::Tsify))]
+#[serde(rename_all = "camelCase")]
+pub struct WrongRangeAnswer {
+    pub first_byte: u64,
+    pub last_byte: u64,
+    pub content_range: String,
 }
 
 #[cfg(feature = "tsify")]
@@ -49,6 +61,17 @@ impl fmt::Display for TransferFailure {
             Self::Status { status, .. } => write!(f, "the host returned status {status}"),
             Self::CrossOriginRefused => f.write_str("the host does not let this page read it"),
             Self::Connection => f.write_str("the connection failed"),
+            Self::WrongRange(answer) => {
+                let WrongRangeAnswer {
+                    first_byte,
+                    last_byte,
+                    content_range,
+                } = answer.as_ref();
+                write!(
+                    f,
+                    "the host answered the bytes {first_byte}-{last_byte} with \"{content_range}\""
+                )
+            }
         }
     }
 }
@@ -103,7 +126,9 @@ pub fn pause_before_retry(failure: &TransferFailure, attempt: u32) -> Option<Pau
                     Pause::Exactly(Duration::from_secs(seconds))
                 }),
         ),
-        TransferFailure::CrossOriginRefused | TransferFailure::Status { .. } => None,
+        TransferFailure::CrossOriginRefused
+        | TransferFailure::Status { .. }
+        | TransferFailure::WrongRange(_) => None,
     }
 }
 

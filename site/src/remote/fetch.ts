@@ -6,12 +6,12 @@ import {
   fetchRangeWithRetries,
   fetchWithRetries,
   requestStatusWithRetries,
-  type BodySink,
+  type RangeSink,
   type RemotePorts,
   type RemoteTransfer,
   type ReportRetry,
 } from "./transfer.ts";
-import type { AttemptScheduler } from "./request_scheduler.ts";
+import { monotonicMilliseconds, type AttemptScheduler } from "./request_scheduler.ts";
 
 function waitFor(milliseconds: number): Promise<void> {
   return new Promise((resolve) => {
@@ -25,6 +25,7 @@ function networkPorts(pauseBeforeRetry: PauseBeforeRetry, scheduler: AttemptSche
     pauseBeforeRetry,
     wait: waitFor,
     scheduler,
+    now: monotonicMilliseconds,
   };
 }
 
@@ -42,14 +43,14 @@ export function fetchRemote<T>(
 
 export function fetchRemoteRange<T>(
   href: string,
-  range: ByteRange,
-  sink: BodySink<T>,
+  missingRange: () => ByteRange,
+  sink: RangeSink<T>,
   reportRetry: ReportRetry,
   pauseBeforeRetry: PauseBeforeRetry,
   scheduler: AttemptScheduler,
 ): Promise<TransferResult<T>> {
   return fetchRangeWithRetries(
-    { href, headers: () => ({ Range: rangeHeader(range) }), sink, reportRetry },
+    { href, range: missingRange, sink, reportRetry },
     networkPorts(pauseBeforeRetry, scheduler),
   );
 }

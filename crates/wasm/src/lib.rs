@@ -22,6 +22,7 @@ mod build_step;
 mod built_images;
 mod carrier;
 mod chunk_compression;
+mod claim_len;
 mod claim_record;
 mod cpu_job;
 mod cpu_job_run;

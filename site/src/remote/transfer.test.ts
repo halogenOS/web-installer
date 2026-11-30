@@ -13,7 +13,8 @@ import {
   type Reply,
   type SentRequest,
 } from "../browser_doubles/web_requests.ts";
-import type { PauseBeforeRetry, TransferFailure } from "../wasm/contract.ts";
+import type { AttemptArrival, PauseBeforeRetry, TransferFailure } from "../wasm/contract.ts";
+import type { ByteRange } from "./byte_range.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 import { AttemptLoad, RequestScheduler, type AttemptScheduler, type ScheduledWork } from "./request_scheduler.ts";
 import {
@@ -21,6 +22,7 @@ import {
   fetchWithRetries,
   requestStatusWithRetries,
   type BodySink,
+  type RangeSink,
   type RemotePorts,
 } from "./transfer.ts";
 
@@ -52,6 +54,7 @@ function network(reply: Reply, pauses: Partial<Record<TransferFailure["kind"], n
         waits.push(milliseconds);
       },
       scheduler: new RequestScheduler(() => 0),
+      now: () => 0,
     },
     sent,
     waits,
@@ -81,6 +84,36 @@ function collectBody(wanted = Infinity): CollectedBody {
     },
     begun: () => begun,
   };
+}
+
+interface CollectedRange {
+  sink: RangeSink<number[]>;
+  missingRange: () => ByteRange;
+  lastAttempt: () => AttemptArrival | undefined;
+}
+
+function collectRange({ offset, length }: ByteRange): CollectedRange {
+  const bytes: number[] = [];
+  let lastAttempt: AttemptArrival | undefined;
+  return {
+    sink: {
+      chunk: (chunk) => {
+        bytes.push(...chunk);
+        return bytes.length < length;
+      },
+      holdsWholeRange: () => bytes.length === length,
+      end: async (attempt) => {
+        lastAttempt = attempt;
+        return bytes;
+      },
+    },
+    missingRange: () => ({ offset: offset + bytes.length, length: length - bytes.length }),
+    lastAttempt: () => lastAttempt,
+  };
+}
+
+function partialAnswer(bytes: Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}): Reply {
+  return () => new Response(bytes, { status: HttpStatus.PartialContent, headers });
 }
 
 function recordLoads(scheduler: AttemptScheduler, loads: AttemptLoad[]): AttemptScheduler {
@@ -162,21 +195,82 @@ test("a status without a pause from the engine ends the transfer with the status
   });
 });
 
-test("a range transfer takes only a partial answer, and a whole file sent for a range is a status failure", async () => {
-  const range = (): Record<string, string> => ({ Range: "bytes=2-4" });
+test("a range transfer asks for its range, takes only a partial answer, and a whole file sent for a range is a status failure", async () => {
+  const range = { offset: 2, length: 3 };
+  const served = network(servedFile(FILE), {});
   const partial = await fetchRangeWithRetries(
-    { href: FILE_HREF, headers: range, sink: collectBody().sink, reportRetry: () => undefined },
-    network(servedFile(FILE), {}).ports,
+    { href: FILE_HREF, range: () => range, sink: collectRange(range).sink, reportRetry: () => undefined },
+    served.ports,
   );
   const whole = await fetchRangeWithRetries(
-    { href: FILE_HREF, headers: range, sink: collectBody().sink, reportRetry: () => undefined },
+    { href: FILE_HREF, range: () => range, sink: collectRange(range).sink, reportRetry: () => undefined },
     network(statusReply(HttpStatus.Ok), {}).ports,
   );
   assert.deepEqual(partial, { kind: TransferEnd.Received, value: [3, 4, 5] });
+  assert.deepEqual(
+    served.sent.map(({ headers }) => headers.get("range")),
+    ["bytes=2-4"],
+  );
   assert.deepEqual(whole, {
     kind: TransferEnd.Failed,
     failure: { kind: TransferFailureKind.Status, status: HttpStatus.Ok, retryAfter: undefined },
   });
+});
+
+test("a partial body that ends before the whole range is a lost connection, and the retry asks only for the rest", async () => {
+  const { ports, sent, failures } = network(replyInTurn(partialAnswer(FILE.slice(0, 2)), servedFile(FILE)), {
+    [TransferFailureKind.Connection]: 0,
+  });
+  const range = collectRange({ offset: 0, length: 4 });
+  const result = await fetchRangeWithRetries(
+    { href: FILE_HREF, range: range.missingRange, sink: range.sink, reportRetry: () => undefined },
+    ports,
+  );
+  assert.deepEqual(result, { kind: TransferEnd.Received, value: [1, 2, 3, 4] });
+  assert.deepEqual(failures, [{ kind: TransferFailureKind.Connection }]);
+  assert.deepEqual(
+    sent.map(({ headers }) => headers.get("range")),
+    ["bytes=0-3", "bytes=2-3"],
+  );
+});
+
+test("a partial answer whose Content-Range names other bytes fails as a wrong range", async () => {
+  const { ports } = network(partialAnswer(FILE.slice(4, 7), { "content-range": "bytes 4-6/8" }), {});
+  const range = collectRange({ offset: 2, length: 3 });
+  const result = await fetchRangeWithRetries(
+    { href: FILE_HREF, range: range.missingRange, sink: range.sink, reportRetry: () => undefined },
+    ports,
+  );
+  assert.deepEqual(result, {
+    kind: TransferEnd.Failed,
+    failure: { kind: TransferFailureKind.WrongRange, firstByte: 2, lastByte: 4, contentRange: "bytes 4-6/8" },
+  });
+});
+
+// Known limitation: a host read across origins hides Content-Range unless it exposes the header, so the bytes of an
+// answer without it cannot be checked.
+test("a partial answer without Content-Range is taken as the range asked for", async () => {
+  const { ports } = network(partialAnswer(FILE.slice(2, 5)), {});
+  const range = collectRange({ offset: 2, length: 3 });
+  const result = await fetchRangeWithRetries(
+    { href: FILE_HREF, range: range.missingRange, sink: range.sink, reportRetry: () => undefined },
+    ports,
+  );
+  assert.deepEqual(result, { kind: TransferEnd.Received, value: [3, 4, 5] });
+});
+
+test("a range ends with the bytes of the attempt that completed it and their time from its first byte", async () => {
+  const { ports } = network(
+    replyInTurn(bodyBrokenAfter(FILE.slice(0, 1), HttpStatus.PartialContent), servedFile(FILE)),
+    { [TransferFailureKind.Connection]: 0 },
+  );
+  let clock = 0;
+  const range = collectRange({ offset: 0, length: 4 });
+  await fetchRangeWithRetries(
+    { href: FILE_HREF, range: range.missingRange, sink: range.sink, reportRetry: () => undefined },
+    { ...ports, now: () => (clock += 100) },
+  );
+  assert.deepEqual(range.lastAttempt(), { bytes: 3, milliseconds: 100 });
 });
 
 test("a sink that has all it needs ends the transfer and cancels the rest of the body", async () => {

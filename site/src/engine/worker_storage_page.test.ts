@@ -13,7 +13,13 @@ import {
   type Reply,
   type SentRequest,
 } from "../browser_doubles/web_requests.ts";
-import type { FileDigest, PauseBeforeRetry, RangeArrival } from "../wasm/contract.ts";
+import type {
+  FileDigest,
+  PauseBeforeRetry,
+  RangeArrival,
+  StoredRange,
+  TransferResult,
+} from "../wasm/contract.ts";
 import { TransferEnd, TransferFailureKind } from "../wasm/contract_constants.ts";
 import { ReaderRecordDouble } from "../engine_doubles/reader_record_double.ts";
 import { servedStoredFiles } from "../engine_doubles/served_stored_files.ts";
@@ -44,22 +50,18 @@ class DigestDouble implements FileDigest {
   }
 }
 
-// The engine wants `wanted` bytes of a range and takes no byte past them.
+// The engine takes every byte of its claim of `claimLen` bytes and no byte past it.
 class ArrivalDouble implements RangeArrival {
-  readonly #wanted: number;
+  readonly #claimLen: number;
   #taken = 0;
   frees = 0;
 
-  constructor(wanted: number) {
-    this.#wanted = wanted;
-  }
-
-  restart(): void {
-    this.#taken = 0;
+  constructor(claimLen: number) {
+    this.#claimLen = claimLen;
   }
 
   take(piece: Uint8Array): number {
-    const taken = Math.min(piece.length, this.#wanted - this.#taken);
+    const taken = Math.min(piece.length, this.#claimLen - this.#taken);
     this.#taken += taken;
     return taken;
   }
@@ -229,33 +231,45 @@ test("a failed download frees the digest and returns the failure", async (contex
   assert.equal(digest.frees, 1);
 });
 
-test("a range download asks for its range and stores the bytes the engine takes from their place", async (context) => {
+function storedBytesOf(result: TransferResult<StoredRange>): number | undefined {
+  return result.kind === TransferEnd.Received ? result.value.stored : undefined;
+}
+
+test("a range download asks for its range and stores its bytes from their place", async (context) => {
   const { page, sent } = pageOnHost(context, servedFile(IMAGE));
-  const arrival = new ArrivalDouble(3);
+  const arrival = new ArrivalDouble(4);
   await page.createFile("stock.7z", 6);
   const target = { name: "stock.7z", offset: 2, length: 4, storedAt: 1 };
-  assert.deepEqual(await page.downloadRange(IMAGE_HREF, target, arrival), {
-    kind: TransferEnd.Received,
-    value: 3,
-  });
+  assert.equal(storedBytesOf(await page.downloadRange(IMAGE_HREF, target, arrival)), 4);
   assert.deepEqual(
     sent.map(({ headers }) => headers.get("range")),
     ["bytes=2-5"],
   );
-  assert.deepEqual(page.file("stock.7z").read(0, 6), new Uint8Array([0, 3, 4, 5, 0, 0]));
+  assert.deepEqual(page.file("stock.7z").read(0, 6), new Uint8Array([0, 3, 4, 5, 6, 0]));
   assert.equal(arrival.frees, 1);
 });
 
-test("a range download broken in the middle starts the range and the arrival again", async (context) => {
-  const { page } = pageOnHost(
+test("a range download whose body breaks after its last byte stores the range with one request", async (context) => {
+  const { page, sent } = pageOnHost(context, bodyBrokenAfter(IMAGE.slice(1, 6), HttpStatus.PartialContent));
+  await page.createFile("stock.7z", 5);
+  const target = { name: "stock.7z", offset: 1, length: 5, storedAt: 0 };
+  assert.equal(storedBytesOf(await page.downloadRange(IMAGE_HREF, target, new ArrivalDouble(5))), 5);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(page.file("stock.7z").read(0, 5), IMAGE.slice(1, 6));
+});
+
+test("a range download broken in the middle asks again only for the bytes it has not stored", async (context) => {
+  const { page, sent } = pageOnHost(
     context,
-    replyInTurn(bodyBrokenAfter(IMAGE.slice(2, 3), HttpStatus.PartialContent), servedFile(IMAGE)),
+    replyInTurn(bodyBrokenAfter(IMAGE.slice(1, 3), HttpStatus.PartialContent), servedFile(IMAGE)),
   );
-  const arrival = new ArrivalDouble(4);
-  await page.createFile("stock.7z", 4);
-  assert.deepEqual(await page.downloadRange(IMAGE_HREF, { name: "stock.7z", offset: 0, length: 4, storedAt: 0 }, arrival), {
-    kind: TransferEnd.Received,
-    value: 4,
-  });
-  assert.deepEqual(page.file("stock.7z").read(0, 4), IMAGE.slice(0, 4));
+  const arrival = new ArrivalDouble(5);
+  await page.createFile("stock.7z", 5);
+  const target = { name: "stock.7z", offset: 1, length: 5, storedAt: 0 };
+  assert.equal(storedBytesOf(await page.downloadRange(IMAGE_HREF, target, arrival)), 5);
+  assert.deepEqual(
+    sent.map(({ headers }) => headers.get("range")),
+    ["bytes=1-5", "bytes=3-5"],
+  );
+  assert.deepEqual(page.file("stock.7z").read(0, 5), IMAGE.slice(1, 6));
 });

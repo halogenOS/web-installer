@@ -12,12 +12,14 @@ import type {
   PickedPageFile,
   Progress,
   RangeDownloadTarget,
+  StoredRange,
   Transfer,
   TransferFailure,
 } from "./web_installer_wasm.js";
 
 export type {
   AskedGroupReport,
+  AttemptArrival,
   AwaitedFile,
   AwaitedFileState,
   BlockDownload,
@@ -54,6 +56,7 @@ export type {
   ShownPick,
   sideloadPackage,
   Step,
+  StoredRange,
   TransferFailure,
 } from "./web_installer_wasm.js";
 
@@ -89,7 +92,6 @@ export interface FileDigest {
 }
 
 export interface RangeArrival {
-  restart(): void;
   take(piece: Uint8Array): number;
   free(): void;
 }
@@ -108,7 +110,11 @@ export interface StoragePage extends ReleaseSite {
   // the digest, and asks the host only for the bytes past that place. A digest that already covers the first bytes of
   // the target makes the download continue them.
   download(address: string, target: DownloadTarget, digest: FileDigest): Promise<TransferResult<number>>;
-  downloadRange(address: string, target: RangeDownloadTarget, arrival: RangeArrival): Promise<TransferResult<number>>;
+  downloadRange(
+    address: string,
+    target: RangeDownloadTarget,
+    arrival: RangeArrival,
+  ): Promise<TransferResult<StoredRange>>;
   file(name: string): PageFile;
   fileFrom(name: string, offset: number): PageSink;
   sealedFile(name: string): Promise<File>;

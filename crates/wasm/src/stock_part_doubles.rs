@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::io::Cursor;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -10,7 +11,8 @@ use futures_util::FutureExt;
 use release::SourceIndex;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
 
-use crate::filled_ranges::{FillAt, FilledRanges, StoredLayout};
+use crate::claim_len::ClaimLen;
+use crate::filled_ranges::{FillAt, FillClaim, FilledRanges, StoredLayout};
 use crate::firmware_source::FirmwareSource;
 use crate::record_doubles::RecordInMemory;
 use crate::stored_files::StoredName;
@@ -23,15 +25,44 @@ pub(crate) const STORED_PART: StoredName<'static> = StoredName::StockPart {
     firmware: FirmwareSource::ImageArchive(&[]),
 };
 
-pub(crate) fn archive_bytes() -> Rc<dyn ByteSource> {
+/// A claim length that bounds no claim, for reads whose claim length the test does not look at.
+pub(crate) const ANY_CLAIM_LEN: NonZeroU64 = NonZeroU64::MAX;
+
+/// The bytes of a 7z archive whose block holds each named image of 4096 copies of its byte, in
+/// the order given.
+pub(crate) fn archive_of_images(images: &[(&str, u8)]) -> Vec<u8> {
+    let contents: Vec<[u8; 4096]> = images.iter().map(|&(_, byte)| [byte; 4096]).collect();
     let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
     let _entries = writer
         .push_archive_entries(
-            vec![ArchiveEntry::new_file("vendor.img")],
-            vec![SourceReader::new(&[7; 4096][..])],
+            images
+                .iter()
+                .map(|&(name, _)| ArchiveEntry::new_file(name))
+                .collect(),
+            contents
+                .iter()
+                .map(|content| SourceReader::new(&content[..]))
+                .collect(),
         )
         .unwrap();
-    Rc::new(MemorySource::new(writer.finish().unwrap().into_inner()))
+    writer.finish().unwrap().into_inner()
+}
+
+pub(crate) fn archive_bytes() -> Rc<dyn ByteSource> {
+    Rc::new(MemorySource::new(archive_of_images(&[("vendor.img", 7)])))
+}
+
+/// The claim of the bytes from `at` up to `end` and at most `len` of them, in `ranges` that no
+/// download fills there.
+pub(crate) fn claim_of_len(ranges: &FilledRanges, at: u64, end: u64, len: NonZeroU64) -> FillClaim {
+    match ranges.at(at, end, len).now_or_never() {
+        Some(FillAt::Unclaimed(claim)) => claim,
+        _ => panic!("the bytes from {at} are not unclaimed"),
+    }
+}
+
+pub(crate) fn claim(ranges: &FilledRanges, at: u64, end: u64) -> FillClaim {
+    claim_of_len(ranges, at, end, ANY_CLAIM_LEN)
 }
 
 pub(crate) fn ranged_part(stored: Rc<dyn ByteSource>, layout: StoredLayout) -> StockPart {
@@ -43,6 +74,7 @@ pub(crate) fn ranged_part(stored: Rc<dyn ByteSource>, layout: StoredLayout) -> S
         stored,
         filled: FilledRanges::new(layout, StoredPieces::default()),
         record: Rc::new(RecordInMemory::default().start::<_, StoredPiece>(&len, &[])),
+        claim_len: ClaimLen::default(),
     })
 }
 
@@ -57,7 +89,7 @@ pub(crate) fn fill_as_downloaded(filled: &FilledRanges, range: &Range<u64>) {
     let mut at = range.start;
     while at < range.end {
         at = match filled
-            .at(at, range.end)
+            .at(at, range.end, ANY_CLAIM_LEN)
             .now_or_never()
             .expect("a test has no download in flight")
         {

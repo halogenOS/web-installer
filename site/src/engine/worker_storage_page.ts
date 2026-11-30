@@ -4,7 +4,7 @@ import { PARTIAL_CONTENT, rangeHeader } from "../remote/byte_range.ts";
 import { canDownload, canReadByRange, fetchRemoteRange } from "../remote/fetch.ts";
 import { RequestScheduler, monotonicMilliseconds } from "../remote/request_scheduler.ts";
 import { FetchedReleaseSite } from "../remote/release_site.ts";
-import type { BodySink, ReportRetry } from "../remote/transfer.ts";
+import type { BodySink, RangeSink, ReportRetry } from "../remote/transfer.ts";
 import type { StoredFileClient } from "../store/stored_file_client.ts";
 import type {
   CpuJob,
@@ -21,6 +21,7 @@ import type {
   RangeArrival,
   RangeDownloadTarget,
   StoragePage,
+  StoredRange,
   TransferResult,
 } from "../wasm/contract.ts";
 import { CpuPorts, type ReaderRecord } from "./cpu_ports.ts";
@@ -118,29 +119,26 @@ export class WorkerStoragePage implements StoragePage {
     address: string,
     { name, offset, length, storedAt }: RangeDownloadTarget,
     arrival: RangeArrival,
-  ): Promise<TransferResult<number>> {
+  ): Promise<TransferResult<StoredRange>> {
     const file = this.#store.file(name);
     let stored = 0;
-    const sink: BodySink<number> = {
-      begin: () => {
-        stored = 0;
-        arrival.restart();
-      },
+    const sink: RangeSink<StoredRange> = {
       chunk: (bytes) => {
         const taken = arrival.take(bytes);
         file.writeAt(storedAt + stored, bytes.subarray(0, taken));
         stored += taken;
-        return taken === bytes.length;
+        return taken === bytes.length && stored < length;
       },
-      end: () => {
+      holdsWholeRange: () => stored === length,
+      end: (lastAttempt) => {
         file.flush();
-        return Promise.resolve(stored);
+        return Promise.resolve({ stored, lastAttempt });
       },
     };
     try {
       return await fetchRemoteRange(
         address,
-        { offset, length },
+        () => ({ offset: offset + stored, length: length - stored }),
         sink,
         this.#reportRetry,
         this.#ports.pauseBeforeRetry,

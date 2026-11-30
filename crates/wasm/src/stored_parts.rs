@@ -15,6 +15,7 @@ use sha256::Sha256Digest;
 use tsify::Tsify;
 
 use crate::arrived_bytes::ArrivedBytes;
+use crate::claim_len::ClaimLen;
 use crate::claim_record::ClaimRecord;
 use crate::cpu_job::JobFile;
 use crate::cpu_page::CpuStorage;
@@ -22,7 +23,7 @@ use crate::filled_ranges::{FillAt, FillClaim, FilledRanges, StoredLayout};
 use crate::firmware_source::FirmwareSource;
 use crate::host::HostFailure;
 use crate::kept_stores::{KeptStores, StoreRecord, drop_records_on_difference};
-use crate::page::{RangeDownloadTarget, Storage, Transfer};
+use crate::page::{RangeDownloadTarget, Storage, StoredRange, Transfer};
 use crate::picked_files::Picked;
 use crate::progress::{BlockDownload, BlockEdge, Progress};
 use crate::range_arrival::{RangeArrival, RangeEnd};
@@ -47,6 +48,9 @@ pub(crate) struct PartDownload {
     pub(crate) stored: Rc<dyn ByteSource>,
     pub(crate) filled: FilledRanges,
     pub(crate) record: Rc<StoreRecord<StoredPiece>>,
+    /// The length of each range that a read claims, which follows the speed at which the claims
+    /// of the part were stored.
+    pub(crate) claim_len: ClaimLen,
 }
 
 /// The listed part whose bytes a stored part holds, which names the content of its record.
@@ -134,6 +138,7 @@ impl StockPart {
             stored_name,
             filled: FilledRanges::new(layout, held),
             record: Rc::new(record),
+            claim_len: ClaimLen::default(),
         }))
     }
 
@@ -220,7 +225,8 @@ impl PartDownload {
     }
 
     /// Fills `range` of the stored file of the part, or as much of it as `walk` needs. Bytes that
-    /// another download filled or fills are read from the stored file, the others are downloaded.
+    /// another download filled or fills are read from the stored file, the others are downloaded
+    /// one claim after another, each claim to its last byte.
     pub(crate) async fn download_range(
         &self,
         storage: &Storage,
@@ -230,7 +236,7 @@ impl PartDownload {
     ) -> Result<(), ReleaseFilesError> {
         let mut at = range.start;
         while at < range.end && !walk.is_some_and(|walk| walk.borrow().is_complete()) {
-            at = match self.filled.at(at, range.end).await {
+            at = match self.filled.at(at, range.end, self.claim_len.get()).await {
                 FillAt::Filled { end } => {
                     let walked = match walk {
                         Some(walk) => {
@@ -249,8 +255,8 @@ impl PartDownload {
         Ok(())
     }
 
-    /// Downloads the bytes of `claim`, or as many of them as `walk` needs, and returns the offset in
-    /// the part after the last one stored.
+    /// Downloads the bytes of `claim`, handing `walk` those that it needs, and returns the offset
+    /// in the part after the last one stored.
     async fn download_claim(
         &self,
         storage: &Storage,
@@ -275,8 +281,18 @@ impl PartDownload {
         arrival.record_taken()?;
         match transfer {
             Transfer::Failed { failure } => Err(ReleaseFilesError::Fetch { file, failure }),
-            Transfer::Received { value: stored } => match arrival.end()? {
-                RangeEnd::Complete => Ok(range.start + stored),
+            Transfer::Received {
+                value:
+                    StoredRange {
+                        stored,
+                        last_attempt,
+                    },
+            } => match arrival.end()? {
+                RangeEnd::Complete => {
+                    self.claim_len
+                        .follow(last_attempt.bytes, last_attempt.elapsed());
+                    Ok(range.start + stored)
+                }
                 RangeEnd::EndedEarly { received } => {
                     Err(ReleaseFilesError::RangeEndedEarly(RangeEndedEarly {
                         file,

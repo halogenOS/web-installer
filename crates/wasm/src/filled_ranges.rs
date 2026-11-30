@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::future::poll_fn;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
@@ -86,8 +87,9 @@ impl FilledRanges {
     }
 
     /// What the bytes from `at` up to `end` are, once no download in flight fills the byte at
-    /// `at`. Bytes that no download fills are claimed for the caller.
-    pub(crate) async fn at(&self, at: u64, end: u64) -> FillAt {
+    /// `at`. Up to `longest_claim_len` bytes that no download fills are claimed for the caller, so
+    /// that the readers of the bytes after them claim their own.
+    pub(crate) async fn at(&self, at: u64, end: u64, longest_claim_len: NonZeroU64) -> FillAt {
         poll_fn(|context| {
             let mut fill = self.0.borrow_mut();
             if let Some(filled) = fill.held.piece_at(at) {
@@ -109,7 +111,8 @@ impl FilledRanges {
                 .iter()
                 .map(|range| range.start)
                 .filter(|&start| start > at)
-                .fold(unclaimed_end, u64::min);
+                .fold(unclaimed_end, u64::min)
+                .min(at.saturating_add(longest_claim_len.get()));
             let range = at..unclaimed_end;
             fill.claimed.push(range.clone());
             let stored_at = fill.layout.place(&range);
@@ -176,16 +179,10 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
+    use crate::stock_part_doubles::{ANY_CLAIM_LEN, claim, claim_of_len};
 
     fn ranges(layout: StoredLayout) -> FilledRanges {
         FilledRanges::new(layout, StoredPieces::default())
-    }
-
-    fn claim(ranges: &FilledRanges, at: u64, end: u64) -> FillClaim {
-        match ranges.at(at, end).now_or_never() {
-            Some(FillAt::Unclaimed(claim)) => claim,
-            _ => panic!("the bytes from {at} are not unclaimed"),
-        }
     }
 
     #[test]
@@ -195,10 +192,10 @@ mod tests {
         first.fill(0, 40);
 
         assert!(matches!(
-            ranges.at(10, 100).now_or_never(),
+            ranges.at(10, 100, ANY_CLAIM_LEN).now_or_never(),
             Some(FillAt::Filled { end: 40 })
         ));
-        assert!(ranges.at(40, 100).now_or_never().is_none());
+        assert!(ranges.at(40, 100, ANY_CLAIM_LEN).now_or_never().is_none());
 
         drop(first);
         let rest = claim(&ranges, 40, 100);
@@ -216,6 +213,15 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_takes_at_most_the_longest_claim_len_and_the_bytes_after_it_are_claimed_without_a_wait()
+     {
+        let ranges = ranges(StoredLayout::AtPartOffsets);
+        let first = claim_of_len(&ranges, 0, 100, NonZeroU64::new(30).unwrap());
+        assert_eq!(first.range(), 0..30);
+        assert_eq!(claim(&ranges, 30, 100).range(), 30..100);
+    }
+
+    #[test]
     fn filled_bytes_that_meet_join_into_one_range() {
         let ranges = ranges(StoredLayout::AtPartOffsets);
         let whole = claim(&ranges, 0, 30);
@@ -223,7 +229,7 @@ mod tests {
         whole.fill(0, 10);
         whole.fill(10, 10);
         assert!(matches!(
-            ranges.at(0, 100).now_or_never(),
+            ranges.at(0, 100, ANY_CLAIM_LEN).now_or_never(),
             Some(FillAt::Filled { end: 30 })
         ));
     }

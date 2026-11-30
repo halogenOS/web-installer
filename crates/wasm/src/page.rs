@@ -4,6 +4,7 @@
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::ops::Deref;
+use std::time::Duration;
 
 use byte_io::SourceError;
 use js_sys::{Promise, Uint8Array};
@@ -214,6 +215,32 @@ pub(crate) struct RangeDownloadTarget<'a> {
     pub(crate) length: u64,
     pub(crate) stored_at: u64,
 }
+
+/// The `stored` bytes of a range download, and how the bytes of the attempt that completed it
+/// arrived.
+#[derive(Deserialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredRange {
+    pub(crate) stored: u64,
+    pub(crate) last_attempt: AttemptArrival,
+}
+
+/// The `bytes` that an attempt of a download received in `milliseconds` from its first byte to
+/// its end.
+#[derive(Deserialize, Tsify)]
+pub(crate) struct AttemptArrival {
+    pub(crate) bytes: u64,
+    pub(crate) milliseconds: f64,
+}
+
+impl AttemptArrival {
+    /// The time of the attempt, zero where the page gave none that a [`Duration`] can hold.
+    pub(crate) fn elapsed(&self) -> Duration {
+        Duration::try_from_secs_f64(self.milliseconds / MILLISECONDS_PER_SECOND).unwrap_or_default()
+    }
+}
+
+const MILLISECONDS_PER_SECOND: f64 = 1000.0;
 
 #[derive(Deserialize, Tsify)]
 pub(crate) struct KeptFile {
@@ -482,7 +509,7 @@ pub(crate) async fn fetch_release_manifest(
 pub(crate) struct Download(JsFuture);
 
 impl Download {
-    pub(crate) async fn end(self) -> Result<Transfer<u64>, HostFailure> {
+    pub(crate) async fn end<T: DeserializeOwned>(self) -> Result<Transfer<T>, HostFailure> {
         read_value(self.0.await?)
     }
 }
