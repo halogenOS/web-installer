@@ -347,12 +347,7 @@ async fn check_model<L: Link>(
         return Err(PhoneCheckFailure::OtherProduct { product }.into());
     }
     let mut unmet = Vec::new();
-    for requirement in release
-        .parts()
-        .requirements
-        .iter()
-        .filter(|requirement| requirement.variable != RequiredVariable::Product)
-    {
+    for requirement in release.parts().requirements_on(&product) {
         let reported = fastboot
             .read_variable(&Variable::Required(requirement.variable.clone()))
             .await?
@@ -500,7 +495,10 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use byte_io::{ByteSource, MemorySource, SourceError};
-    use release::{FlashSlot, PartitionName, Step};
+    use release::{
+        Base64Bytes, FlashSlot, FormatVersion, Package, PartitionName, Requirement, Step,
+        UncompressedPayload, WrittenImage,
+    };
 
     use super::*;
     use crate::test_images::{blocks_len, sparse_image};
@@ -793,6 +791,77 @@ mod tests {
             )
         });
         Release::new(parts).unwrap()
+    }
+
+    /// The release of [`release`] with `requirements` in place of its own, in format 4, the first
+    /// format that lists requirements limited to one product.
+    fn release_requiring(requirements: Vec<Requirement>) -> Release {
+        let mut parts = release().parts().clone();
+        parts.format = FormatVersion::V4;
+        parts.requirements = requirements;
+        parts.package.uncompressed_payload = Some(uncompressed_payload(&parts.package));
+        Release::new(parts).unwrap()
+    }
+
+    fn uncompressed_payload(package: &Package) -> UncompressedPayload {
+        let signatures = Base64Bytes::from(package.signatures.payload.clone());
+        let signatures_len = u64::try_from(signatures.as_bytes().len()).unwrap();
+        let metadata_size = 10;
+        let boot_and_modem_size = 100 + 30;
+        UncompressedPayload {
+            metadata_file: WrittenImage {
+                sha256: package.sha256,
+                size: metadata_size + signatures_len,
+            },
+            metadata_size,
+            signatures,
+            sha256: package.sha256,
+            size: metadata_size + signatures_len + boot_and_modem_size + signatures_len,
+        }
+    }
+
+    fn requirement(for_product: Option<&str>, variable: &str, values: &[&str]) -> Requirement {
+        Requirement {
+            for_product: for_product.map(|product| product.parse().unwrap()),
+            variable: variable.parse().unwrap(),
+            values: values.iter().map(|value| value.parse().unwrap()).collect(),
+        }
+    }
+
+    fn guacamole_release() -> Release {
+        release_requiring(vec![
+            requirement(None, "product", &["msmnile", "OnePlus7Pro"]),
+            requirement(Some("msmnile"), "has-slot:system", &["yes"]),
+            requirement(Some("msmnile"), "variant", &["SDM UFS"]),
+            requirement(Some("msmnile"), "partition-type:op2", &["raw"]),
+        ])
+    }
+
+    /// [`ready_phone`] with the values that `fastboot getvar all` reports in fastboot mode on the
+    /// phone of [`guacamole_release`] for the variables that the release requires.
+    fn oneplus_7_pro() -> Replies {
+        let mut replies = ready_phone();
+        replies.fastboot_mode.extend(
+            [
+                ("getvar:product", "OKAYmsmnile"),
+                ("getvar:has-slot:system", "OKAYyes"),
+                ("getvar:variant", "OKAYSDM UFS"),
+                ("getvar:partition-type:op2", "OKAYraw"),
+            ]
+            .map(|(command, reply)| (command, reply.to_owned())),
+        );
+        replies
+    }
+
+    /// The check of `release` on a phone in fastboot mode with `replies`.
+    fn check_release(release: &Release, replies: &Replies) -> Run {
+        check_with(
+            PhoneMode::FastbootMode,
+            release,
+            replies,
+            &raw_images(),
+            AfterRestart::ComesBack,
+        )
     }
 
     fn check_with(
@@ -1369,6 +1438,61 @@ mod tests {
             run.reports
                 .iter()
                 .all(|report| matches!(report, Report::Checked(Ok(_))))
+        );
+    }
+
+    #[test]
+    fn a_oneplus_7_pro_meets_every_requirement_for_its_product() {
+        let run = check_release(&guacamole_release(), &oneplus_7_pro());
+        let _checked = run.checked();
+        assert_eq!(
+            run.reports.first(),
+            Some(&passed(PassedCheck::Model {
+                product: "msmnile".to_owned()
+            }))
+        );
+        assert_eq!(
+            sent_in(&run.sent, PhoneMode::FastbootMode)[..5],
+            [
+                "getvar:is-userspace",
+                "getvar:product",
+                "getvar:has-slot:system",
+                "getvar:variant",
+                "getvar:partition-type:op2",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_phone_of_the_same_product_without_the_partition_type_stops_on_that_requirement() {
+        let mut replies = oneplus_7_pro();
+        let _op2 = replies.fastboot_mode.remove("getvar:partition-type:op2");
+        let run = check_release(&guacamole_release(), &replies);
+        assert_eq!(
+            *run.failure(),
+            PhoneCheckFailure::RequirementsUnmet {
+                product: "msmnile".to_owned(),
+                unmet: vec![UnmetRequirement {
+                    variable: RequiredVariable::PartitionType("op2".parse().unwrap()),
+                    reported: None,
+                    values: vec![RequiredValue::Exact("raw".to_owned())],
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn a_requirement_limited_to_another_product_is_never_asked() {
+        let release = release_requiring(vec![
+            requirement(None, "product", &["Spacewar"]),
+            requirement(Some("msmnile"), "variant", &["SDM UFS"]),
+        ]);
+        let run = check_release(&release, &ready_phone());
+        let _checked = run.checked();
+        assert!(
+            !run.sent
+                .iter()
+                .any(|(_, command)| command == "getvar:variant")
         );
     }
 }
