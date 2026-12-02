@@ -15,7 +15,7 @@ import ProgressBeam from "./ProgressBeam.vue";
 
 const props = defineProps<{ plan: InstallPlan; stockFirmware: BarRow | undefined }>();
 
-const CHECKED = "Checked";
+const BUILT = "Built";
 const NO_CHECKED_IMAGES: readonly string[] = [];
 
 const imageCount = computed(() => props.plan.shipped.length + props.plan.built.length);
@@ -53,7 +53,7 @@ const imageCount = computed(() => props.plan.shipped.length + props.plan.built.l
       />
       <span class="inline-flex items-center gap-[0.35rem] justify-self-end font-semibold text-accent [--icon-size:17px] [--icon-stroke:2.25]">
         <AppIcon :name="Icon.Check" />
-        {{ CHECKED }}
+        {{ BUILT }}
       </span>
     </li>
   </ol>

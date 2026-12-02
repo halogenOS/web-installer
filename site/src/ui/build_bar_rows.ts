@@ -19,6 +19,7 @@ import { BarEdge } from "./bar_edge.ts";
 import { CHECKED_ROW, RowProgress, WAITING_ROW, type BarRow } from "./bar_row.ts";
 import { BarTone } from "./bar_tone.ts";
 
+const BUILT_ROW: BarRow = { ...CHECKED_ROW, state: "Built" };
 const STARTING: BarRow = { ...WAITING_ROW, progress: RowProgress.Running, state: "Starting" };
 const FILL_FROM_BLOCK_EDGE: Record<BlockEdge, BarEdge> = {
   [BlockEdge.Start]: BarEdge.Start,
@@ -84,7 +85,7 @@ function imageBar(report: ImageReport): BarRow {
     case Stage.Building:
       return running("Building", BarTone.Writing, report, formatPercent);
     case Stage.ImageChecked:
-      return CHECKED_ROW;
+      return BUILT_ROW;
     case Stage.Waiting:
       return waitingRow(report);
   }

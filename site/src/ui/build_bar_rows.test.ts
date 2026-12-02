@@ -98,6 +98,18 @@ test("a checked row is full and checked", () => {
   );
 });
 
+test("a checked built image says it is built, where the other checked rows say they are checked", () => {
+  const rows = buildBarRowsOf(
+    reportsOf({
+      shipped: { stage: Stage.FetchedImagesChecked },
+      images: { vendor: imageReports({ image: { stage: Stage.ImageChecked, partition: "vendor" } }) },
+    }),
+  );
+  const built = rows.built[0]?.bars[0];
+  assert.ok(built?.progress === RowProgress.Checked && rows.shipped.progress === RowProgress.Checked);
+  assert.deepEqual([built.state, rows.shipped.state], ["Built", "Checked"]);
+});
+
 test("a row that waits for another row names it, and a row that waits for nothing yet is starting", () => {
   const rows = buildBarRowsOf(
     reportsOf({
