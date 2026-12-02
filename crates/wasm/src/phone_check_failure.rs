@@ -4,7 +4,7 @@
 use std::fmt;
 
 use fastboot::{PhoneCheckFailure, PhoneMode, PhoneReturn, UnfitPartition, Unreported, Variable};
-use release::ReleaseName;
+use release::{PhoneFact, ReleaseName};
 
 use crate::refusal_failure::RefusalNextStep;
 
@@ -17,6 +17,10 @@ const PARTITIONS_UNFIT: &str = "Some images of the release are larger than their
     on this phone. Each partition shows the image size, then the partition size, in bytes:";
 const TRANSFER_SIZE_TOO_SMALL: &str =
     "The phone accepts too few bytes in one transfer to send the images:";
+const CONNECT_THE_PHONE_OF_THE_RELEASE: &str = "Connect the phone that you chose the release for, or \
+    go back and choose the release for this phone.";
+const UPDATE_THE_FIRMWARE: &str =
+    "Update the firmware of the phone to a version that the release lists.";
 const PHONE_CANNOT_TAKE_RELEASE: &str =
     "Report this text to us: this release does not install on this phone over USB.";
 pub(crate) const NOT_IN_FASTBOOT_MODE: &str =
@@ -40,13 +44,16 @@ impl PhoneUnfit {
             | PhoneCheckFailure::SlotCountUnreported { .. }
             | PhoneCheckFailure::PartitionSizeUnreported(_)
             | PhoneCheckFailure::TransferSizeUnreported(_) => RESTART_INTO_FASTBOOT.into(),
-            PhoneCheckFailure::OtherProduct { .. } => {
-                "Connect the phone that you chose the release for, or go back and choose the \
-                 release for this phone."
-                    .into()
-            }
-            PhoneCheckFailure::RequirementsUnmet { .. } => {
-                "Update the firmware of the phone to a version that the release lists.".into()
+            PhoneCheckFailure::OtherProduct { .. } => CONNECT_THE_PHONE_OF_THE_RELEASE.into(),
+            PhoneCheckFailure::RequirementsUnmet { unmet, .. } => {
+                if unmet
+                    .iter()
+                    .any(|requirement| requirement.variable.identifies() == PhoneFact::Model)
+                {
+                    CONNECT_THE_PHONE_OF_THE_RELEASE.into()
+                } else {
+                    UPDATE_THE_FIRMWARE.into()
+                }
             }
             PhoneCheckFailure::BootloaderLocked => {
                 "On a computer, unlock the bootloader with the command fastboot flashing unlock. \
@@ -190,6 +197,8 @@ fn write_unreported(f: &mut fmt::Formatter<'_>, unreported: &Unreported) -> fmt:
 
 #[cfg(test)]
 mod tests {
+    use fastboot::UnmetRequirement;
+
     use super::*;
 
     fn unfit(failure: PhoneCheckFailure) -> PhoneUnfit {
@@ -197,6 +206,55 @@ mod tests {
             device: "spacewar".parse().unwrap(),
             failure,
         }
+    }
+
+    fn unmet_on(variables: &[&str]) -> PhoneUnfit {
+        unfit(PhoneCheckFailure::RequirementsUnmet {
+            product: "msmnile".to_owned(),
+            unmet: variables
+                .iter()
+                .map(|variable| UnmetRequirement {
+                    variable: variable.parse().unwrap(),
+                    reported: None,
+                    values: vec!["1".parse().unwrap()],
+                })
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn a_phone_of_another_model_of_the_product_points_to_the_phone_or_release_choice() {
+        let other_product = unfit(PhoneCheckFailure::OtherProduct {
+            product: "sm8150".to_owned(),
+        });
+        for variables in [
+            &["variant"][..],
+            &["has-slot:system"],
+            &["partition-type:op2"],
+            &["version-baseband", "variant"],
+        ] {
+            assert_eq!(
+                unmet_on(variables).next_step(),
+                other_product.next_step(),
+                "{variables:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_phone_with_other_firmware_only_points_to_a_firmware_update() {
+        let other_product = unfit(PhoneCheckFailure::OtherProduct {
+            product: "sm8150".to_owned(),
+        });
+        let firmware = unmet_on(&["version-bootloader", "version-baseband"]).next_step();
+        assert_ne!(firmware, other_product.next_step());
+        for variables in [&["version-bootloader"][..], &["version-baseband"]] {
+            assert_eq!(unmet_on(variables).next_step(), firmware, "{variables:?}");
+        }
+        let RefusalNextStep::Text { text } = firmware else {
+            panic!("a firmware refusal names its next step in words, got {firmware:?}");
+        };
+        assert!(text.contains("firmware"), "{text}");
     }
 
     fn refused_with(message: &str) -> PhoneUnfit {
