@@ -29,6 +29,6 @@ const shown = computed(() => shownTextOf(props.row));
       :size="BeamSize.Row"
       :reading="{ label, valueText: shown.valueText }"
     />
-    <BarRowState :row="row" />
+    <BarRowState class="col-start-2 row:col-auto" :row="row" />
   </li>
 </template>
