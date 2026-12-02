@@ -11,17 +11,37 @@ export const ROW_LABEL = {
 
 type LabelledStepKind = keyof typeof ROW_LABEL;
 
-export type RowStep = Extract<BuildStep, { kind: typeof BuildStepKind.Image }> | { kind: LabelledStepKind };
+type ImageRow = Extract<BuildStep, { kind: typeof BuildStepKind.Image }>;
+
+export type RowStep = ImageRow | { kind: LabelledStepKind };
+
+/** A step of the work on one image: the image itself, or one of the inputs of its build. */
+type ImageWorkStep = Extract<
+  BuildStep,
+  { kind: typeof BuildStepKind.Image | typeof BuildStepKind.ImageFiles | typeof BuildStepKind.StockFiles }
+>;
+
+function isImageWork(step: BuildStep): step is ImageWorkStep {
+  return (
+    step.kind === BuildStepKind.Image || step.kind === BuildStepKind.ImageFiles || step.kind === BuildStepKind.StockFiles
+  );
+}
 
 function hasRow(kind: BuildStepKind): kind is LabelledStepKind {
   return kind in ROW_LABEL;
 }
 
 export function rowOfStep(step: BuildStep, readyMadeImages: readonly string[]): RowStep | undefined {
-  if (step.kind === BuildStepKind.Image) {
-    return readyMadeImages.includes(step.partition) ? { kind: BuildStepKind.ReadyMadeImages } : step;
+  if (isImageWork(step)) {
+    return readyMadeImages.includes(step.partition)
+      ? { kind: BuildStepKind.ReadyMadeImages }
+      : { kind: BuildStepKind.Image, partition: step.partition };
   }
   return hasRow(step.kind) ? { kind: step.kind } : undefined;
+}
+
+export function isRowOfImage(row: RowStep, partition: string): boolean {
+  return row.kind === BuildStepKind.Image && row.partition === partition;
 }
 
 export function rowLabel(row: RowStep): string {

@@ -274,23 +274,33 @@ impl<'r> ImagePlan<'r> {
     ) -> InputSteps<StepResult<BuildStep<'g>, ()>> {
         let storage = self.storage;
         let partition = files.partition;
-        let fetched = graph.add(image_step(partition), |needs| {
-            let picked = picked.clone();
-            async move {
-                let picked = needs.of(&picked).await;
-                Ok(fetch_image_files(storage, image_fetches, picked).await?)
-            }
-        });
-        let read = graph.add(image_step(partition), |needs| {
-            let firmwares = firmwares.clone();
-            async move {
-                for (source, stock_files) in &image_fetches.stock_files {
-                    let firmware = needs.of(&firmwares[source]).await;
-                    firmware.read_files(storage, partition, stock_files).await?;
+        let fetched = graph.add(
+            BuildStep::ImageFiles {
+                partition: partition.as_str(),
+            },
+            |needs| {
+                let picked = picked.clone();
+                async move {
+                    let picked = needs.of(&picked).await;
+                    Ok(fetch_image_files(storage, image_fetches, picked).await?)
                 }
-                Ok(())
-            }
-        });
+            },
+        );
+        let read = graph.add(
+            BuildStep::StockFiles {
+                partition: partition.as_str(),
+            },
+            |needs| {
+                let firmwares = firmwares.clone();
+                async move {
+                    for (source, stock_files) in &image_fetches.stock_files {
+                        let firmware = needs.of(&firmwares[source]).await;
+                        firmware.read_files(storage, partition, stock_files).await?;
+                    }
+                    Ok(())
+                }
+            },
+        );
         InputSteps {
             fetched,
             read,

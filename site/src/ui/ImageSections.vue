@@ -8,6 +8,7 @@ import { BuildStepKind } from "../wasm/contract_constants.ts";
 import { LABELLED_BAR_LIST_CLASS } from "./bar_row.ts";
 import BarRowItem from "./BarRowItem.vue";
 import { buildBarRowsOf } from "./build_bar_rows.ts";
+import BuiltImageItem from "./BuiltImageItem.vue";
 import { shortCommit } from "./commits.ts";
 import WaitingNote from "./WaitingNote.vue";
 
@@ -46,7 +47,7 @@ const rows = computed(() => buildBarRowsOf(props.reports));
         From the stock firmware
         <span class="font-mono text-code">{{ reports.plan.stockFiles.map((file) => file.file_name).join(" · ") }}</span>
       </p>
-      <ol :class="LABELLED_BAR_LIST_CLASS" class="mt-[0.6rem] grid gap-[0.15rem]">
+      <ol :class="LABELLED_BAR_LIST_CLASS" class="mt-[0.6rem] grid gap-3">
         <BarRowItem
           v-if="rows.stockFirmware !== undefined"
           :row="rows.stockFirmware"
@@ -54,14 +55,7 @@ const rows = computed(() => buildBarRowsOf(props.reports));
         >
           {{ STOCK_FIRMWARE }}
         </BarRowItem>
-        <BarRowItem
-          v-for="image in rows.built"
-          :key="image.partition"
-          :row="image.row"
-          :label="image.partition"
-        >
-          <span class="font-mono text-code">{{ image.partition }}</span>
-        </BarRowItem>
+        <BuiltImageItem v-for="image in rows.built" :key="image.partition" :image="image" />
       </ol>
     </section>
   </template>

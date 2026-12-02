@@ -53,6 +53,14 @@ export function formatMegabytesOfUpTo(amount: Amount): string {
   return `${withUnit(done)} of up to ${withUnit(total)}`;
 }
 
+/** The bytes of a work whose total is not known yet, in megabytes. */
+export function formatMegabytesSoFar(bytes: number): string {
+  const format = new Intl.NumberFormat(LANGUAGE, {
+    maximumFractionDigits: bytes / BYTES_PER_MEGABYTE < WHOLE_MEGABYTES_FROM ? 1 : 0,
+  });
+  return withUnit(format.format(bytes / BYTES_PER_MEGABYTE));
+}
+
 export function formatSize(bytes: number): string {
   return withUnit(new Intl.NumberFormat(LANGUAGE).format(Math.ceil(bytes / BYTES_PER_MEGABYTE)));
 }

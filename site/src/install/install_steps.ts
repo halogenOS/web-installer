@@ -51,6 +51,7 @@ const PART_OF_STAGE: Record<Stage, RunPart> = {
   [Stage.UnpackingStockImage]: RunPart.Build,
   [Stage.FetchingImages]: RunPart.Build,
   [Stage.FetchedImagesChecked]: RunPart.Build,
+  [Stage.SeekingStockFiles]: RunPart.Build,
   [Stage.ReadingStockFiles]: RunPart.Build,
   [Stage.FetchingFiles]: RunPart.Build,
   [Stage.Building]: RunPart.Build,

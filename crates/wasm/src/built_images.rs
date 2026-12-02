@@ -107,13 +107,15 @@ pub(crate) async fn fetch_image_files(
     let total = held + image.fetches.iter().map(|fetch| fetch.to.size).sum::<u64>();
     let page = storage.clone();
     let partition = image.partition.as_str().to_owned();
-    let arrived = ArrivedBytes::start(held, total, move |done| {
+    let report = move |done| {
         page.report(&Progress::FetchingFiles {
             partition: &partition,
             done,
             total,
         });
-    });
+    };
+    report(held);
+    let arrived = ArrivedBytes::start(held, total, report);
     fetch_all(
         storage,
         &image.fetches,
@@ -122,6 +124,14 @@ pub(crate) async fn fetch_image_files(
         |_built_once_every_file_is_stored| {},
     )
     .await
+}
+
+/// Whether the build of `image` reads files of the stock firmware.
+pub(crate) fn reads_stock_files(image: &BuiltImage) -> bool {
+    image
+        .unfree_files
+        .values()
+        .any(|content| matches!(content, Content::Stock { .. }))
 }
 
 pub(crate) fn uses_shared_store(files: &BuiltImageFiles<'_>) -> bool {
@@ -482,5 +492,30 @@ mod tests {
                 StockSpan::new(12, 4096, 4195).unwrap()
             )])
         );
+    }
+
+    fn built_vendor(release: &Release) -> &BuiltImage {
+        release
+            .parts()
+            .images
+            .values()
+            .find_map(Image::built)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_built_image_with_a_stock_file_reads_stock_files() {
+        let release = release_of(&json!({"etc/listed": stock_file("etc/listed", None)}));
+        assert!(reads_stock_files(built_vendor(&release)));
+    }
+
+    #[test]
+    fn a_built_image_without_unfree_files_reads_no_stock_files() {
+        let release = release_of(&json!({"etc/listed": stock_file("etc/listed", None)}));
+        let without_unfree_files = BuiltImage {
+            unfree_files: BTreeMap::new(),
+            ..built_vendor(&release).clone()
+        };
+        assert!(!reads_stock_files(&without_unfree_files));
     }
 }

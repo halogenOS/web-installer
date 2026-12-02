@@ -21,6 +21,7 @@ const PLAN: InstallPlan = {
   build: RELEASE_BUILD,
   shipped: ["abl", "boot"],
   built: ["vendor"],
+  withStockFiles: [],
   sources: [],
   stockFiles: [],
   install: [],
@@ -98,6 +99,60 @@ test("a wait for an image that comes ready-made or from the stock firmware shows
     awaited: { kind: BuildStepKind.Image, partition: "vendor" },
   });
   assert.deepEqual(reports.packageAwaited, { kind: BuildStepKind.Image, partition: "vendor" });
+});
+
+test("the download and the read of the stock files of an image each keep their own last report", () => {
+  const reports = emptyReports();
+  recordProgress(reports, { stage: Stage.FetchingFiles, partition: "vendor", done: 1, total: 4 });
+  recordProgress(reports, { stage: Stage.SeekingStockFiles, partition: "vendor", walked: 8 });
+  recordProgress(reports, { stage: Stage.FetchingFiles, partition: "vendor", done: 2, total: 4 });
+  recordProgress(reports, { stage: Stage.ReadingStockFiles, partition: "vendor", done: 1, total: 2 });
+  assert.deepEqual(reports.images.vendor, {
+    image: undefined,
+    files: { stage: Stage.FetchingFiles, partition: "vendor", done: 2, total: 4 },
+    stock: { stage: Stage.ReadingStockFiles, partition: "vendor", done: 1, total: 2 },
+  });
+});
+
+test("a wait of an input of a build goes to that input, shown as the row of the step it waits for", () => {
+  const reports = emptyReports();
+  recordProgress(reports, { stage: Stage.ReleaseRead, ...PLAN });
+  recordProgress(reports, {
+    stage: Stage.Waiting,
+    step: { kind: BuildStepKind.StockFiles, partition: "vendor" },
+    awaited: { kind: BuildStepKind.StockFirmware },
+  });
+  recordProgress(reports, {
+    stage: Stage.Waiting,
+    step: { kind: BuildStepKind.ImageFiles, partition: "vendor" },
+    awaited: { kind: BuildStepKind.ReleaseFiles },
+  });
+  assert.deepEqual(reports.images.vendor, {
+    image: undefined,
+    files: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.ReleaseFiles } },
+    stock: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.StockFirmware } },
+  });
+});
+
+test("an image that waits for its own inputs records no wait, and one that waits for the input of another image names that image", () => {
+  const reports = emptyReports();
+  recordProgress(reports, { stage: Stage.ReleaseRead, ...PLAN });
+  const vendorStep = { kind: BuildStepKind.Image, partition: "vendor" } as const;
+  recordProgress(reports, {
+    stage: Stage.Waiting,
+    step: vendorStep,
+    awaited: { kind: BuildStepKind.StockFiles, partition: "vendor" },
+  });
+  assert.equal(reports.images.vendor?.image, undefined);
+  recordProgress(reports, {
+    stage: Stage.Waiting,
+    step: vendorStep,
+    awaited: { kind: BuildStepKind.ImageFiles, partition: "odm" },
+  });
+  assert.deepEqual(reports.images.vendor?.image, {
+    stage: Stage.Waiting,
+    awaited: { kind: BuildStepKind.Image, partition: "odm" },
+  });
 });
 
 test("the zip waits until a first amount is written, writes beside its wait, and is saved once the run saved it", () => {

@@ -68,6 +68,7 @@ import {
 } from "./flow_on_page.ts";
 import { Phase } from "./install_flow.ts";
 import { KeptDownloadsStateKind, type KeptDownloadsState } from "./kept_downloads_state.ts";
+import { NO_IMAGE_REPORTS } from "./run_reports.ts";
 
 const OTHER_RELEASE: ListedRelease = { ...RELEASE, tag: "xos-17.0-20261119-pong", device: "pong" };
 const UNLISTED_TAG = "xos-16.2-20260101";
@@ -326,6 +327,7 @@ const SAVED_PLAN: InstallPlan = {
   build: RELEASE.build,
   shipped: ["boot"],
   built: ["vendor"],
+  withStockFiles: [],
   sources: [],
   stockFiles: [],
   install: [],
@@ -693,8 +695,8 @@ test("a waiting step shows on its row the row of the step it waits for", async (
     awaited: { kind: BuildStepKind.Image, partition: "system" },
   });
   assert.deepEqual(flow.reports.images, {
-    vendor: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.StockFirmware } },
-    system: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.ReleaseFiles } },
+    vendor: { ...NO_IMAGE_REPORTS, image: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.StockFirmware } } },
+    system: { ...NO_IMAGE_REPORTS, image: { stage: Stage.Waiting, awaited: { kind: BuildStepKind.ReleaseFiles } } },
   });
   assert.deepEqual(flow.reports.shipped, {
     stage: Stage.Waiting,
@@ -712,7 +714,7 @@ test("a step whose wait ended shows on its row that no wait is left", async (con
   const step = { kind: BuildStepKind.Image, partition: "vendor" } as const;
   progress({ stage: Stage.Waiting, step, awaited: { kind: BuildStepKind.StockFirmware } });
   progress({ stage: Stage.Waiting, step, awaited: undefined });
-  assert.deepEqual(flow.reports.images, { vendor: { stage: Stage.Waiting, awaited: undefined } });
+  assert.deepEqual(flow.reports.images, { vendor: { ...NO_IMAGE_REPORTS, image: { stage: Stage.Waiting, awaited: undefined } } });
 });
 
 test("picked files and a phone chosen again go to the running install", async (context) => {

@@ -45,6 +45,7 @@ impl StockFileJobs<'_> {
         RunStartsWalk {
             parts: self.archive.job_parts(),
             partition: self.partition.clone(),
+            built: self.built.clone(),
         }
     }
 

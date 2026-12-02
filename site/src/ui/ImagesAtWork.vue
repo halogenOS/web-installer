@@ -21,10 +21,8 @@ function atWork(row: BarRow | undefined): row is BarRow {
 }
 
 const shippedAtWork = computed(() => props.plan.shipped.length > 0 && atWork(props.rows.shipped));
-const builtAtWork = computed(() => props.rows.built.filter(({ row }) => atWork(row)));
-const checkedImages = computed(() =>
-  props.rows.built.filter(({ row }) => row.progress === RowProgress.Checked).map(({ partition }) => partition),
-);
+const builtAtWork = computed(() => props.rows.built.filter(({ checked }) => !checked));
+const checkedImages = computed(() => props.rows.built.filter(({ checked }) => checked).map(({ partition }) => partition));
 const checkedCount = computed(() => {
   const shipped = props.rows.shipped.progress === RowProgress.Checked ? props.plan.shipped.length : 0;
   return shipped + checkedImages.value.length;
@@ -43,10 +41,10 @@ const everyImageChecked = computed(
   </header>
   <p v-if="everyImageChecked" class="text-sm text-on-surface-secondary">Every image is built and checked.</p>
   <ol v-else class="mb-2 grid content-start gap-[0.35rem]" aria-label="Images at work">
-    <ActivityRow v-if="shippedAtWork" :row="rows.shipped" :label="READY_MADE_IMAGES">{{ READY_MADE_IMAGES }}</ActivityRow>
+    <ActivityRow v-if="shippedAtWork" :bars="[rows.shipped]" :label="READY_MADE_IMAGES">{{ READY_MADE_IMAGES }}</ActivityRow>
     <ActivityRow
       v-if="atWork(rows.stockFirmware)"
-      :row="rows.stockFirmware"
+      :bars="[rows.stockFirmware]"
       :label="STOCK_FIRMWARE"
     >
       {{ STOCK_FIRMWARE }}
@@ -54,7 +52,7 @@ const everyImageChecked = computed(
     <ActivityRow
       v-for="image in builtAtWork"
       :key="image.partition"
-      :row="image.row"
+      :bars="image.bars"
       :label="image.partition"
     >
       <span class="font-mono">{{ image.partition }}</span>

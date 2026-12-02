@@ -11,6 +11,7 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::build_step::BuildStep;
+use crate::built_images::reads_stock_files;
 use crate::images_for::ImagesFor;
 use crate::non_empty::NonEmpty;
 use crate::page_failure::InstallFailure;
@@ -18,6 +19,7 @@ use crate::phone_check_report::PhoneCheck;
 use crate::pick_screen::{PickId, ShownPick};
 use crate::picked_files::{AskedFile, AskedFiles};
 use crate::refusal_failure::RefusalFailure;
+use crate::run_starts_walk::StockFilesSought;
 use crate::stock_files::StockFilesCopied;
 
 #[derive(Debug, Serialize, Tsify)]
@@ -66,6 +68,7 @@ pub(crate) enum Progress<'a> {
         total: u64,
     },
     FetchedImagesChecked,
+    SeekingStockFiles(StockFilesSought),
     ReadingStockFiles(StockFilesCopied),
     FetchingFiles {
         partition: &'a str,
@@ -226,6 +229,8 @@ pub(crate) struct InstallPlan<'a> {
     build: &'a str,
     shipped: Vec<&'a str>,
     built: Vec<&'a str>,
+    /// The built images that read files of the stock firmware.
+    with_stock_files: Vec<&'a str>,
     sources: Vec<&'a GitRepository>,
     stock_files: Vec<&'a StockPackage>,
     /// The steps that the install runs on the phone.
@@ -255,15 +260,21 @@ impl<'a> InstallPlan<'a> {
                 .map(|(partition, _)| partition.as_str())
                 .collect()
         };
-        let (built, shipped) = run
+        let (built, shipped): (Vec<_>, _) = run
             .images(release)
             .into_iter()
             .partition(|(_, image)| matches!(image, Image::Built(_)));
+        let with_stock_files = built
+            .iter()
+            .filter(|(_, image)| image.built().is_some_and(reads_stock_files))
+            .map(|(partition, _)| partition.as_str())
+            .collect();
         Self {
             device: parts.device.as_str(),
             build: parts.build.as_str(),
             shipped: names(shipped),
             built: names(built),
+            with_stock_files,
             sources: parts.sources.iter().filter_map(Source::git).collect(),
             stock_files: parts
                 .sources

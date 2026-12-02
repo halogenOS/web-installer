@@ -12,7 +12,7 @@ import type {
   Progress,
   ShownPick,
 } from "../wasm/contract.ts";
-import { rowOfStep, type RowStep } from "./build_rows.ts";
+import { isRowOfImage, rowOfStep, type RowStep } from "./build_rows.ts";
 import { InstallStep } from "./install_steps.ts";
 
 export interface Amount {
@@ -25,19 +25,30 @@ export interface RowWait {
   awaited: RowStep | undefined;
 }
 
+/** The reports of the image itself: the unpack of a stock image, the build, the check, or what it waits for. */
 export type ImageReport =
   | Extract<
       Progress,
-      {
-        stage:
-          | typeof Stage.UnpackingStockImage
-          | typeof Stage.ReadingStockFiles
-          | typeof Stage.FetchingFiles
-          | typeof Stage.Building
-          | typeof Stage.ImageChecked;
-      }
+      { stage: typeof Stage.UnpackingStockImage | typeof Stage.Building | typeof Stage.ImageChecked }
     >
   | RowWait;
+
+/** The reports of the download of the files from the sources of the release that a built image contains. */
+export type ImageFilesReport = Extract<Progress, { stage: typeof Stage.FetchingFiles }> | RowWait;
+
+/** The reports of the read of the stock files that a built image contains. */
+export type StockFilesReport =
+  | Extract<Progress, { stage: typeof Stage.SeekingStockFiles | typeof Stage.ReadingStockFiles }>
+  | RowWait;
+
+/** The last report of each part of the work on an image. */
+export interface ImageReports {
+  image: ImageReport | undefined;
+  files: ImageFilesReport | undefined;
+  stock: StockFilesReport | undefined;
+}
+
+export const NO_IMAGE_REPORTS: ImageReports = { image: undefined, files: undefined, stock: undefined };
 
 export interface FileWait {
   groups: AskedGroupReport[];
@@ -93,7 +104,7 @@ export interface RunReports {
   fileWait: FileWait | undefined;
   stockFirmware: StockFirmwareReport | undefined;
   shipped: FetchedImagesReport | undefined;
-  images: Partial<Record<string, ImageReport>>;
+  images: Partial<Record<string, ImageReports>>;
   step: StepReport | undefined;
   sent: Amount | undefined;
   packageWritten: Amount | undefined;
@@ -131,7 +142,7 @@ export type BuildReports = Pick<RunReports, "plan" | "shipped" | "stockFirmware"
 
 export function builtImagesChecked({ plan, images }: BuildReports): Amount | undefined {
   if (plan === undefined) return undefined;
-  const checked = plan.built.filter((partition) => images[partition]?.stage === Stage.ImageChecked);
+  const checked = plan.built.filter((partition) => images[partition]?.image?.stage === Stage.ImageChecked);
   return { done: checked.length, total: plan.built.length };
 }
 
@@ -163,12 +174,27 @@ function rowWaitOf({ awaited }: StepWait, readyMadeImages: readonly string[]): R
   return row && { stage: Stage.Waiting, awaited: row };
 }
 
+function recordImageReport(reports: RunReports, partition: string, report: Partial<ImageReports>): void {
+  reports.images[partition] = { ...NO_IMAGE_REPORTS, ...reports.images[partition], ...report };
+}
+
+/** The wait of the image itself, none while the image waits for its own inputs, whose rows show then. */
+function imageWaitOf(partition: string, wait: RowWait): RowWait | undefined {
+  return wait.awaited !== undefined && isRowOfImage(wait.awaited, partition) ? undefined : wait;
+}
+
 function recordWait(reports: RunReports, wait: StepWait): void {
   const shown = rowWaitOf(wait, reports.plan?.shipped ?? []);
   if (shown === undefined) return;
   switch (wait.step.kind) {
     case BuildStepKind.Image:
-      reports.images[wait.step.partition] = shown;
+      recordImageReport(reports, wait.step.partition, { image: imageWaitOf(wait.step.partition, shown) });
+      break;
+    case BuildStepKind.ImageFiles:
+      recordImageReport(reports, wait.step.partition, { files: shown });
+      break;
+    case BuildStepKind.StockFiles:
+      recordImageReport(reports, wait.step.partition, { stock: shown });
       break;
     case BuildStepKind.ReadyMadeImages:
       reports.shipped = shown;
@@ -205,8 +231,8 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       reports.filesKept = progress.filesKept;
       break;
     case Stage.ReleaseRead: {
-      const { device, build, shipped, built, sources, stockFiles, install, erasesOnWipe } = progress;
-      reports.plan = { device, build, shipped, built, sources, stockFiles, install, erasesOnWipe };
+      const { device, build, shipped, built, withStockFiles, sources, stockFiles, install, erasesOnWipe } = progress;
+      reports.plan = { device, build, shipped, built, withStockFiles, sources, stockFiles, install, erasesOnWipe };
       break;
     }
     case Stage.PhoneRestarting:
@@ -241,11 +267,16 @@ export function recordProgress(reports: RunReports, progress: Progress): void {
       reports.shipped = progress;
       break;
     case Stage.UnpackingStockImage:
-    case Stage.ReadingStockFiles:
-    case Stage.FetchingFiles:
     case Stage.Building:
     case Stage.ImageChecked:
-      reports.images[progress.partition] = progress;
+      recordImageReport(reports, progress.partition, { image: progress });
+      break;
+    case Stage.FetchingFiles:
+      recordImageReport(reports, progress.partition, { files: progress });
+      break;
+    case Stage.SeekingStockFiles:
+    case Stage.ReadingStockFiles:
+      recordImageReport(reports, progress.partition, { stock: progress });
       break;
     case Stage.Waiting:
       recordWait(reports, progress);

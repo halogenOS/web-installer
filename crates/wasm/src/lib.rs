@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 mod archive_ranges;
+mod archive_reach;
 mod arrived_bytes;
 mod build_step;
 mod built_images;

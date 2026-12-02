@@ -11,7 +11,18 @@ pub(crate) enum BuildStep<'a> {
     ReleaseFiles,
     StockFirmware,
     ReadyMadeImages,
-    Image { partition: &'a str },
+    Image {
+        partition: &'a str,
+    },
+    /// The download of the files from the sources of the release that the built image of
+    /// `partition` contains.
+    ImageFiles {
+        partition: &'a str,
+    },
+    /// The read of the stock files that the built image of `partition` contains.
+    StockFiles {
+        partition: &'a str,
+    },
     Zip,
 }
 

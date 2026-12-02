@@ -31,6 +31,7 @@ pub(crate) const STORED_READ_BATCH: NonZeroUsize = NonZeroUsize::new(4 << 20).un
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "CpuPage")]
+    #[derive(Clone)]
     pub type CpuPage;
 
     #[wasm_bindgen(method, catch, js_name = readFile)]
@@ -46,6 +47,7 @@ extern "C" {
     fn report(this: &CpuPage, progress: JsValue);
 }
 
+#[derive(Clone)]
 pub(crate) struct CpuStorage(CpuPage);
 
 impl CpuStorage {

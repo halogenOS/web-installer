@@ -161,6 +161,7 @@ function hasPlan(value: Record<string, unknown>): boolean {
     hasTexts(value, "device", "build") &&
     isTextList(value.shipped) &&
     isTextList(value.built) &&
+    isTextList(value.withStockFiles) &&
     isRecordList(value.sources, (source) => hasTexts(source, "repository", "commit")) &&
     Array.isArray(value.stockFiles) &&
     value.stockFiles.every(isListedFile) &&
@@ -170,12 +171,13 @@ function hasPlan(value: Record<string, unknown>): boolean {
 }
 
 const BUILD_STEP_KINDS: readonly unknown[] = Object.values(BuildStepKind);
+const IMAGE_WORK_KINDS: readonly unknown[] = [BuildStepKind.Image, BuildStepKind.ImageFiles, BuildStepKind.StockFiles];
 
 function isBuildStep(value: unknown): boolean {
   return (
     isRecord(value) &&
     BUILD_STEP_KINDS.includes(value.kind) &&
-    (value.kind !== BuildStepKind.Image || hasTexts(value, "partition"))
+    (!IMAGE_WORK_KINDS.includes(value.kind) || hasTexts(value, "partition"))
   );
 }
 
@@ -307,6 +309,7 @@ const PROGRESS_FIELDS: Record<Stage, (value: Record<string, unknown>) => boolean
     hasTexts(value, "partition") && hasNumbers(value, "done", "total"),
   [Stage.FetchingImages]: (value) => hasNumbers(value, "done", "total"),
   [Stage.FetchedImagesChecked]: () => true,
+  [Stage.SeekingStockFiles]: (value) => hasTexts(value, "partition") && hasNumbers(value, "walked"),
   [Stage.ReadingStockFiles]: (value) =>
     hasTexts(value, "partition") && hasNumbers(value, "done", "total"),
   [Stage.FetchingFiles]: (value) =>

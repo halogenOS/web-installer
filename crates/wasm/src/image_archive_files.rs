@@ -13,6 +13,7 @@ use sha256::{RunningDigest, Sha256Digest};
 use stock_package::{CopyFileError, InodeNumber, PartitionFiles};
 use tsify::Tsify;
 
+use crate::archive_reach::ArchiveReach;
 use crate::cpu_job::JobFile;
 use crate::cpu_page::{CpuStorage, STORED_READ_BATCH};
 use crate::packed_image::PackedImage;
@@ -103,11 +104,13 @@ impl JobArchive {
     }
 
     /// The decoder starts of the image of `partition` that a walk from `from` passes, `None` for
-    /// an image in a block without resets of the dictionary.
+    /// an image in a block without resets of the dictionary. `walked` gets the bytes of the archive
+    /// that the walk has read past `from`, each time they grow.
     pub(crate) fn walk_starts(
         &self,
         partition: &PartitionName,
         from: DecodeStart,
+        walked: impl Fn(u64) + 'static,
     ) -> Result<Option<WalkedStarts>, ReleaseFilesError> {
         let start = match from {
             DecodeStart::BlockStart {
@@ -125,7 +128,10 @@ impl JobArchive {
                 walked: None,
             } => start,
         };
-        Ok(self.archive.walk_starts(readers(&self.parts), &start)?)
+        let reach = ArchiveReach::starting_at(start.position().packed(), walked);
+        Ok(self
+            .archive
+            .walk_starts(readers(&reach.counting(&self.parts)), &start)?)
     }
 
     pub(crate) fn unpack(
