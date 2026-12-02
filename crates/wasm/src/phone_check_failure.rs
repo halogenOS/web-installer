@@ -86,8 +86,13 @@ impl fmt::Display for PhoneUnfit {
                     write!(
                         f,
                         " {} must be one of {}, and the phone reports {}.",
-                        requirement.variable.getvar_name(),
-                        requirement.values.join(", "),
+                        requirement.variable,
+                        requirement
+                            .values
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         requirement.reported.as_deref().unwrap_or("nothing")
                     )?;
                 }

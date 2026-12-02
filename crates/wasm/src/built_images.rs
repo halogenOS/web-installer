@@ -255,6 +255,11 @@ fn split_store_files<'s, 'a: 's>(
                 published.asset(ReleaseFile::FreeBytes(partition))?
             }
             Origin::Delta { sha256 } => published.asset(ReleaseFile::Delta(sha256))?,
+            Origin::ShippedImage { .. } | Origin::StockImage { .. } | Origin::PayloadMetadata => {
+                unreachable!(
+                    "BuiltImageStores lays out only the files that a built image is built from"
+                )
+            }
         };
         match record.fetch_unless_held(file, to) {
             Some(fetch) => image.fetches.push(fetch),

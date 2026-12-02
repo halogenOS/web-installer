@@ -5,7 +5,7 @@ use std::fmt;
 use std::future::Future;
 
 use bulk_link::Link;
-use release::{Release, RequiredVariable};
+use release::{Release, RequiredValue, RequiredVariable};
 
 use sparse_image::{BLOCK_LEN, min_split_len};
 
@@ -61,7 +61,7 @@ pub enum PhoneCheckFailure {
 pub struct UnmetRequirement {
     pub variable: RequiredVariable,
     pub reported: Option<String>,
-    pub values: Vec<String>,
+    pub values: Vec<RequiredValue>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -340,15 +340,15 @@ async fn check_model<L: Link>(
         .filter(|requirement| requirement.variable != RequiredVariable::Product)
     {
         let reported = fastboot
-            .read_variable(&Variable::Required(requirement.variable))
+            .read_variable(&Variable::Required(requirement.variable.clone()))
             .await?
             .ok();
         if !reported
             .as_ref()
-            .is_some_and(|value| requirement.values.contains(value))
+            .is_some_and(|value| requirement.accepts(value))
         {
             unmet.push(UnmetRequirement {
-                variable: requirement.variable,
+                variable: requirement.variable.clone(),
                 reported,
                 values: requirement.values.clone(),
             });

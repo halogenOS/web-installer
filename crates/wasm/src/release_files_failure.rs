@@ -215,12 +215,7 @@ pub(crate) fn is_unreadable(error: &(dyn Error + 'static)) -> bool {
     iter::successors(Some(error), |&error| error.source()).any(|error| {
         matches!(
             error.downcast_ref::<SourceError>(),
-            Some(
-                SourceError::Io(_)
-                    | SourceError::Host { .. }
-                    | SourceError::Transfer { .. }
-                    | SourceError::BodyChanged
-            )
+            Some(SourceError::Io(_) | SourceError::Host { .. } | SourceError::Transfer { .. })
         )
     })
 }
@@ -603,7 +598,9 @@ mod tests {
         let full = build(ImageBuildError::Output(
             HostFailure::storage_full("No space available for this operation.").into(),
         ));
-        let unreadable = build(ImageBuildError::ReadFreeBytes(SourceError::BodyChanged));
+        let unreadable = build(ImageBuildError::ReadFreeBytes(SourceError::Io(
+            io::Error::other("the stored free bytes cannot be read"),
+        )));
 
         assert_eq!(
             ReleaseFilesError::OnCpu(CpuFailure::of(&full)).read_fault(),

@@ -25,7 +25,7 @@ pub enum Variable {
 impl fmt::Display for Variable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Required(variable) => f.write_str(variable.getvar_name()),
+            Self::Required(variable) => variable.fmt(f),
             Self::Unlocked => f.write_str("unlocked"),
             Self::BatterySocOk => f.write_str("battery-soc-ok"),
             Self::CurrentSlot => f.write_str("current-slot"),

@@ -107,8 +107,8 @@ impl PartiallyStoredPart {
         self.ensure_range(offset, len)?;
         let range = offset..offset + len;
         self.held.stored_places(range.clone()).ok_or_else(|| {
-            self.missed.record(self.held.missing_from(range));
-            SourceError::Absent
+            self.missed.record(self.held.missing_from(range.clone()));
+            SourceError::Absent { range }
         })
     }
 }

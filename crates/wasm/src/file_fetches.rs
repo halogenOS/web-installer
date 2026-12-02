@@ -251,6 +251,8 @@ fn lfs_pointer_facts(to: &Destination<'_>) -> (u64, Sha256Digest) {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
     use byte_io::SourceError;
 
     use super::*;
@@ -318,7 +320,7 @@ mod tests {
             )),
             ReleaseFilesError::Stored(StoredFileUnreadable {
                 name: "super_empty.img".to_owned(),
-                source: SourceError::BodyChanged,
+                source: SourceError::Io(io::Error::other("the stored file cannot be read")),
             }),
         ];
         for failure in failures {

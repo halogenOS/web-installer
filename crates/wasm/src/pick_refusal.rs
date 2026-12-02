@@ -65,17 +65,13 @@ impl Serialize for PickRefusal {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum PickReadFault {
     Host(HostFailure),
-    BodyChanged,
 }
 
 impl PickReadFault {
     pub(crate) fn of_fixable(source: &SourceError) -> Option<Self> {
-        match source {
-            SourceError::BodyChanged => Some(Self::BodyChanged),
-            _ => HostFailure::of_read_error(source)
-                .filter(|failure| !failure.is_contract_violation())
-                .map(Self::Host),
-        }
+        HostFailure::of_read_error(source)
+            .filter(|failure| !failure.is_contract_violation())
+            .map(Self::Host)
     }
 }
 
@@ -83,7 +79,6 @@ impl Display for PickReadFault {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host(failure) => failure.fmt(f),
-            Self::BodyChanged => SourceError::BodyChanged.fmt(f),
         }
     }
 }
@@ -102,7 +97,6 @@ mod tests {
                 message: "The file could not be read.".to_owned(),
             },
             SourceError::Io(io::Error::from(HostFailure::storage_full("no room left"))),
-            SourceError::BodyChanged,
         ];
         let defects = [
             SourceError::from(HostFailure::contract_violation(

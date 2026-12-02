@@ -29,7 +29,9 @@ impl<'r> InstallStep<'r> {
             Step::Flash { partition, .. } if USER_DATA_PARTITIONS.contains(&partition.as_str()) => {
                 return Err(PrepareError::UserDataPartition(partition.clone()));
             }
-            Step::Flash { partition, logical } => Some(Self::Flash {
+            Step::Flash {
+                partition, logical, ..
+            } => Some(Self::Flash {
                 partition,
                 logical: *logical,
             }),
